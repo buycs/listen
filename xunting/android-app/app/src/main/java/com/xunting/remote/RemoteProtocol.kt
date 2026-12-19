@@ -5,14 +5,22 @@ import com.xunting.data.db.ScheduleMode
 import com.xunting.data.db.StrategyStateEntity
 import com.xunting.data.model.ChildRole
 import com.xunting.data.prefs.XuntingPreferences
+import com.xunting.domain.schedule.ConflictPolicy
+import com.xunting.domain.schedule.CopyResult
+import com.xunting.domain.schedule.CopySlotsRequest
+import com.xunting.domain.schedule.CopyStrategy
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
 
 /**
  * 规格书 6.2 & 6.3 统一 JSON 通信协议（EMQX MQTT 与 Ktor 本地服务完全共用）
@@ -388,6 +396,101 @@ fun resolveCopyModePayload(payload: JsonObject?): Pair<ScheduleMode, ScheduleMod
     val target = parseScheduleModeName(requireNotNull(targetRaw) { "缺少 targetMode" })
     require(source != target) { "源模式与目标模式不能相同" }
     return source to target
+}
+
+/**
+ * 扩展 COPY_MODE 入参：
+ * - 旧参数（仅 sourceMode/targetMode 或 from/to）缺省为 slotIds=null + OVERWRITE + SKIP，完全向后兼容；
+ * - slotIds 可选，仅接受整数数组（JSON null 视为未提供）；
+ * - strategy 缺省 OVERWRITE，仅接受 OVERWRITE/MERGE；
+ * - conflictPolicy 缺省 SKIP，仅接受 SKIP/REPLACE/APPEND_STEPS。
+ */
+fun resolveCopyModeRequest(payload: JsonObject?): CopySlotsRequest {
+    val (source, target) = resolveCopyModePayload(payload)
+    return CopySlotsRequest(
+        sourceMode = source,
+        targetMode = target,
+        slotIds = payload.parseOptionalSlotIds(),
+        strategy = payload.parseCopyStrategy(),
+        conflictPolicy = payload.parseConflictPolicy()
+    )
+}
+
+data class BatchDeleteSlotsPayload(
+    val mode: ScheduleMode,
+    val slotIds: List<Long>
+)
+
+/** 解析 BATCH_DELETE_SLOTS：mode 必填；slotIds 必须为非空整数数组 */
+fun resolveBatchDeleteSlotsPayload(payload: JsonObject?): BatchDeleteSlotsPayload {
+    val modeRaw = payload?.stringArg("mode") ?: throw IllegalArgumentException("缺少 mode")
+    val mode = parseScheduleModeName(modeRaw)
+    val raw = payload?.get("slotIds") ?: throw IllegalArgumentException("缺少 slotIds")
+    if (raw is JsonNull) throw IllegalArgumentException("缺少 slotIds")
+    val array = raw as? JsonArray ?: throw IllegalArgumentException("slotIds 必须为非空整数数组")
+    if (array.isEmpty()) throw IllegalArgumentException("slotIds 必须为非空整数数组")
+    val ids = array.map { parseSlotIdElement(it, "slotIds 必须为非空整数数组") }
+    return BatchDeleteSlotsPayload(mode = mode, slotIds = ids)
+}
+
+/** 解析 CLEAR_MODE：mode 必填 */
+fun resolveClearModePayload(payload: JsonObject?): ScheduleMode {
+    val modeRaw = payload?.stringArg("mode") ?: throw IllegalArgumentException("缺少 mode")
+    return parseScheduleModeName(modeRaw)
+}
+
+/**
+ * COPY_MODE 统一响应载荷：
+ * - 保留旧版 slotIds 逗号分隔字符串，旧前端可继续读取；
+ * - 追加 copiedSlots/skippedSlots/replacedSlots/appendedSlots/copiedSteps 结构化统计。
+ */
+fun buildCopyModeResultJson(result: CopyResult, request: CopySlotsRequest? = null): JsonObject =
+    buildJsonObject {
+        put("slotIds", result.targetSlotIds.joinToString(","))
+        put("copiedSlots", result.copiedSlots)
+        put("skippedSlots", result.skippedSlots)
+        put("replacedSlots", result.replacedSlots)
+        put("appendedSlots", result.appendedSlots)
+        put("copiedSteps", result.copiedSteps)
+        if (request != null) {
+            put("strategy", request.strategy.name)
+            put("conflictPolicy", request.conflictPolicy.name)
+        }
+    }
+
+private fun JsonObject?.parseOptionalSlotIds(): List<Long>? {
+    if (this == null || !containsKey("slotIds")) return null
+    val raw = get("slotIds")
+    if (raw == null || raw is JsonNull) return null
+    val array = raw as? JsonArray ?: throw IllegalArgumentException("slotIds 必须为整数数组")
+    return array.map { parseSlotIdElement(it, "slotIds 必须为整数数组") }
+}
+
+private fun parseSlotIdElement(element: JsonElement, errorMessage: String): Long {
+    if (element is JsonNull) throw IllegalArgumentException(errorMessage)
+    val primitive = element as? JsonPrimitive ?: throw IllegalArgumentException(errorMessage)
+    if (primitive.isString) throw IllegalArgumentException(errorMessage)
+    return primitive.longOrNull ?: throw IllegalArgumentException(errorMessage)
+}
+
+private fun JsonObject?.parseCopyStrategy(): CopyStrategy {
+    val raw = this?.get("strategy") ?: return CopyStrategy.OVERWRITE
+    if (raw is JsonNull) return CopyStrategy.OVERWRITE
+    val primitive = raw as? JsonPrimitive
+    if (primitive == null || !primitive.isString) throw IllegalArgumentException("strategy 必须为字符串")
+    val name = primitive.content.trim().uppercase()
+    return CopyStrategy.entries.firstOrNull { it.name == name }
+        ?: throw IllegalArgumentException("未知复制策略：${primitive.content}")
+}
+
+private fun JsonObject?.parseConflictPolicy(): ConflictPolicy {
+    val raw = this?.get("conflictPolicy") ?: return ConflictPolicy.SKIP
+    if (raw is JsonNull) return ConflictPolicy.SKIP
+    val primitive = raw as? JsonPrimitive
+    if (primitive == null || !primitive.isString) throw IllegalArgumentException("conflictPolicy 必须为字符串")
+    val name = primitive.content.trim().uppercase()
+    return ConflictPolicy.entries.firstOrNull { it.name == name }
+        ?: throw IllegalArgumentException("未知冲突策略：${primitive.content}")
 }
 
 private fun JsonObject.stringArg(key: String): String? =

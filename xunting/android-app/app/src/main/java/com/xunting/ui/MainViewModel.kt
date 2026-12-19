@@ -37,6 +37,10 @@ import com.xunting.diagnostics.DiagnosticsReportInput
 import com.xunting.domain.deletion.LocalDeletePreview
 import com.xunting.domain.deletion.LocalDeleteResult
 import com.xunting.domain.library.visibleLocalFolderIds
+import com.xunting.domain.schedule.ConflictPolicy
+import com.xunting.domain.schedule.CopyResult
+import com.xunting.domain.schedule.CopySlotsRequest
+import com.xunting.domain.schedule.CopyStrategy
 import com.xunting.domain.schedule.ListeningPlanRepository
 import com.xunting.domain.schedule.PlanBinding
 import com.xunting.domain.schedule.ScheduleControlRepository
@@ -1825,6 +1829,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _toastMessage.value = "已复制${modeLabel(sourceMode)}到${modeLabel(targetMode)}"
             }.onFailure {
                 _toastMessage.value = it.message ?: "复制模式失败"
+            }
+        }
+    }
+
+    /** 高级模式/时间槽复制：支持子集、覆盖/合并与冲突策略 */
+    fun copySlots(
+        sourceMode: ScheduleMode,
+        targetMode: ScheduleMode,
+        slotIds: List<Long>? = null,
+        strategy: CopyStrategy = CopyStrategy.OVERWRITE,
+        conflictPolicy: ConflictPolicy = ConflictPolicy.SKIP
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val result = planRepository.copySlots(
+                    CopySlotsRequest(
+                        sourceMode = sourceMode,
+                        targetMode = targetMode,
+                        slotIds = slotIds,
+                        strategy = strategy,
+                        conflictPolicy = conflictPolicy
+                    )
+                )
+                val changed = result.copiedSlots + result.replacedSlots + result.appendedSlots > 0
+                if (changed) {
+                    app.slotScheduler.scheduleNext()
+                    result.targetSlotIds.forEach { precacheSlotAsync(it) }
+                    app.notifyRemoteChannels(pushSchedules = true)
+                    app.autoBackupManager.requestAutoBackup("copy_slots")
+                }
+                refreshScheduleUi()
+                _toastMessage.value = copySlotsSummary(result)
+            }.onFailure {
+                _toastMessage.value = it.message ?: "复制排课失败"
+            }
+        }
+    }
+
+    private fun copySlotsSummary(result: CopyResult): String {
+        val parts = mutableListOf<String>()
+        if (result.copiedSlots > 0) parts += "复制 ${result.copiedSlots} 个时间槽"
+        if (result.replacedSlots > 0) parts += "替换 ${result.replacedSlots} 个"
+        if (result.appendedSlots > 0) parts += "追加 ${result.appendedSlots} 个"
+        if (result.skippedSlots > 0) parts += "跳过 ${result.skippedSlots} 个"
+        if (parts.isEmpty()) return "没有可复制的时间槽"
+        return "已复制排课：${parts.joinToString("，")}（共 ${result.copiedSteps} 个步骤）"
+    }
+
+    /** 批量删除指定模式下选中的时间槽与步骤 */
+    fun deleteSlots(mode: ScheduleMode, slotIds: List<Long>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val deleted = planRepository.deleteSlots(mode, slotIds)
+                if (deleted > 0) {
+                    app.slotScheduler.scheduleNext()
+                    app.notifyRemoteChannels(pushSchedules = true)
+                    app.autoBackupManager.requestAutoBackup("delete_slots")
+                    _toastMessage.value = "已删除 $deleted 个时间槽"
+                } else {
+                    _toastMessage.value = "没有可删除的时间槽"
+                }
+                refreshScheduleUi()
+            }.onFailure {
+                _toastMessage.value = it.message ?: "批量删除时间槽失败"
+            }
+        }
+    }
+
+    /** 清空指定模式全部时间槽与步骤 */
+    fun clearMode(mode: ScheduleMode) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val deleted = planRepository.clearMode(mode)
+                if (deleted > 0) {
+                    app.slotScheduler.scheduleNext()
+                    app.notifyRemoteChannels(pushSchedules = true)
+                    app.autoBackupManager.requestAutoBackup("clear_mode")
+                    _toastMessage.value = "已清空${modeLabel(mode)}：删除 $deleted 个时间槽"
+                } else {
+                    _toastMessage.value = "${modeLabel(mode)}没有时间槽"
+                }
+                refreshScheduleUi()
+            }.onFailure {
+                _toastMessage.value = it.message ?: "清空模式失败"
             }
         }
     }

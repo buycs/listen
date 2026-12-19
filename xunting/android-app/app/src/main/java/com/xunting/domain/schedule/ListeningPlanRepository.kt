@@ -3,6 +3,8 @@ package com.xunting.domain.schedule
 import androidx.room.withTransaction
 import com.xunting.data.db.ListeningPlanEntity
 import com.xunting.data.db.ScheduleMode
+import com.xunting.data.db.ScheduleSlotEntity
+import com.xunting.data.db.ScheduleStepEntity
 import com.xunting.data.db.TargetType
 import com.xunting.data.db.XuntingDatabase
 
@@ -110,6 +112,24 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
         }
 
     /**
+     * 高级模式/时间槽复制（单事务原子执行）：
+     * 支持 slotIds 子集筛选、OVERWRITE / MERGE 策略与 SKIP / REPLACE / APPEND_STEPS 冲突策略。
+     */
+    suspend fun copySlots(request: CopySlotsRequest): CopyResult = db.withTransaction {
+        ScheduleBulkService(RoomScheduleBulkStore(db)).copySlots(request)
+    }
+
+    /** 批量删除指定模式下选中的时间槽及步骤（单事务；无效/跨模式 ID 自动过滤） */
+    suspend fun deleteSlots(mode: ScheduleMode, slotIds: List<Long>): Int = db.withTransaction {
+        ScheduleBulkService(RoomScheduleBulkStore(db)).deleteSlots(mode, slotIds)
+    }
+
+    /** 清空指定模式全部时间槽及步骤（单事务；空模式安全返回 0） */
+    suspend fun clearMode(mode: ScheduleMode): Int = db.withTransaction {
+        ScheduleBulkService(RoomScheduleBulkStore(db)).clearMode(mode)
+    }
+
+    /**
      * 更换步骤的音频目录：
      * - 计划被多条步骤共用 → 新建独立计划并重指当前步骤（进度归零）
      * - 仅当前步骤独享 → 原地更新并重置进度
@@ -214,4 +234,24 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
             db.strategyStateDao().deleteByItemId(planId)
             db.continueDailySnapshotDao().deleteByPlan(planId)
         }
+}
+
+/** Room 适配器：复用现有 DAO 操作，事务由 ListeningPlanRepository 外层 withTransaction 统一持有 */
+private class RoomScheduleBulkStore(private val db: XuntingDatabase) : ScheduleBulkStore {
+    private val slotDao get() = db.scheduleSlotDao()
+    private val stepDao get() = db.scheduleStepDao()
+
+    override suspend fun getSlotsByMode(mode: ScheduleMode) = slotDao.getByMode(mode)
+
+    override suspend fun getStepsBySlot(slotId: Long) = stepDao.getBySlot(slotId)
+
+    override suspend fun insertSlot(slot: ScheduleSlotEntity): Long = slotDao.insert(slot)
+
+    override suspend fun insertSteps(steps: List<ScheduleStepEntity>) {
+        if (steps.isNotEmpty()) stepDao.insertAll(steps)
+    }
+
+    override suspend fun deleteStepsBySlot(slotId: Long) = stepDao.deleteBySlot(slotId)
+
+    override suspend fun deleteSlot(slotId: Long) = slotDao.deleteById(slotId)
 }

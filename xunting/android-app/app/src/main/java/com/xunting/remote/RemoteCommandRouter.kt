@@ -766,18 +766,54 @@ class RemoteCommandRouter(
                 }
 
                 "COPY_MODE" -> {
-                    // 精确入参 sourceMode / targetMode（兼容别名 from / to）；4 模式全部放行，源=目标明确报错
-                    val (sourceMode, targetMode) = resolveCopyModePayload(p)
-                    val targetIds = withContext(Dispatchers.IO) {
-                        val ids = ListeningPlanRepository(db).copyMode(sourceMode, targetMode)
+                    // 兼容旧入参 sourceMode / targetMode（别名 from / to）；新增 slotIds / strategy / conflictPolicy 可选
+                    val request = resolveCopyModeRequest(p)
+                    val result = withContext(Dispatchers.IO) {
+                        val res = ListeningPlanRepository(db).copySlots(request)
                         (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
-                        ids
+                        res
                     }
-                    targetIds.forEach { precacheSlotAsync(it) }
+                    result.targetSlotIds.forEach { precacheSlotAsync(it) }
                     onStateMutated(true)
                     (context.applicationContext as? XuntingApplication)
                         ?.autoBackupManager?.requestAutoBackup("copy_mode")
-                    json.encodeToJsonElement(mapOf("slotIds" to targetIds.joinToString(",")))
+                    buildCopyModeResultJson(result, request)
+                }
+
+                "BATCH_DELETE_SLOTS" -> {
+                    val parsed = resolveBatchDeleteSlotsPayload(p)
+                    val deleted = withContext(Dispatchers.IO) {
+                        val count = ListeningPlanRepository(db).deleteSlots(parsed.mode, parsed.slotIds)
+                        (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
+                        count
+                    }
+                    onStateMutated(true)
+                    if (deleted > 0) {
+                        (context.applicationContext as? XuntingApplication)
+                            ?.autoBackupManager?.requestAutoBackup("batch_delete_slots")
+                    }
+                    buildJsonObject {
+                        put("mode", parsed.mode.name)
+                        put("deletedSlots", deleted)
+                    }
+                }
+
+                "CLEAR_MODE" -> {
+                    val mode = resolveClearModePayload(p)
+                    val deleted = withContext(Dispatchers.IO) {
+                        val count = ListeningPlanRepository(db).clearMode(mode)
+                        (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
+                        count
+                    }
+                    onStateMutated(true)
+                    if (deleted > 0) {
+                        (context.applicationContext as? XuntingApplication)
+                            ?.autoBackupManager?.requestAutoBackup("clear_mode")
+                    }
+                    buildJsonObject {
+                        put("mode", mode.name)
+                        put("deletedSlots", deleted)
+                    }
                 }
 
                 "UPSERT_PLAN" -> {
