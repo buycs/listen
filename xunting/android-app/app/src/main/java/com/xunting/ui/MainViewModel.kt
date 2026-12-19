@@ -876,11 +876,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (s.deviceId.isBlank() || !com.xunting.remote.AesGcmCrypto.isValidKeyBase64(s.remoteAesKey)) return null
         val isPrivate = s.mqttMode == com.xunting.remote.MqttNodePool.MODE_PRIVATE
         val broker = if (isPrivate) {
-            com.xunting.remote.PairingLinkCodec.parsePrivateBrokerFromWss(
-                s.mqttWssUrl,
-                s.mqttUsername,
-                s.mqttPassword
-            ) ?: return null
+            com.xunting.data.prefs.XuntingPreferences.validatePrivatePairing(s) ?: return null
         } else null
         val lanUrl = localWebState.value.url.ifBlank {
             app.telemetryBuilder.getLocalWifiIpv4()?.let { "http://$it:${LocalFallbackServer.DEFAULT_PORT}" }.orEmpty()
@@ -1109,9 +1105,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val res = app.preferences.importEmqxConfigJson(rawJson)
             _toastMessage.value = if (res.isSuccess) {
-                "已从 JSON 一键导入 EMQX 配置"
+                "已从 JSON 导入 EMQX 配置并切换为私有模式"
             } else {
-                "JSON 格式无效：${res.exceptionOrNull()?.message}"
+                "JSON 导入失败：${res.exceptionOrNull()?.message}"
             }
         }
     }

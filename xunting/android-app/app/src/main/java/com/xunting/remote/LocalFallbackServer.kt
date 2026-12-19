@@ -48,7 +48,9 @@ internal data class LocalServerInfoDto(
     val pinRequired: Boolean,
     val lanUrl: String = "",
     val publicWebUrl: String = "",
-    val remoteUrl: String = ""
+    val remoteUrl: String = "",
+    val mqttMode: String = MqttNodePool.MODE_POOL,
+    val pairingRevision: String = ""
 )
 
 @Serializable
@@ -62,6 +64,7 @@ internal data class LocalPairingResponseDto(
     val pairingUrl: String = "",
     val remoteUrl: String = "",
     val lanUrl: String = "",
+    val pairingRevision: String = "",
     val error: String? = null
 )
 
@@ -105,7 +108,7 @@ class LocalFallbackServer(
 
         /**
          * 构造零敏感字段的 /api/info 响应对象：
-         * 严格剥离 pairingUrl、aesKey、pin、私有 EMQX 账密，仅暴露非敏感基础标识与地址。
+         * 严格剥离 pairingUrl、aesKey、pin、私有 EMQX 账密/WSS，仅暴露非敏感基础标识、地址与模式/变更指纹。
          */
         internal fun buildSafeInfo(
             settings: com.xunting.data.prefs.AppSettings,
@@ -113,12 +116,19 @@ class LocalFallbackServer(
             lanUrl: String
         ): LocalServerInfoDto {
             val remoteUrl = resolveRemoteBaseUrl(settings, lanUrl)
+            val mode = if (settings.mqttMode == MqttNodePool.MODE_PRIVATE) {
+                MqttNodePool.MODE_PRIVATE
+            } else {
+                MqttNodePool.MODE_POOL
+            }
             return LocalServerInfoDto(
                 deviceId = deviceId,
                 pinRequired = settings.pin.isNotBlank(),
                 lanUrl = lanUrl,
                 publicWebUrl = remoteUrl,
-                remoteUrl = remoteUrl
+                remoteUrl = remoteUrl,
+                mqttMode = mode,
+                pairingRevision = com.xunting.data.prefs.XuntingPreferences.computePairingRevision(settings)
             )
         }
 
@@ -142,17 +152,24 @@ class LocalFallbackServer(
             if (expectedPin.isEmpty() || inputPin.isEmpty() || inputPin != expectedPin) {
                 return false to LocalPairingResponseDto(ok = false, error = "PIN_INVALID")
             }
-            val privateBroker = if (settings.mqttMode == MqttNodePool.MODE_PRIVATE) {
-                PairingLinkCodec.parsePrivateBrokerFromWss(
-                    settings.mqttWssUrl,
-                    settings.mqttUsername,
-                    settings.mqttPassword
-                )
+            val mode = if (settings.mqttMode == MqttNodePool.MODE_PRIVATE) {
+                MqttNodePool.MODE_PRIVATE
+            } else {
+                MqttNodePool.MODE_POOL
+            }
+            val revision = com.xunting.data.prefs.XuntingPreferences.computePairingRevision(settings)
+            val privateBroker = if (mode == MqttNodePool.MODE_PRIVATE) {
+                com.xunting.data.prefs.XuntingPreferences.validatePrivatePairing(settings)
+                    ?: return true to LocalPairingResponseDto(
+                        ok = false,
+                        pairingRevision = revision,
+                        error = "私有模式未配置有效 WSS 地址"
+                    )
             } else null
             val remoteUrl = resolveRemoteBaseUrl(settings, lanUrl)
             val pairingPayload = PairingQrPayloadV2(
                 v = 2,
-                m = settings.mqttMode,
+                m = mode,
                 d = deviceId,
                 k = aesKey,
                 lan = lanUrl.ifBlank { null },
@@ -165,7 +182,8 @@ class LocalFallbackServer(
                 ok = true,
                 pairingUrl = pairingUrl,
                 remoteUrl = remoteUrl,
-                lanUrl = lanUrl
+                lanUrl = lanUrl,
+                pairingRevision = revision
             )
         }
     }
@@ -217,8 +235,11 @@ class LocalFallbackServer(
                 routing {
                     // 非敏感基础信息接口：严禁返回 pairingUrl、AES 密钥、PIN 或私有 Broker 账密
                     get("/api/info") {
-                        val settings = prefs.getSettings()
-                        val deviceId = settings.deviceId.ifBlank { prefs.ensureDeviceId() }
+                        val rawSettings = prefs.getSettings()
+                        val deviceId = rawSettings.deviceId.ifBlank { prefs.ensureDeviceId() }
+                        val aesKey = rawSettings.remoteAesKey.takeIf { AesGcmCrypto.isValidKeyBase64(it) }
+                            ?: prefs.ensureRemoteAesKey()
+                        val settings = rawSettings.copy(deviceId = deviceId, remoteAesKey = aesKey)
                         val lanUrl = _state.value.url.ifBlank {
                             telemetryBuilder.getLocalWifiIpv4()?.let { "http://$it:$DEFAULT_PORT" }.orEmpty()
                         }
@@ -231,10 +252,11 @@ class LocalFallbackServer(
                     // 受 PIN 鉴权保护的配对信息获取接口：供局域网切回外出模式免二次扫码
                     post("/api/pairing") {
                         val raw = call.receiveText()
-                        val settings = prefs.getSettings()
-                        val deviceId = settings.deviceId.ifBlank { prefs.ensureDeviceId() }
-                        val aesKey = settings.remoteAesKey.takeIf { AesGcmCrypto.isValidKeyBase64(it) }
+                        val rawSettings = prefs.getSettings()
+                        val deviceId = rawSettings.deviceId.ifBlank { prefs.ensureDeviceId() }
+                        val aesKey = rawSettings.remoteAesKey.takeIf { AesGcmCrypto.isValidKeyBase64(it) }
                             ?: prefs.ensureRemoteAesKey()
+                        val settings = rawSettings.copy(deviceId = deviceId, remoteAesKey = aesKey)
                         val lanUrl = _state.value.url.ifBlank {
                             telemetryBuilder.getLocalWifiIpv4()?.let { "http://$it:$DEFAULT_PORT" }.orEmpty()
                         }

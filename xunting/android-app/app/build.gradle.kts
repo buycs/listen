@@ -42,8 +42,8 @@ android {
         applicationId = "com.xunting"
         minSdk = 26
         targetSdk = 34
-        versionCode = 11
-        versionName = "1.0.7"
+        versionCode = 12
+        versionName = "1.0.8"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -64,7 +64,7 @@ android {
     }
 
     // ABI 分包：分别产出 arm64-v8a 与 armeabi-v7a 两个独立 Release APK，不生成超大 universal 包。
-    // 不加 versionCode 偏移：双包保持同一 versionCode（11），确保 version.json 检查更新双架构一致。
+    // 不加 versionCode 偏移：双包保持同一 versionCode（12），确保 version.json 检查更新双架构一致。
     splits {
         abi {
             isEnable = true
@@ -135,8 +135,9 @@ ksp {
 // 每次构建前自动将 web-console/ 同步到 assets/web/，保证 Cloudflare Pages 与本机本地兜底完全同源
 val syncWebConsoleAssets by tasks.registering(Sync::class) {
     from(rootProject.file("../web-console")) {
-        // Cloudflare Pages 专用响应头配置，无需打入 APK
+        // Cloudflare Pages 专用响应头配置与 Node 回归脚本无需打入 APK
         exclude("_headers")
+        exclude("tests/**")
     }
     into(file("src/main/assets/web"))
 }

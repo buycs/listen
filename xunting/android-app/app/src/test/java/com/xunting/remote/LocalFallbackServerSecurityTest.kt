@@ -48,14 +48,24 @@ class LocalFallbackServerSecurityTest {
         assertTrue(infoDto.pinRequired)
         assertEquals("http://192.168.1.50:8080", infoDto.lanUrl)
         assertEquals("https://remote.example.com", infoDto.remoteUrl)
+        assertEquals("private", infoDto.mqttMode)
+        assertTrue(infoDto.pairingRevision.matches(Regex("[0-9a-f]{12}")))
+        assertEquals(
+            com.xunting.data.prefs.XuntingPreferences.computePairingRevision(settings),
+            infoDto.pairingRevision
+        )
 
-        // 严禁包含任何敏感凭证或配对 URL
+        // 严禁包含任何敏感凭证、WSS 地址或配对 URL
         assertFalse(rawJson.contains("pairingUrl"))
         assertFalse(rawJson.contains("#cfg="))
         assertFalse(rawJson.contains(sampleAesKey))
         assertFalse(rawJson.contains("6789"))
         assertFalse(rawJson.contains("secret_mqtt_user"))
         assertFalse(rawJson.contains("secret_mqtt_password"))
+        assertFalse(rawJson.contains("private.emqxsl.cn"))
+        assertFalse(rawJson.contains("wss://"))
+        assertFalse(rawJson.contains("mqttWssUrl"))
+        assertFalse(rawJson.contains("mqttPassword"))
     }
 
     @Test
@@ -97,6 +107,10 @@ class LocalFallbackServerSecurityTest {
         assertTrue(authorized)
         assertTrue(resp.ok)
         assertTrue(resp.pairingUrl.startsWith("https://remote.example.com/#cfg="))
+        assertEquals(
+            com.xunting.data.prefs.XuntingPreferences.computePairingRevision(settings),
+            resp.pairingRevision
+        )
 
         val decoded = PairingLinkCodec.decodeFromUrlOrHash(resp.pairingUrl).getOrNull()
         assertNotNull(decoded)
@@ -106,6 +120,29 @@ class LocalFallbackServerSecurityTest {
         assertEquals("http://192.168.1.50:8080", decoded.lan)
         assertEquals("secret_mqtt_user", decoded.b?.u)
         assertEquals("secret_mqtt_password", decoded.b?.w)
+    }
+
+    @Test
+    fun `api pairing rejects private mode with missing or invalid wss instead of emitting incomplete snapshot`() {
+        listOf("", "   ", "wss://").forEach { badWss ->
+            val settings = samplePrivateSettings().copy(mqttWssUrl = badWss)
+            val (authorized, resp) = LocalFallbackServer.resolvePairingResponse(
+                rawBody = """{"pin":"6789"}""",
+                settings = settings,
+                deviceId = settings.deviceId,
+                aesKey = sampleAesKey,
+                lanUrl = "http://192.168.1.50:8080"
+            )
+            // PIN 校验已通过，但私有配置不完整：必须 ok=false 且不签发残缺 pairingUrl
+            assertTrue(authorized)
+            assertFalse("坏 WSS 不应返回成功快照: [$badWss]", resp.ok)
+            assertTrue(resp.error.orEmpty().contains("WSS"))
+            assertEquals("", resp.pairingUrl)
+            assertEquals(
+                com.xunting.data.prefs.XuntingPreferences.computePairingRevision(settings),
+                resp.pairingRevision
+            )
+        }
     }
 
     // ==================== 公网地址口径：手动填写 > 内置默认 > 局域网 ====================

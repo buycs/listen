@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=210" />
+  <link rel="stylesheet" href="css/style.css?v=211" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=210"></script>
-  <script src="js/transport.js?v=210"></script>
-  <script src="js/qr-decoder.js?v=210"></script>
-  <script src="js/app.js?v=210"></script>
+  <script src="js/crypto.js?v=211"></script>
+  <script src="js/transport.js?v=211"></script>
+  <script src="js/qr-decoder.js?v=211"></script>
+  <script src="js/app.js?v=211"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -2256,7 +2256,7 @@
         <div class="small" style="color:#c62828;" x-show="remotePinPrompt.error" x-text="remotePinPrompt.error"></div>
       </div>
       <div class="row between" style="gap:8px; margin-top:4px;">
-        <button type="button" class="sm outline" @click="skipRemotePinAndOpen()" :disabled="remotePinPrompt.busy">跳过直接打开</button>
+        <button type="button" class="sm outline" @click="skipRemotePinAndOpen()" :disabled="remotePinPrompt.busy">直接打开外出页</button>
         <div class="row" style="gap:8px;">
           <button type="button" class="sm outline" @click="cancelRemotePinPrompt()" :disabled="remotePinPrompt.busy">取消</button>
           <button type="button" class="sm" @click="submitRemotePinPrompt()" :disabled="remotePinPrompt.busy"

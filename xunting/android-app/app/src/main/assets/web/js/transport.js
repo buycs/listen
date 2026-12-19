@@ -229,7 +229,8 @@
           ok: true,
           pairingUrl: data.pairingUrl,
           remoteUrl: data.remoteUrl || '',
-          lanUrl: data.lanUrl || ''
+          lanUrl: data.lanUrl || '',
+          pairingRevision: data.pairingRevision || ''
         };
       }
       return {
@@ -452,7 +453,8 @@
           ok: true,
           pairingUrl: data.pairingUrl,
           remoteUrl: data.remoteUrl || '',
-          lanUrl: data.lanUrl || ''
+          lanUrl: data.lanUrl || '',
+          pairingRevision: data.pairingRevision || ''
         };
       }
       return {
@@ -492,12 +494,14 @@
       wss: String(wss || '').trim(),
       u: String(u || '').trim(),
       p: String(p || ''),
-      pin: String(src.pin || '').trim()
+      pin: String(src.pin || '').trim(),
+      rev: String(src.rev || src.pairingRevision || '').trim()
     };
   }
 
   /**
    * 编码为紧凑 v2 `#cfg=<base64url>`（用于居家切外出免二次扫码携带参数）
+   * 私有模式缺少有效 WSS 时返回空串，严禁生成缺少 b 的残缺 hash。
    */
   function encodePairingHash(cfg) {
     const cryptoApi = getCrypto();
@@ -507,13 +511,46 @@
     if (n.lan) compact.lan = n.lan;
     if (n.pub) compact.pub = n.pub;
     if (n.pin) compact.pin = n.pin;
+    if (n.rev) compact.rev = n.rev;
     if (n.m === 'private') {
       const parsed = parsePrivateWssUrl(n.wss);
-      if (parsed) {
-        compact.b = { h: parsed.h, p: parsed.p, u: n.u || '', w: n.p || '', path: parsed.path || '/mqtt' };
-      }
+      if (!parsed) return '';
+      compact.b = { h: parsed.h, p: parsed.p, u: n.u || '', w: n.p || '', path: parsed.path || '/mqtt' };
     }
     return '#cfg=' + cryptoApi.encodeBase64UrlUtf8(JSON.stringify(compact));
+  }
+
+  /** 私有模式配置必须能解析出有效 WSS，杜绝残缺私有载荷被应用 */
+  function assertValidPairingConfig(cfg) {
+    if (cfg && cfg.m === 'private' && !parsePrivateWssUrl(cfg.wss)) {
+      throw new Error('私有模式缺少有效 WSS 地址');
+    }
+    return cfg;
+  }
+
+  /**
+   * 安全合并：残缺私有载荷（m=private 但 wss 无效/为空）绝不覆盖现有配置；
+   * 合法私有/公共快照按 incoming 生效，仅缺失的 d/k/lan/pub/pin/rev 回退沿用 existing。
+   */
+  function mergePairingConfig(existing, incoming) {
+    const base = normalizeConfig(existing);
+    const inc = normalizeConfig(incoming);
+    if (inc.m === 'private' && !parsePrivateWssUrl(inc.wss)) {
+      return { ok: false, error: '私有模式缺少有效 WSS 地址', cfg: base };
+    }
+    if (!inc.d) {
+      return { ok: false, error: '配对信息缺少设备 ID', cfg: base };
+    }
+    const merged = normalizeConfig({
+      ...inc,
+      d: inc.d || base.d,
+      k: inc.k || base.k,
+      lan: inc.lan || base.lan,
+      pub: inc.pub || base.pub,
+      pin: inc.pin || base.pin,
+      rev: inc.rev || base.rev
+    });
+    return { ok: true, error: '', cfg: merged };
   }
 
   /**
@@ -536,14 +573,14 @@
       const cfg = normalizeConfig(parsed);
       if (!cfg.d) throw new Error('配对信息缺少设备 ID');
       if (!cryptoApi.isValidKeyBase64(cfg.k)) throw new Error('配对信息 AES 密钥无效');
-      return cfg;
+      return assertValidPairingConfig(cfg);
     }
 
     if (text.startsWith('{')) {
       const parsed = JSON.parse(text);
       const cfg = normalizeConfig(parsed);
       if (!cfg.d) throw new Error('配对 JSON 缺少设备 ID');
-      return cfg;
+      return assertValidPairingConfig(cfg);
     }
 
     // 尝试按纯 Base64URL 解析
@@ -552,7 +589,7 @@
       const parsed = JSON.parse(jsonStr);
       const cfg = normalizeConfig(parsed);
       if (!cfg.d) throw new Error('配对信息缺少设备 ID');
-      return cfg;
+      return assertValidPairingConfig(cfg);
     }
     throw new Error('无法识别的配对格式');
   }
@@ -566,6 +603,9 @@
     if (!hash.includes('cfg=')) return null;
     try {
       const cfg = parsePairingInput(hash);
+      if (cfg.m === 'private' && !parsePrivateWssUrl(cfg.wss)) {
+        throw new Error('私有模式缺少有效 WSS 地址');
+      }
       saveConfig(cfg);
       if (window.history && window.history.replaceState) {
         window.history.replaceState(null, '', window.location.pathname + window.location.search);
@@ -1470,22 +1510,28 @@
     }
   }
 
+  async function fetchLocalInfo(timeoutMs) {
+    const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : 1500;
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), ms);
+      const res = await fetch('/api/info', { cache: 'no-store', signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const info = await res.json();
+      return info && typeof info === 'object' ? info : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   async function detectLocalFallback() {
     // 公网 HTTPS 页面直接跳过局域网 /api/info 探测，消除首屏 404 并直入外出模式
     if (typeof window !== 'undefined' && window.location && window.location.protocol === 'https:') {
       return null;
     }
-    try {
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), 1500);
-      const res = await fetch('/api/info', { signal: ctrl.signal });
-      clearTimeout(timer);
-      if (!res.ok) return null;
-      const info = await res.json();
-      return info && info.mode === 'LOCAL_FALLBACK' ? info : null;
-    } catch (_) {
-      return null;
-    }
+    const info = await fetchLocalInfo(1500);
+    return info && info.mode === 'LOCAL_FALLBACK' ? info : null;
   }
 
   /**
@@ -1509,7 +1555,8 @@
           ok: true,
           pairingUrl: data.pairingUrl,
           remoteUrl: data.remoteUrl || '',
-          lanUrl: data.lanUrl || ''
+          lanUrl: data.lanUrl || '',
+          pairingRevision: data.pairingRevision || ''
         };
       }
       return {
@@ -1551,10 +1598,13 @@
     saveConfig,
     clearConfig,
     normalizeConfig,
+    mergePairingConfig,
+    parsePrivateWssUrl,
     encodePairingHash,
     parsePairingInput,
     extractAndClearHashPairing,
     deriveConnectionUiState,
+    fetchLocalInfo,
     detectLocalFallback,
     fetchLocalPairing,
     isMqttAuthError,

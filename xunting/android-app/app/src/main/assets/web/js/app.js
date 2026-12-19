@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v210',
+    webShellVersion: 'v211',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -220,7 +220,7 @@ function xuntingApp() {
     deletePlayLogOpen: false,
     deletePlayLogTarget: null,
     deletePlayLogDate: null,
-    pairForm: { v: 2, m: 'pool', d: '', k: '', lan: '', pub: '', wss: '', u: '', p: '', pin: '' },
+    pairForm: { v: 2, m: 'pool', d: '', k: '', lan: '', pub: '', wss: '', u: '', p: '', pin: '', rev: '' },
     pairPasteText: '',
     qrScanning: false,
     qrDecoding: false,
@@ -259,6 +259,8 @@ function xuntingApp() {
     toastTimer: null,
     savedLanUrl: '',
     savedRemoteUrl: '',
+    localMqttMode: '',
+    localPairingRevision: '',
     remoteTimeoutBanner: false,
     _remoteTimeoutTimer: null,
     lanSwitchChecking: false,
@@ -585,10 +587,11 @@ function xuntingApp() {
       } catch (_) {}
     },
 
-    withModeTargetQuery(rawUrl, targetMode) {
+    withModeTargetQuery(rawUrl, targetMode, fromMode) {
       const target = this.normalizeModeTarget(targetMode);
       const raw = String(rawUrl || '').trim();
       if (!raw || !target) return raw;
+      const from = String(fromMode || '').trim();
       const hashIdx = raw.indexOf('#');
       const base = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
       const hash = hashIdx >= 0 ? raw.slice(hashIdx) : '';
@@ -596,11 +599,61 @@ function xuntingApp() {
         const origin = (typeof window !== 'undefined' && window.location && window.location.href) || 'http://localhost/';
         const u = new URL(base, origin);
         u.searchParams.set('target', target);
+        if (from) u.searchParams.set('from', from);
+        else u.searchParams.delete('from');
         return u.toString() + hash;
       } catch (_) {
         const sep = base.includes('?') ? '&' : '?';
-        return base + sep + 'target=' + encodeURIComponent(target) + hash;
+        const query = 'target=' + encodeURIComponent(target) + (from ? '&from=' + encodeURIComponent(from) : '');
+        return base + sep + query + hash;
       }
+    },
+
+    /** 远端页切到局域网页时携带 from=remote：记入会话供返回外出时零弹窗沿用远端配置 */
+    markLanFromRemoteFromLocation() {
+      try {
+        const params = new URLSearchParams(window.location.search || '');
+        if (String(params.get('from') || '').trim().toLowerCase() !== 'remote') return false;
+        sessionStorage.setItem('xunting_lan_from_remote', '1');
+        if (window.history && window.history.replaceState) {
+          const url = new URL(window.location.href);
+          url.searchParams.delete('from');
+          window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+        }
+        return true;
+      } catch (_) {
+        return false;
+      }
+    },
+
+    isLanFromRemoteSession() {
+      try {
+        return sessionStorage.getItem('xunting_lan_from_remote') === '1';
+      } catch (_) {
+        return false;
+      }
+    },
+
+    /**
+     * 用播放端 /api/info 的非敏感 mqttMode + pairingRevision 校验局域网缓存：
+     * 模式/指纹不一致或旧缓存缺少 rev 时，立即清空凭据（k/wss/u/p/rev）、保留 d/lan/pub/pin。
+     */
+    applyLocalInfoMetadata(info) {
+      const mode = info && info.mqttMode === 'private' ? 'private' : 'pool';
+      const rev = String((info && info.pairingRevision) || '').trim();
+      this.localMqttMode = mode;
+      this.localPairingRevision = rev;
+      const cachedRev = String(this.pairForm.rev || '').trim();
+      const stale = this.pairForm.m !== mode || !cachedRev || !rev || cachedRev !== rev;
+      if (stale) {
+        this.pairForm.k = '';
+        this.pairForm.wss = '';
+        this.pairForm.u = '';
+        this.pairForm.p = '';
+        this.pairForm.rev = '';
+        this.pairForm.m = mode;
+      }
+      return stale;
     },
 
     restoreModeSwitchHandshake() {
@@ -747,6 +800,7 @@ function xuntingApp() {
       // 同步恢复（任何 await 之前）：标签页、切换遮罩、首屏缓存、顶栏高度与启动兜底
       this.restoreActiveTab();
       this.restoreModeSwitchHandshake();
+      this.markLanFromRemoteFromLocation();
       this.restoreCachedSnapshots();
       this.initHeaderHeight();
       this.startBootWatchdog();
@@ -823,6 +877,9 @@ function xuntingApp() {
         this.pairForm.d = localInfo.deviceId || this.pairForm.d;
         this.pairForm.lan = lanFromServer;
         if (remoteFromServer) this.pairForm.pub = remoteFromServer;
+        // 模式/配置指纹不一致或旧缓存无 rev：立即清除局域网 origin 过期凭据，避免旧公共池缓存被带回远端
+        const cacheInvalidated = this.applyLocalInfoMetadata(localInfo);
+        if (cacheInvalidated) window.XuntingTransport.saveConfig(this.pairForm);
         if (this.pairForm.lan) this.savedLanUrl = window.XuntingTransport.saveLanUrl(this.pairForm.lan);
         if (this.pairForm.pub) this.savedRemoteUrl = window.XuntingTransport.saveRemoteUrl(this.pairForm.pub);
         this.startTransport();
@@ -1452,7 +1509,7 @@ function xuntingApp() {
         const verdict = window.XuntingTransport.evaluateLanSwitchCheck(clientIp, devicePublicIp);
         if (verdict === 'MATCH') {
           this.beginModeSwitch('local');
-          window.location.href = this.withModeTargetQuery(targetUrl, 'local');
+          window.location.href = this.withModeTargetQuery(targetUrl, 'local', 'remote');
           return;
         }
         // 需要用户确认时先收起过渡遮罩，交给确认弹窗（确认后再进入切换遮罩）
@@ -1479,11 +1536,11 @@ function xuntingApp() {
       this.lanSwitchConfirm = { open: false, kind: '', targetUrl: '' };
       if (targetUrl) {
         this.beginModeSwitch('local');
-        window.location.href = this.withModeTargetQuery(targetUrl, 'local');
+        window.location.href = this.withModeTargetQuery(targetUrl, 'local', 'remote');
       }
     },
 
-    /** 局域网直连 -> 切回远程控制：已有密钥直接带 #cfg= 跳转；缺密钥时经 POST /api/pairing 校验 PIN 换取 */
+    /** 局域网直连 -> 切回远程控制：先实时核对 /api/info 新鲜度，绝不携带过期 LAN 缓存跳远端 */
     async switchBackToRemote() {
       const remoteBase = this.remoteSwitchTargetUrl();
       if (!remoteBase) {
@@ -1492,20 +1549,48 @@ function xuntingApp() {
         this.pairingFormExpanded = true;
         return;
       }
-      if (this.pairForm.d && this.pairForm.k) {
+      const info = await window.XuntingTransport.fetchLocalInfo();
+      const hasInfo = !!(info && info.mode === 'LOCAL_FALLBACK');
+      let cacheCleared = false;
+      if (hasInfo) {
+        if (!this.pairForm.d && info.deviceId) this.pairForm.d = String(info.deviceId).trim();
+        cacheCleared = this.applyLocalInfoMetadata(info);
+        if (cacheCleared) {
+          const lanFromServer = info.lanUrl || window.location.origin || '';
+          const remoteFromServer = window.XuntingTransport.normalizeRemoteUrl(info.remoteUrl || info.publicWebUrl);
+          if (lanFromServer) this.pairForm.lan = lanFromServer;
+          if (remoteFromServer) this.pairForm.pub = remoteFromServer;
+          window.XuntingTransport.saveConfig(this.pairForm);
+        }
+      }
+      const infoMode = hasInfo ? (info.mqttMode === 'private' ? 'private' : 'pool') : '';
+      const infoRev = hasInfo ? String(info.pairingRevision || '').trim() : '';
+      const cacheRev = String(this.pairForm.rev || '').trim();
+      const privateWssOk = this.pairForm.m !== 'private' ||
+        !!window.XuntingTransport.parsePrivateWssUrl(this.pairForm.wss);
+      const cacheFresh = hasInfo && !cacheCleared && !!infoRev && !!this.pairForm.d && !!this.pairForm.k &&
+        this.pairForm.m === infoMode && cacheRev === infoRev && privateWssOk;
+      if (cacheFresh) {
         this._navigateToRemoteWithConfig(remoteBase, this.pairForm);
         return;
       }
-      // 本地尚无公网配对密钥时：若已有保存的 PIN，先尝试静默通过 POST /api/pairing 换取最新配对信息
+      // 缓存为空或已过期：优先用本地保存的 PIN（或设备免 PIN）静默拉取设备最新权威快照
       const storedPin = String(this.pairForm.pin || '').trim();
-      if (storedPin) {
+      const pinNotRequired = hasInfo && info.pinRequired === false;
+      if (storedPin || pinNotRequired) {
         const applied = await this._tryFetchAndApplyLocalPairing(storedPin, remoteBase);
         if (applied.ok) {
           this._navigateToRemoteWithConfig(applied.remoteBase || remoteBase, this.pairForm);
           return;
         }
       }
-      // 未存 PIN 或旧 PIN 已失效：弹窗提示输入 PIN 校验通过后再放行
+      // 本地无 PIN 且本次会话由远端切来：直接打开远端页，不携带任何 #cfg，沿用远端 origin 自己的私有配置
+      if (!storedPin && this.isLanFromRemoteSession()) {
+        this.beginModeSwitch('remote');
+        window.location.href = this.withModeTargetQuery(remoteBase + '/', 'remote');
+        return;
+      }
+      // 否则弹 PIN 校验（弹窗保留「直接打开外出页」次要出口，同样不带 #cfg）
       this.remotePinPrompt = {
         open: true,
         pin: storedPin,
@@ -1568,7 +1653,9 @@ function xuntingApp() {
         if (!res.ok) {
           this.remotePinPrompt.error = res.error === 'PIN_INVALID'
             ? 'PIN 码不正确，请在播放端「系统设置 → 远程控制」查看'
-            : '无法从播放端获取配对信息，请稍后重试';
+            : (res.error && res.error !== 'PAIRING_FETCH_FAILED' && res.error !== 'PAIRING_PARSE_FAILED'
+              ? res.error
+              : '无法从播放端获取配对信息，请稍后重试');
           return;
         }
         const targetBase = res.remoteBase || this.remotePinPrompt.remoteBase;
@@ -1590,27 +1677,30 @@ function xuntingApp() {
         // 局域网地址不得当作公网地址：播放端未上报有效公网地址时沿用本次切换的目标地址
         const remoteFromServer = window.XuntingTransport.normalizeRemoteUrl(res.remoteUrl || parsed.pub) ||
           window.XuntingTransport.normalizeRemoteUrl(fallbackRemoteBase);
-        this.pairForm = window.XuntingTransport.normalizeConfig({
-          ...this.pairForm,
+        const incoming = window.XuntingTransport.normalizeConfig({
           ...parsed,
+          rev: String(res.pairingRevision || parsed.rev || '').trim(),
           pin: pin || parsed.pin,
           lan: lanFromServer || parsed.lan,
-          pub: remoteFromServer || this.pairForm.pub
+          pub: remoteFromServer || parsed.pub
         });
+        const merged = window.XuntingTransport.mergePairingConfig(this.pairForm, incoming);
+        if (!merged.ok) return { ok: false, error: merged.error || 'PAIRING_PARSE_FAILED' };
+        this.pairForm = merged.cfg;
         window.XuntingTransport.saveConfig(this.pairForm);
         if (this.pairForm.lan) this.savedLanUrl = window.XuntingTransport.saveLanUrl(this.pairForm.lan);
         if (this.pairForm.pub) this.savedRemoteUrl = window.XuntingTransport.saveRemoteUrl(this.pairForm.pub);
         return { ok: true, remoteBase: remoteFromServer || fallbackRemoteBase };
-      } catch (_) {
-        return { ok: false, error: 'PAIRING_PARSE_FAILED' };
+      } catch (err) {
+        return { ok: false, error: (err && err.message) || 'PAIRING_PARSE_FAILED' };
       }
     },
 
     _navigateToRemoteWithConfig(remoteBase, cfg) {
       const cleanBase = String(remoteBase || '').trim().replace(/\/+$/, '');
       if (!cleanBase) return;
-      this.beginModeSwitch('remote');
       const remoteUrl = cleanBase + '/';
+      let targetUrl = this.withModeTargetQuery(remoteUrl, 'remote');
       if (cfg && cfg.d && cfg.k) {
         const cfgWithAddresses = {
           ...cfg,
@@ -1618,12 +1708,14 @@ function xuntingApp() {
           pub: cleanBase
         };
         const hash = window.XuntingTransport.encodePairingHash(cfgWithAddresses);
-        if (hash) {
-          window.location.href = this.withModeTargetQuery(remoteUrl + hash, 'remote');
+        if (!hash) {
+          this.toast('配对配置不完整（私有模式缺少有效 WSS 地址），已阻止跳转');
           return;
         }
+        targetUrl = this.withModeTargetQuery(remoteUrl + hash, 'remote');
       }
-      window.location.href = this.withModeTargetQuery(remoteUrl, 'remote');
+      this.beginModeSwitch('remote');
+      window.location.href = targetUrl;
     },
 
     openPairing() {
@@ -5831,7 +5923,12 @@ onWheelScroll(e) {
     },
 
     savePairingAndConnect() {
-      this.pairForm = window.XuntingTransport.normalizeConfig(this.pairForm);
+      const normalized = window.XuntingTransport.normalizeConfig(this.pairForm);
+      if (normalized.m === 'private' && !window.XuntingTransport.parsePrivateWssUrl(normalized.wss)) {
+        this.toast('私有模式请填写有效的 WSS 地址后再保存');
+        return;
+      }
+      this.pairForm = normalized;
       window.XuntingTransport.saveConfig(this.pairForm);
       if (this.pairForm.lan) this.savedLanUrl = window.XuntingTransport.saveLanUrl(this.pairForm.lan);
       if (this.pairForm.pub) this.savedRemoteUrl = window.XuntingTransport.saveRemoteUrl(this.pairForm.pub);
@@ -5854,7 +5951,7 @@ onWheelScroll(e) {
       if (this.transport) this.transport.disconnect();
       this.transport = null;
       window.XuntingTransport.clearConfig();
-      this.pairForm = { v: 2, m: 'pool', d: '', k: '', lan: this.savedLanUrl || '', pub: this.savedRemoteUrl || window.XuntingTransport.DEFAULT_REMOTE_URL || '', wss: '', u: '', p: '', pin: '' };
+      this.pairForm = { v: 2, m: 'pool', d: '', k: '', lan: this.savedLanUrl || '', pub: this.savedRemoteUrl || window.XuntingTransport.DEFAULT_REMOTE_URL || '', wss: '', u: '', p: '', pin: '', rev: '' };
       this.deviceOnline = false;
       this.connPhase = 'offline';
       this.connText = '已清除配对';
@@ -5865,10 +5962,12 @@ onWheelScroll(e) {
     applyPairingJsonText() {
       try {
         const parsed = window.XuntingTransport.parsePairingInput(this.pairPasteText);
-        this.pairForm = window.XuntingTransport.normalizeConfig({
-          ...this.pairForm,
-          ...parsed
-        });
+        const merged = window.XuntingTransport.mergePairingConfig(this.pairForm, parsed);
+        if (!merged.ok) {
+          this.toast('配对内容无效：' + (merged.error || '配置不完整'));
+          return;
+        }
+        this.pairForm = merged.cfg;
         this.pairPasteText = '';
         this.savePairingAndConnect();
       } catch (e) {
