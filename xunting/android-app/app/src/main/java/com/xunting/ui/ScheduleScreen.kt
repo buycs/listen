@@ -150,6 +150,9 @@ fun ScheduleScreen(viewModel: MainViewModel) {
     var editingPlanStepId by remember { mutableStateOf<Long?>(null) }
     val editingPlan = editingPlanId?.let { id -> ui.plans.firstOrNull { it.id == id } }
     var deletingPlan by remember { mutableStateOf<ListeningPlanEntity?>(null) }
+    var deletingSlot by remember { mutableStateOf<ScheduleSlotEntity?>(null) }
+    var deletingStep by remember { mutableStateOf<ScheduleStepEntity?>(null) }
+    var copyModeIntoMode by remember { mutableStateOf<ScheduleMode?>(null) }
     var resettingEbbinghausPlanId by remember { mutableStateOf<Long?>(null) }
     var pendingGlobalSourcePlanId by remember { mutableStateOf<Long?>(null) }
     var editingStep by remember { mutableStateOf<ScheduleStepEntity?>(null) }
@@ -175,6 +178,12 @@ fun ScheduleScreen(viewModel: MainViewModel) {
                 editingStep = null
                 viewModel.showToast("该步骤已被远程删除")
             }
+        }
+        deletingSlot?.let { slot ->
+            if (ui.slots.none { it.id == slot.id }) deletingSlot = null
+        }
+        deletingStep?.let { step ->
+            if (ui.stepsBySlot.values.flatten().none { it.id == step.id }) deletingStep = null
         }
         addStepSlotId?.let { slotId ->
             if (ui.slots.none { it.id == slotId }) addStepSlotId = null
@@ -244,12 +253,15 @@ fun ScheduleScreen(viewModel: MainViewModel) {
         }
 
 
+        val modeSlots = ui.slots.filter { it.mode == selectedMode }.sortedBy { it.startTime }
         ModeTabs(
             selected = selectedMode,
             customModeName = customModeName,
             longHolidayActive = ui.control.isLongHoliday,
+            showCopy = modeSlots.isNotEmpty(),
             onSelect = { selectedModeName = it.name },
-            onLongPress = { copyModeSource = it }
+            onLongPress = { copyModeSource = it },
+            onCopy = { copyModeSource = it }
         )
         if (selectedMode == ScheduleMode.LONG_HOLIDAY) {
             LongHolidayHintCard(active = ui.control.isLongHoliday)
@@ -273,15 +285,41 @@ fun ScheduleScreen(viewModel: MainViewModel) {
             }
         }
 
-        val modeSlots = ui.slots.filter { it.mode == selectedMode }.sortedBy { it.startTime }
         if (modeSlots.isEmpty()) {
             Card(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "该模式还没有时间槽，点下方「添加时间槽」开始排课",
-                    modifier = Modifier.padding(16.dp),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "该模式还没有时间槽，点下方「添加时间槽」开始排课，或从其他模式复制已有排课",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable { copyModeIntoMode = selectedMode }
+                            .padding(horizontal = 2.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp),
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "从其他模式复制排课",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             }
         }
         modeSlots.forEach { slot ->
@@ -294,9 +332,11 @@ fun ScheduleScreen(viewModel: MainViewModel) {
                 multiRoleEnabled = settings.isMultiRoleEnabled,
                 onToggleEnabled = { viewModel.setSlotEnabled(slot.id, it) },
                 onEditSlot = { editingSlot = it },
-                onDelete = { viewModel.deleteSlot(slot.id) },
+                onDelete = { deletingSlot = slot },
                 onAddStep = { addStepSlotId = slot.id },
-                onDeleteStep = { viewModel.deleteStep(it) },
+                onDeleteStep = { stepId ->
+                    deletingStep = ui.stepsBySlot.values.flatten().firstOrNull { it.id == stepId }
+                },
                 onMoveStep = { id, up -> viewModel.moveStep(id, up) },
                 onEditPlan = { plan, step ->
                     editingPlanId = plan.id
@@ -542,6 +582,40 @@ fun ScheduleScreen(viewModel: MainViewModel) {
             dismissButton = { TextButton(onClick = { deletingPlan = null }) { Text("取消") } }
         )
     }
+    deletingSlot?.let { slot ->
+        val stepCount = ui.stepsBySlot[slot.id].orEmpty().size
+        val labelSuffix = if (slot.label.isBlank()) "" else "（${slot.label}）"
+        val stepSuffix = if (stepCount > 0) "（含 $stepCount 个步骤）" else ""
+        AlertDialog(
+            onDismissRequest = { deletingSlot = null },
+            title = { Text("删除时间槽") },
+            text = { Text("删除时间槽「${slot.startTime}$labelSuffix」$stepSuffix？此操作不可恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deletingSlot = null
+                    viewModel.deleteSlot(slot.id)
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deletingSlot = null }) { Text("取消") } }
+        )
+    }
+    deletingStep?.let { step ->
+        val planName = ui.plans.firstOrNull { it.id == step.planId }?.name ?: "（计划已删除）"
+        val slotTime = ui.slots.firstOrNull { it.id == step.slotId }?.startTime
+        val slotSuffix = if (slotTime != null) "（时间槽 $slotTime）" else ""
+        AlertDialog(
+            onDismissRequest = { deletingStep = null },
+            title = { Text("删除步骤") },
+            text = { Text("删除步骤「$planName」$slotSuffix？此操作不可恢复。") },
+            confirmButton = {
+                TextButton(onClick = {
+                    deletingStep = null
+                    viewModel.deleteStep(step.id)
+                }) { Text("删除", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton(onClick = { deletingStep = null }) { Text("取消") } }
+        )
+    }
     editingPlan?.let { plan ->
         PlanEditorDialog(
             plan = plan,
@@ -673,6 +747,31 @@ fun ScheduleScreen(viewModel: MainViewModel) {
             },
             confirmButton = {},
             dismissButton = { TextButton(onClick = { copyModeSource = null }) { Text("取消") } }
+        )
+    }
+    copyModeIntoMode?.let { target ->
+        AlertDialog(
+            onDismissRequest = { copyModeIntoMode = null },
+            title = { Text("从其他模式复制到「${modeLabel(target, customModeName)}」") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        "选择要复制的源模式，将覆盖当前模式原有时间槽：",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    ScheduleMode.entries.filter { it != target }.forEach { source ->
+                        TextButton(
+                            onClick = {
+                                copyModeIntoMode = null
+                                copyModeConfirm = source to target
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text(modeLabel(source, customModeName)) }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { copyModeIntoMode = null }) { Text("取消") } }
         )
     }
     copyModeConfirm?.let { (source, target) ->
@@ -822,10 +921,15 @@ private fun ModeTabs(
     selected: ScheduleMode,
     customModeName: String,
     longHolidayActive: Boolean,
+    showCopy: Boolean,
     onSelect: (ScheduleMode) -> Unit,
-    onLongPress: (ScheduleMode) -> Unit
+    onLongPress: (ScheduleMode) -> Unit,
+    onCopy: (ScheduleMode) -> Unit
 ) {
-    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         ScheduleMode.entries.forEach { mode ->
             val active = mode == selected
             val showTakeoverDot = mode == ScheduleMode.LONG_HOLIDAY && longHolidayActive
@@ -863,6 +967,37 @@ private fun ModeTabs(
                     overflow = TextOverflow.Ellipsis,
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center
                 )
+            }
+        }
+        if (showCopy) {
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                    .clickable { onCopy(selected) }
+                    .padding(horizontal = 7.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = "复制当前模式排课",
+                        modifier = Modifier.size(12.dp),
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "复制",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
             }
         }
     }

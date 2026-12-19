@@ -48,6 +48,7 @@ html, body {
   line-height: 1.45;
   overflow-x: hidden;
 }
+body.modal-open { overflow: hidden; }
 
 .app-shell {
   max-width: var(--app-max);
@@ -350,6 +351,19 @@ button, .btn {
   flex-shrink: 0;
   transition: opacity .15s, transform .1s;
 }
+/* 键鼠悬停与键盘焦点反馈；触屏保持轻量无残留 */
+@media (hover: hover) {
+  button:not(:disabled):hover { filter: brightness(0.95); }
+  .slot-main:hover, .step-main:hover, .plan-main:hover { background: rgba(46, 125, 50, 0.05); }
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+}
 button:active { transform: scale(0.98); }
 button:disabled { opacity: 0.45; cursor: not-allowed; }
 button.tonal {
@@ -634,6 +648,23 @@ button.btn-with-ico {
   gap: 6px;
   padding: 0 1px;
   background: transparent;
+}
+.sched-mode-row {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
+}
+.sched-mode-row .sched-mode-tabs {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.sched-mode-row .sched-copy-btn {
+  flex-shrink: 0;
+  min-height: 34px;
+  height: auto;
+  padding: 4px 8px;
+  font-size: 12px;
+  line-height: 1.2;
 }
 .sched-longholiday-line {
   padding: 6px 9px;
@@ -1442,6 +1473,23 @@ input[type="range"]::-webkit-slider-thumb {
 }
 .qr-hint-link:active { transform: none; }
 
+/* PC 无摄像头配对兜底：优先提示粘贴链接，粘贴框轻微高亮 */
+.pc-pair-hint {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--primary-soft);
+  color: var(--primary-dark);
+  line-height: 1.4;
+}
+.pair-paste-row.pc-emphasis input {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(46, 125, 50, 0.10);
+}
+.corrupted-tag {
+  color: var(--danger);
+  font-weight: 600;
+}
+
 /* ==================== 4 栏导航 / App 对齐令牌 ==================== */
 
 .topbar {
@@ -1729,6 +1777,14 @@ input[type="range"]::-webkit-slider-thumb {
 }
 .plan-row:last-child { border-bottom: none; }
 .plan-main { flex: 1; min-width: 0; cursor: pointer; }
+.slot-main, .step-main, .plan-main {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: manipulation;
+  border-radius: 6px;
+  transition: background-color .15s;
+}
 .plan-name {
   font-size: var(--font-body);
   font-weight: 600;
@@ -2978,6 +3034,7 @@ input[type="range"]::-webkit-slider-thumb {
   flex-wrap: nowrap;
   gap: 6px;
   overflow-x: auto;
+  overscroll-behavior-x: contain;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
   padding: 1px 0 2px;

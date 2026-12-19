@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v207',
+    webShellVersion: 'v208',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -216,6 +216,9 @@ function xuntingApp() {
     qrDecoding: false,
     qrStream: null,
     qrRafId: null,
+    pointerFine: false,
+    hasVideoInput: true,
+    qrCameraUnavailable: false,
     pairingOpen: false,
     pairingFormExpanded: false,
     checkingPairing: false,
@@ -259,6 +262,104 @@ function xuntingApp() {
       const eligible = proto === 'https:' || host === 'localhost' || host === '127.0.0.1';
       if (!eligible) return;
       navigator.serviceWorker.register('./sw.js').catch(() => {});
+    },
+
+    detectVideoInput() {
+      try {
+        if (!(navigator.mediaDevices && typeof navigator.mediaDevices.enumerateDevices === 'function')) {
+          this.hasVideoInput = false;
+          return;
+        }
+        navigator.mediaDevices.enumerateDevices()
+          .then((devices) => {
+            this.hasVideoInput = (devices || []).some((d) => d && d.kind === 'videoinput');
+          })
+          .catch(() => {});
+      } catch (_) {}
+    },
+
+    showPcPairHint() {
+      return !!(this.pointerFine || !this.hasVideoInput || this.qrCameraUnavailable);
+    },
+
+    pairPasteEmphasis() {
+      return !!(this.showPcPairHint() || this.liveQrScanBlockReason());
+    },
+
+    hasOpenModal() {
+      return !!(
+        this.planFolderPickerOpen || this.planTrackPickerOpen ||
+        (this.planEditOpen && this.planEditDraft) || this.stepEditOpen ||
+        this.copySlotTarget !== null || this.copyModeOpen ||
+        this.playlistOpen || this.sleepTimerOpen || this.slotEditOpen ||
+        this.timeWheelOpen || this.wheelOpen || this.pauseSheetOpen ||
+        this.customRenameOpen || this.actionMenuOpen || this.localDeleteOpen ||
+        this.deletePlayLogOpen || this.statsGoalEditOpen || this.roleTagPickerOpen ||
+        this.roleManageOpen || this.pairingOpen || !!(this.lanSwitchConfirm && this.lanSwitchConfirm.open) ||
+        !!(this.remotePinPrompt && this.remotePinPrompt.open)
+      );
+    },
+
+    syncModalScrollLock() {
+      try {
+        if (typeof document === 'undefined' || !document.body) return;
+        document.body.classList.toggle('modal-open', this.hasOpenModal());
+      } catch (_) {}
+    },
+
+    closeTopmostModal() {
+      const layers = [
+        { open: !!(this.remotePinPrompt && this.remotePinPrompt.open), close: () => this.cancelRemotePinPrompt() },
+        { open: !!(this.lanSwitchConfirm && this.lanSwitchConfirm.open), close: () => this.cancelLanSwitchConfirm() },
+        { open: this.roleManageOpen, close: () => this.closeRoleManage() },
+        { open: this.pairingOpen, close: () => this.closePairing() },
+        { open: this.timeWheelOpen, close: () => { this.timeWheelOpen = false; } },
+        { open: this.wheelOpen, close: () => { this.wheelOpen = false; } },
+        { open: this.statsGoalEditOpen, close: () => this.closeStatsGoalEditor() },
+        { open: this.sleepTimerOpen, close: () => { this.sleepTimerOpen = false; } },
+        { open: this.playlistOpen, close: () => { this.playlistOpen = false; } },
+        { open: this.roleTagPickerOpen, close: () => this.closeRecordRolePicker() },
+        { open: this.actionMenuOpen, close: () => { this.actionMenuOpen = false; } },
+        { open: this.deletePlayLogOpen, close: () => this.cancelDeletePlayLog() },
+        { open: this.localDeleteOpen, close: () => this.cancelLocalDelete() },
+        { open: this.pauseSheetOpen, close: () => { this.pauseSheetOpen = false; } },
+        { open: this.customRenameOpen, close: () => this.closeCustomRename() },
+        { open: this.copySlotTarget !== null, close: () => { this.copySlotTarget = null; } },
+        { open: this.copyModeOpen, close: () => this.closeCopyMode() },
+        { open: this.planFolderPickerOpen, close: () => this.closePlanFolderPicker() },
+        { open: this.planTrackPickerOpen, close: () => { this.planTrackPickerOpen = false; } },
+        { open: this.planEditOpen && !!this.planEditDraft, close: () => this.closePlanEditor() },
+        { open: this.stepEditOpen, close: () => { this.stepEditOpen = false; } },
+        { open: this.slotEditOpen, close: () => { this.slotEditOpen = false; } }
+      ];
+      for (let i = 0; i < layers.length; i++) {
+        if (layers[i].open) {
+          layers[i].close();
+          return true;
+        }
+      }
+      return false;
+    },
+
+    refreshVisibleState() {
+      try {
+        if (this.transport && typeof this.transport.sendCommand === 'function') {
+          Promise.resolve(this.transport.sendCommand('GET_STATUS', null))
+            .then((snap) => {
+              if (snap && typeof snap === 'object') {
+                this.status = Object.assign({}, this.status, snap);
+                if (!Array.isArray(this.status.roles)) this.status.roles = [];
+                if (!this.status.todayRoleMinutes || typeof this.status.todayRoleMinutes !== 'object' || Array.isArray(this.status.todayRoleMinutes)) {
+                  this.status.todayRoleMinutes = {};
+                }
+                this.ensureStatsRoleFilterValid();
+                this.saveStatusCacheThrottled();
+              }
+            })
+            .catch(() => {});
+        }
+      } catch (_) {}
+      this._loadCurrentTabData();
     },
 
     // ==================== 标签页恢复 / 首屏缓存 / 顶栏高度 / 模式切换过渡 ====================
@@ -637,6 +738,27 @@ function xuntingApp() {
 
       // 仅在 https: 或 localhost 注册离线 Service Worker，局域网 HTTP 跳过避免报错
       this.registerServiceWorker();
+      // 桌面指针 / 无摄像头环境检测（用于配对弹窗优先展示粘贴链接与手动参数）
+      try {
+        this.pointerFine = !!(window.matchMedia && window.matchMedia('(pointer: fine)').matches);
+      } catch (_) {}
+      this.detectVideoInput();
+      // 全局 Esc 关闭最上层弹窗 + 弹窗打开时锁定底层滚动
+      this._onGlobalKeydown = (e) => {
+        if (e.key !== 'Escape' && e.key !== 'Esc') return;
+        if (e.isComposing || e.keyCode === 229) return;
+        if (this.closeTopmostModal()) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      };
+      window.addEventListener('keydown', this._onGlobalKeydown);
+      // 页面从后台回到前台时轻量同步最新状态与当前页数据
+      this._onVisibilityChange = () => {
+        if (typeof document === 'undefined' || document.hidden || document.visibilityState === 'hidden') return;
+        this.refreshVisibleState();
+      };
+      document.addEventListener('visibilitychange', this._onVisibilityChange);
       // 定时停止 / 临时暂停倒计时用的本地时钟（仅本地走秒，不额外发请求）
       setInterval(() => {
         this.nowMs = Date.now();
@@ -1903,25 +2025,27 @@ function xuntingApp() {
     },
 
     async toggleWeekday(i) {
+      if (this.pending.weekday) return;
       if (!this.isWeeklyMode(this.schedMode)) return;
       const mode = this.schedMode;
       const bit = 1 << i;
       const wd = this.scheduleState.weekdays || (this.scheduleState.weekdays = {});
       const wasActive = ((wd[mode] || 0) & bit) !== 0;
-      // 乐观更新：勾选当前模式该天，并同步清除另外两个每周模式的冲突位
-      if (!wasActive) {
-        ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM'].forEach((other) => {
-          if (other !== mode) wd[other] = (wd[other] || 0) & ~bit;
-        });
-      }
-      wd[mode] = (wasActive ? ((wd[mode] || 0) & ~bit) : ((wd[mode] || 0) | bit)) & 127;
-      const mask = wd[mode];
-      await this.cmd('SET_WEEKDAYS', { mode, mask });
-      if (this.lastCmdError) {
+      this.pending.weekday = true;
+      try {
+        // 乐观更新：勾选当前模式该天，并同步清除另外两个每周模式的冲突位
+        if (!wasActive) {
+          ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM'].forEach((other) => {
+            if (other !== mode) wd[other] = (wd[other] || 0) & ~bit;
+          });
+        }
+        wd[mode] = (wasActive ? ((wd[mode] || 0) & ~bit) : ((wd[mode] || 0) | bit)) & 127;
+        const mask = wd[mode];
+        await this.cmd('SET_WEEKDAYS', { mode, mask });
         await this.loadScheduleState();
-        return;
+      } finally {
+        this.pending.weekday = false;
       }
-      await this.loadScheduleState();
     },
 
     openCustomRename() {
@@ -2490,15 +2614,32 @@ function xuntingApp() {
     },
 
     async toggleSlotEnabled(slot, enabled) {
-      await this.cmd('SET_SLOT_ENABLED', { slotId: slot.id, enabled: enabled });
-      if (this.lastCmdError) return;
-      await this.loadScheduleState();
-      this.toast(enabled ? '时间槽已启用' : '时间槽已停用');
+      const key = 'slotEnabled_' + slot.id;
+      if (this.pending[key]) return;
+      this.pending[key] = true;
+      try {
+        await this.cmd('SET_SLOT_ENABLED', { slotId: slot.id, enabled: enabled });
+        if (this.lastCmdError) {
+          await this.loadScheduleState();
+          return;
+        }
+        await this.loadScheduleState();
+        this.toast(enabled ? '时间槽已启用' : '时间槽已停用');
+      } finally {
+        this.pending[key] = false;
+      }
     },
 
     async packSlot(slot) {
-      const res = await this.cmd('PACK_SCHEDULE_OFFLINE', { slotId: slot.id });
-      if (res) this.toast('已加入预缓存队列：' + (res.enqueuedCount || 0) + ' 首');
+      const key = 'packSlot_' + slot.id;
+      if (this.pending[key]) return;
+      this.pending[key] = true;
+      try {
+        const res = await this.cmd('PACK_SCHEDULE_OFFLINE', { slotId: slot.id });
+        if (res) this.toast('已加入预缓存队列：' + (res.enqueuedCount || 0) + ' 首');
+      } finally {
+        this.pending[key] = false;
+      }
     },
 
     planSharedHint(p) {
@@ -2554,11 +2695,18 @@ function xuntingApp() {
     },
 
     async deleteSlot(slot) {
+      const key = 'deleteSlot_' + slot.id;
+      if (this.pending[key]) return;
       if (!confirm('删除时间槽 ' + slot.startTime + ' 及其步骤？')) return;
-      await this.cmd('DELETE_SLOT', { slotId: slot.id });
-      if (this.lastCmdError) return;
-      await this.loadScheduleState();
-      this.toast('时间槽已删除');
+      this.pending[key] = true;
+      try {
+        await this.cmd('DELETE_SLOT', { slotId: slot.id });
+        if (this.lastCmdError) return;
+        await this.loadScheduleState();
+        this.toast('时间槽已删除');
+      } finally {
+        this.pending[key] = false;
+      }
     },
 
     copySlot(slot) { this.copySlotTarget = slot; },
@@ -2602,6 +2750,10 @@ function xuntingApp() {
       this.copyModePickRole = 'source';
       this.copyModeStep = 'pick';
       this.copyModeOpen = true;
+    },
+
+    openCopyModeFromCurrent() {
+      this.openCopyModeFromSource(this.schedMode);
     },
 
     copyModeTitle() {
@@ -2970,16 +3122,30 @@ function xuntingApp() {
     },
 
     async deleteStep(step) {
+      const key = 'deleteStep_' + step.id;
+      if (this.pending[key]) return;
       if (!confirm('删除步骤「' + this.planName(step.planId) + '」？')) return;
-      await this.cmd('DELETE_STEP', { stepId: step.id });
-      if (this.lastCmdError) return;
-      await this.loadScheduleState();
-      this.toast('步骤已删除');
+      this.pending[key] = true;
+      try {
+        await this.cmd('DELETE_STEP', { stepId: step.id });
+        if (this.lastCmdError) return;
+        await this.loadScheduleState();
+        this.toast('步骤已删除');
+      } finally {
+        this.pending[key] = false;
+      }
     },
 
     async moveStep(step, up) {
-      await this.cmd('MOVE_STEP', { stepId: step.id, up: up });
-      await this.loadScheduleState();
+      const key = 'moveStep_' + step.id;
+      if (this.pending[key]) return;
+      this.pending[key] = true;
+      try {
+        await this.cmd('MOVE_STEP', { stepId: step.id, up: up });
+        await this.loadScheduleState();
+      } finally {
+        this.pending[key] = false;
+      }
     },
 
     async setPlanMode(p, mode) {
@@ -3107,8 +3273,15 @@ function xuntingApp() {
     },
 
     async advancePlan(p, delta) {
-      await this.cmd('ADVANCE_PLAN', { planId: p.id, delta: delta });
-      await this.loadScheduleState();
+      const key = 'advancePlan_' + p.id;
+      if (this.pending[key]) return;
+      this.pending[key] = true;
+      try {
+        await this.cmd('ADVANCE_PLAN', { planId: p.id, delta: delta });
+        await this.loadScheduleState();
+      } finally {
+        this.pending[key] = false;
+      }
     },
 
     async resetEbbinghausProgress(p) {
@@ -3127,29 +3300,50 @@ function xuntingApp() {
     },
 
     async deletePlan(p) {
+      const key = 'deletePlan_' + p.id;
+      if (this.pending[key]) return;
       const refs = this.planRefSlotTimes(p);
       const msg = refs.length
         ? '该计划已被 ' + refs.join('、') + ' 的时间槽引用，删除会同时移除这些时间槽里的播放步骤。确定删除「' + p.name + '」？'
         : '删除计划「' + p.name + '」？此操作不可恢复。';
       if (!confirm(msg)) return;
-      await this.cmd('DELETE_PLAN', { planId: p.id });
-      if (this.lastCmdError) return;
-      if (this.focusPlanId === Number(p.id)) this.focusPlanId = null;
-      if (this.planEditPlanId === Number(p.id)) this.closePlanEditor();
-      await this.loadScheduleState();
-      this.toast('已删除计划');
+      this.pending[key] = true;
+      try {
+        await this.cmd('DELETE_PLAN', { planId: p.id });
+        if (this.lastCmdError) return;
+        if (this.focusPlanId === Number(p.id)) this.focusPlanId = null;
+        if (this.planEditPlanId === Number(p.id)) this.closePlanEditor();
+        await this.loadScheduleState();
+        this.toast('已删除计划');
+      } finally {
+        this.pending[key] = false;
+      }
     },
 
     async startSlot(slot) {
-      await this.cmd('START_SLOT', { slotId: slot.id });
-      if (this.lastCmdError) return;
-      this.toast('已开始执行 ' + slot.startTime);
+      const key = 'startSlot_' + slot.id;
+      if (this.pending[key]) return;
+      this.pending[key] = true;
+      try {
+        await this.cmd('START_SLOT', { slotId: slot.id });
+        if (this.lastCmdError) return;
+        this.toast('已开始执行 ' + slot.startTime);
+      } finally {
+        this.pending[key] = false;
+      }
     },
 
     async playStep(slotId, stepId) {
-      await this.cmd('START_STEP', { slotId: slotId, stepId: stepId });
-      if (this.lastCmdError) return;
-      this.toast('正在试播该步骤');
+      const key = 'playStep_' + stepId;
+      if (this.pending[key]) return;
+      this.pending[key] = true;
+      try {
+        await this.cmd('START_STEP', { slotId: slotId, stepId: stepId });
+        if (this.lastCmdError) return;
+        this.toast('正在试播该步骤');
+      } finally {
+        this.pending[key] = false;
+      }
     },
 
     async loadPlanFolders() {
@@ -3399,7 +3593,7 @@ function xuntingApp() {
       return Math.min(1, Math.max(0, (clientX - rect.left - radius) / usable));
     },
 
-    /** 播控滑块 pointerdown：仅记录起点，绝不单点跳变 */
+    /** 播控滑块 pointerdown：触摸/笔仅记录起点防误触；鼠标允许点击轨道直接定位并立即拖动 */
     sliderPointerDown(kind, e) {
       if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
       if (kind === 'seek' && !this.status.track) return;
@@ -3408,6 +3602,7 @@ function xuntingApp() {
       const currentRatio = this.sliderPercent(kind) / 100;
       const thumbX = rect.left + 11 + currentRatio * Math.max(1, rect.width - 22);
       const onThumb = Math.abs(e.clientX - thumbX) <= 24;
+      const isMouse = e.pointerType === 'mouse';
       this._sliderGesture = {
         kind,
         el,
@@ -3416,9 +3611,35 @@ function xuntingApp() {
         startY: e.clientY,
         rect,
         onThumb,
-        dragging: false,
+        dragging: isMouse,
         lastSent: null
       };
+      if (isMouse) {
+        // 桌面鼠标：按下即定位，无需命中拇指热区或长按等待
+        this.activeSliderKind = kind;
+        try { el.setPointerCapture(e.pointerId); } catch (_) {}
+        if (e.cancelable) e.preventDefault();
+        this._applySliderPointerPreview(this._sliderGesture, e.clientX);
+      }
+    },
+
+    _applySliderPointerPreview(g, clientX) {
+      const ratio = this._sliderRatioFromClientX(g.rect, clientX);
+      if (g.kind === 'seek') {
+        this.onSeekInput(ratio);
+      } else if (g.kind === 'speed') {
+        const snapped = this.snapSpeed(0.5 + ratio * 1.5);
+        if (this.speedDraft !== snapped) {
+          this.speedDraft = snapped;
+          this._scheduleDebouncedSpeedCommit(snapped, g);
+        }
+      } else if (g.kind === 'volume') {
+        const snapped = this.snapVolume(ratio * 100);
+        if (this.volumeDraft !== snapped) {
+          this.volumeDraft = snapped;
+          this._scheduleDebouncedVolumeCommit(snapped, g);
+        }
+      }
     },
 
     /** 播控滑块 pointermove：纵向划屏放行，仅横向位移超阈值或按住拇指拖动才生效 */
@@ -3442,22 +3663,7 @@ function xuntingApp() {
         try { g.el.setPointerCapture(g.pointerId); } catch (_) {}
       }
       if (e.cancelable) e.preventDefault();
-      const ratio = this._sliderRatioFromClientX(g.rect, e.clientX);
-      if (g.kind === 'seek') {
-        this.onSeekInput(ratio);
-      } else if (g.kind === 'speed') {
-        const snapped = this.snapSpeed(0.5 + ratio * 1.5);
-        if (this.speedDraft !== snapped) {
-          this.speedDraft = snapped;
-          this._scheduleDebouncedSpeedCommit(snapped, g);
-        }
-      } else if (g.kind === 'volume') {
-        const snapped = this.snapVolume(ratio * 100);
-        if (this.volumeDraft !== snapped) {
-          this.volumeDraft = snapped;
-          this._scheduleDebouncedVolumeCommit(snapped, g);
-        }
-      }
+      this._applySliderPointerPreview(g, e.clientX);
     },
 
     /** 播控滑块 pointerup：仅在真实拖拽过的情况下提交最终值，纯点击轨道直接忽略 */
@@ -3476,7 +3682,7 @@ function xuntingApp() {
         const val = this.speedDraft != null ? this.speedDraft : this.snapSpeed(0.5 + this._sliderRatioFromClientX(g.rect, e.clientX) * 1.5);
         this.speedDraft = null;
         if (g.lastSent !== val) {
-          await this.setSpeed(val);
+          await this.setSpeed(val, { skipGuard: true });
         } else {
           this.status.speed = val;
           this.toast('倍速已设为 ' + val.toFixed(2) + 'x');
@@ -3486,7 +3692,7 @@ function xuntingApp() {
         const val = this.volumeDraft != null ? this.volumeDraft : this.snapVolume(this._sliderRatioFromClientX(g.rect, e.clientX) * 100);
         this.volumeDraft = null;
         if (g.lastSent !== val) {
-          await this.setVolume(val);
+          await this.setVolume(val, { skipGuard: true });
         } else {
           this.status.volume.current = val;
           this.toast('音量已设为 ' + val + '%');
@@ -3555,16 +3761,28 @@ function xuntingApp() {
       await this.setSpeed(clamped);
     },
 
-    async setSpeed(val) {
+    async setSpeed(val, opts) {
+      const skipGuard = !!(opts && opts.skipGuard);
+      if (!skipGuard && this.pending.speed) return null;
+      if (!skipGuard) this.pending.speed = true;
+      const prev = (this.status && this.status.speed != null) ? this.status.speed : 1.0;
       const clamped = this.snapSpeed(val);
       this.status.speed = clamped;
       this.speedDraft = null;
-      await this.cmd('SET_SPEED', { speed: clamped });
-      if (this.lastCmdError) return;
-      this.toast('倍速已设为 ' + clamped.toFixed(2) + 'x');
+      try {
+        await this.cmd('SET_SPEED', { speed: clamped });
+        if (this.lastCmdError) {
+          if (this.status.speed === clamped) this.status.speed = prev;
+          return;
+        }
+        this.toast('倍速已设为 ' + clamped.toFixed(2) + 'x');
+      } finally {
+        if (!skipGuard) this.pending.speed = false;
+      }
     },
 
     async adjustSpeed(delta) {
+      if (this.pending.speed) return;
       const base = this.speedDraft != null ? this.speedDraft : (this.status.speed || 1.0);
       const next = this.snapSpeed(Number(base) + delta);
       await this.setSpeed(next);
@@ -3746,21 +3964,43 @@ function xuntingApp() {
       await this.setVolume(v);
     },
 
-    async setVolume(val) {
+    async setVolume(val, opts) {
+      const skipGuard = !!(opts && opts.skipGuard);
+      if (!skipGuard && this.pending.volume) return null;
+      if (!skipGuard) this.pending.volume = true;
+      const prev = Number((this.status.volume && this.status.volume.current) || 0);
       const v = this.snapVolume(val);
       this.status.volume.current = v;
       this.volumeDraft = null;
-      await this.cmd('SET_VOLUME', { volume: v });
-      if (this.lastCmdError) return;
-      this.toast('音量已设为 ' + v + '%');
+      try {
+        await this.cmd('SET_VOLUME', { volume: v });
+        if (this.lastCmdError) {
+          if (this.status.volume.current === v) this.status.volume.current = prev;
+          return;
+        }
+        this.toast('音量已设为 ' + v + '%');
+      } finally {
+        if (!skipGuard) this.pending.volume = false;
+      }
     },
 
     async toggleLoudnessNorm() {
-      const next = !this.status.settings.loudnessNorm;
+      if (this.pending.loudness) return;
+      this.pending.loudness = true;
+      const prev = !!(this.status.settings && this.status.settings.loudnessNorm);
+      const next = !prev;
+      if (!this.status.settings) this.status.settings = {};
       this.status.settings.loudnessNorm = next;
-      await this.cmd('UPDATE_SETTINGS', { loudnessNorm: next });
-      if (this.lastCmdError) return;
-      this.toast(next ? '已开启实时响度均衡' : '已关闭实时响度均衡');
+      try {
+        await this.cmd('UPDATE_SETTINGS', { loudnessNorm: next });
+        if (this.lastCmdError) {
+          this.status.settings.loudnessNorm = prev;
+          return;
+        }
+        this.toast(next ? '已开启实时响度均衡' : '已关闭实时响度均衡');
+      } finally {
+        this.pending.loudness = false;
+      }
     },
 
     cacheUsageSummaryText() {
@@ -3771,12 +4011,22 @@ function xuntingApp() {
     },
 
     async setCacheLimitMb(val) {
+      if (this.pending.cacheLimit) return;
+      this.pending.cacheLimit = true;
       const limitMb = Math.max(0, Math.round(Number(val) || 0));
       if (!this.status.settings) this.status.settings = {};
+      const prev = this.status.settings.cacheLimitMb;
       this.status.settings.cacheLimitMb = limitMb;
-      await this.cmd('UPDATE_SETTINGS', { cacheLimitMb: limitMb });
-      if (this.lastCmdError) return;
-      this.toast('缓存上限已设为 ' + (limitMb <= 0 ? '不限' : (limitMb / 1024) + ' GB'));
+      try {
+        await this.cmd('UPDATE_SETTINGS', { cacheLimitMb: limitMb });
+        if (this.lastCmdError) {
+          this.status.settings.cacheLimitMb = prev;
+          return;
+        }
+        this.toast('缓存上限已设为 ' + (limitMb <= 0 ? '不限' : (limitMb / 1024) + ' GB'));
+      } finally {
+        this.pending.cacheLimit = false;
+      }
     },
 
     async evictCacheLruNow() {
@@ -5333,6 +5583,8 @@ onWheelScroll(e) {
         this.qrScanning = true;
         const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
         this.qrStream = stream;
+        this.qrCameraUnavailable = false;
+        this.hasVideoInput = true;
         this.$nextTick(() => {
           const video = this.$refs.qrVideo;
           const canvas = this.$refs.qrCanvas;
@@ -5362,7 +5614,18 @@ onWheelScroll(e) {
         });
       } catch (e) {
         this.qrScanning = false;
-        this.toast('无法开启实时摄像头，请改用「拍照 / 相册扫码」');
+        const errName = (e && e.name) || '';
+        this.qrCameraUnavailable = true;
+        if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError' || errName === 'OverconstrainedError') {
+          this.hasVideoInput = false;
+          this.toast('当前设备无可用摄像头，请直接粘贴配对链接或填写下方参数');
+        } else if (errName === 'NotAllowedError' || errName === 'SecurityError') {
+          this.toast('摄像头权限未开启，请直接粘贴配对链接或填写下方参数');
+        } else if (errName === 'NotReadableError' || errName === 'AbortError') {
+          this.toast('摄像头暂不可用，请直接粘贴配对链接或填写下方参数');
+        } else {
+          this.toast('无法开启实时摄像头，请直接粘贴配对链接或填写下方参数');
+        }
       }
     },
 

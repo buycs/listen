@@ -17,17 +17,17 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=207" />
+  <link rel="stylesheet" href="css/style.css?v=208" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=207"></script>
-  <script src="js/transport.js?v=207"></script>
-  <script src="js/qr-decoder.js?v=207"></script>
-  <script src="js/app.js?v=207"></script>
+  <script src="js/crypto.js?v=208"></script>
+  <script src="js/transport.js?v=208"></script>
+  <script src="js/qr-decoder.js?v=208"></script>
+  <script src="js/app.js?v=208"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
-<div class="app-shell" :class="appBooting ? 'app-booting' : ''">
+<div class="app-shell" :class="appBooting ? 'app-booting' : ''" x-effect="syncModalScrollLock()">
 
   <!-- 顶部状态栏：含 [ 外出模式 | 居家模式 ] 双段胶囊与连接状态胶囊 -->
   <header class="topbar">
@@ -263,9 +263,9 @@
         <div class="row between">
           <span class="bold" style="font-size:14px;">播放倍速：<span x-text="Number(speedDraft != null ? speedDraft : (status.speed || 1)).toFixed(2) + 'x'"></span></span>
           <div class="row">
-            <button class="sm outline" @click="adjustSpeed(-0.05)">-0.05</button>
-            <button class="sm outline" @click="setSpeed(1.0)">1.0x</button>
-            <button class="sm outline" @click="adjustSpeed(0.05)">+0.05</button>
+            <button class="sm outline" :disabled="isPending('speed')" @click="adjustSpeed(-0.05)">-0.05</button>
+            <button class="sm outline" :disabled="isPending('speed')" @click="setSpeed(1.0)">1.0x</button>
+            <button class="sm outline" :disabled="isPending('speed')" @click="adjustSpeed(0.05)">+0.05</button>
           </div>
         </div>
         <div class="safe-slider"
@@ -289,6 +289,7 @@
         <div class="scale-ruler" aria-label="倍速刻度">
           <template x-for="m in speedMarks" :key="m">
             <button type="button" class="scale-mark"
+                    :disabled="isPending('speed')"
                     :class="Math.abs((speedDraft != null ? Number(speedDraft) : Number(status.speed || 1)) - m) < 0.03 ? 'active' : ''"
                     :style="'left:' + (((m - 0.5) / 1.5) * 100) + '%'"
                     :aria-label="'设置倍速 ' + ((m % 0.25 === 0 && m % 0.5 !== 0) ? m.toFixed(2) : m.toFixed(1)) + 'x'"
@@ -304,7 +305,7 @@
       <div>
         <div class="row between">
           <span class="bold" style="font-size:14px;">音量：<span x-text="(volumeDraft != null ? volumeDraft : (status.volume.current || 0)) + '%'"></span></span>
-          <button class="sm" :class="status.settings.loudnessNorm ? 'tonal' : 'outline'" @click="toggleLoudnessNorm()" x-text="status.settings.loudnessNorm ? '响度均衡：开' : '响度均衡：关'"></button>
+          <button class="sm" :disabled="isPending('loudness')" :class="status.settings.loudnessNorm ? 'tonal' : 'outline'" @click="toggleLoudnessNorm()" x-text="status.settings.loudnessNorm ? '响度均衡：开' : '响度均衡：关'"></button>
         </div>
         <div class="safe-slider"
              :class="{ dragging: activeSliderKind === 'volume' }"
@@ -368,24 +369,30 @@
 
     <!-- 模式标签与星期条：直接铺在页面浅灰背景上，不包白卡 -->
     <div class="sched-mode-bar">
-      <div class="segmented sched-mode-tabs">
-        <template x-for="m in ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM', 'LONG_HOLIDAY']" :key="m">
-          <button type="button" class="sched-mode-tab"
-                  :data-mode="m"
-                  :class="[schedMode === m ? 'active' : '', m === 'LONG_HOLIDAY' ? 'sched-mode-tab-longholiday' : '']"
-                  @click="switchScheduleMode(m)"
-                  @pointerdown="onModePointerDown(m, $event)"
-                  @pointerup="endModeLongPress()"
-                  @pointerleave="cancelModeLongPress()"
-                  @pointercancel="cancelModeLongPress()"
-                  @touchstart.passive="onModeTouchStart(m)"
-                  @touchend="onModeTouchEnd()"
-                  @touchcancel="onModeTouchCancel()"
-                  @contextmenu.prevent="onModeContextMenu(m)">
-            <span class="sched-mode-dot" x-show="m === 'LONG_HOLIDAY' && scheduleState.control.isLongHoliday" aria-hidden="true"></span>
-            <span class="sched-mode-tab-label" x-text="modeLabel(m)"></span>
-          </button>
-        </template>
+      <div class="sched-mode-row">
+        <div class="segmented sched-mode-tabs">
+          <template x-for="m in ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM', 'LONG_HOLIDAY']" :key="m">
+            <button type="button" class="sched-mode-tab"
+                    :data-mode="m"
+                    :title="'长按/右键复制「' + modeLabel(m) + '」排课'"
+                    :class="[schedMode === m ? 'active' : '', m === 'LONG_HOLIDAY' ? 'sched-mode-tab-longholiday' : '']"
+                    @click="switchScheduleMode(m)"
+                    @pointerdown="onModePointerDown(m, $event)"
+                    @pointerup="endModeLongPress()"
+                    @pointerleave="cancelModeLongPress()"
+                    @pointercancel="cancelModeLongPress()"
+                    @touchstart.passive="onModeTouchStart(m)"
+                    @touchend="onModeTouchEnd()"
+                    @touchcancel="onModeTouchCancel()"
+                    @contextmenu.prevent="onModeContextMenu(m)">
+              <span class="sched-mode-dot" x-show="m === 'LONG_HOLIDAY' && scheduleState.control.isLongHoliday" aria-hidden="true"></span>
+              <span class="sched-mode-tab-label" x-text="modeLabel(m)"></span>
+            </button>
+          </template>
+        </div>
+        <button type="button" class="sm tonal sched-copy-btn" x-show="modeSlots().length > 0"
+                title="复制当前模式排课" aria-label="复制当前模式排课"
+                @click="openCopyModeFromCurrent()">复制</button>
       </div>
 
       <template x-if="schedMode === 'LONG_HOLIDAY'">
@@ -396,7 +403,7 @@
         <div class="col sched-weekly-wrap">
           <div class="weekday-grid sched-weekday-grid">
             <template x-for="(d, i) in ['一', '二', '三', '四', '五', '六', '日']" :key="'wd_' + i">
-              <button class="weekday-chip" :class="weekdayActive(i) ? 'active' : ''" @click="toggleWeekday(i)" x-text="d"></button>
+              <button class="weekday-chip" :disabled="isPending('weekday')" :class="weekdayActive(i) ? 'active' : ''" @click="toggleWeekday(i)" x-text="d"></button>
             </template>
           </div>
           <div class="small muted truncate" x-show="unassignedWeekdaysText()" x-text="unassignedWeekdaysText()"></div>
@@ -430,10 +437,11 @@
           </div>
           <div class="slot-actions">
             <label class="switch" title="启用时间槽">
-              <input type="checkbox" :checked="slot.enabled" @change="toggleSlotEnabled(slot, $event.target.checked)" />
+              <input type="checkbox" :checked="slot.enabled" :disabled="isPending('slotEnabled_' + slot.id)" @change="toggleSlotEnabled(slot, $event.target.checked)" />
               <span class="slider"></span>
             </label>
             <button type="button" class="row-icon-btn" title="预缓存文件" aria-label="预缓存文件"
+                    :disabled="isPending('packSlot_' + slot.id)"
                     @click="packSlot(slot)">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 2.5v7M5 7l3 3 3-3M3 12.5h10" /></svg>
             </button>
@@ -442,6 +450,7 @@
               <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="5.5" y="5.5" width="8" height="8" rx="1.2" /><path d="M10.5 3.5h-7v7" /></svg>
             </button>
             <button type="button" class="row-icon-btn danger" title="删除时间槽" aria-label="删除时间槽"
+                    :disabled="isPending('deleteSlot_' + slot.id)"
                     @click="deleteSlot(slot)">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 4.5h9M6 4.5V3h4v1.5M5 4.5l.5 8h5l.5-8M7 6.5v4M9 6.5v4" /></svg>
             </button>
@@ -469,7 +478,7 @@
                 <div class="step-title flex-1" x-text="planName(step.planId)"></div>
                 <div class="step-actions" @click.stop>
                   <button type="button" class="row-icon-btn" title="试播此步骤" aria-label="试播此步骤"
-                          :disabled="step.enabled === false" @click="playStep(slot.id, step.id)">
+                          :disabled="step.enabled === false || isPending('playStep_' + step.id)" @click="playStep(slot.id, step.id)">
                     <svg viewBox="0 0 16 16" aria-hidden="true"><path class="icon-play" d="M5.5 3.5v9l7-4.5z" /></svg>
                   </button>
                   <button type="button" class="row-icon-btn" title="步骤参数" aria-label="步骤参数"
@@ -479,15 +488,16 @@
                       <circle cx="10" cy="4" r="1.4" /><circle cx="5.5" cy="8" r="1.4" /><circle cx="11" cy="12" r="1.4" />
                     </svg>
                   </button>
-                  <button type="button" class="row-icon-btn" :disabled="idx === 0"
+                  <button type="button" class="row-icon-btn" :disabled="idx === 0 || isPending('moveStep_' + step.id)"
                           title="上移" aria-label="上移" @click="moveStep(step, true)">
                     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12V4M4.5 7.5 8 4l3.5 3.5" /></svg>
                   </button>
-                  <button type="button" class="row-icon-btn" :disabled="idx === slot.steps.length - 1"
+                  <button type="button" class="row-icon-btn" :disabled="idx === slot.steps.length - 1 || isPending('moveStep_' + step.id)"
                           title="下移" aria-label="下移" @click="moveStep(step, false)">
                     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 4v8M4.5 8.5 8 12l3.5-3.5" /></svg>
                   </button>
                   <button type="button" class="row-icon-btn danger" title="删除步骤" aria-label="删除步骤"
+                          :disabled="isPending('deleteStep_' + step.id)"
                           @click="deleteStep(step)">
                     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 4.5h9M6 4.5V3h4v1.5M5 4.5l.5 8h5l.5-8M7 6.5v4M9 6.5v4" /></svg>
                   </button>
@@ -504,7 +514,7 @@
         </div>
         <div class="row slot-footer-row">
           <button type="button" class="sm outline" style="flex:1" @click="addStep(slot)">添加步骤</button>
-          <button type="button" class="sm tonal" style="flex:1" @click="startSlot(slot)">立即播放</button>
+          <button type="button" class="sm tonal" style="flex:1" :disabled="isPending('startSlot_' + slot.id)" @click="startSlot(slot)" x-text="isPending('startSlot_' + slot.id) ? '启动中…' : '立即播放'"></button>
         </div>
       </div>
     </template>
@@ -533,17 +543,19 @@
           <div class="plan-actions">
             <button type="button" class="row-icon-btn"
                     x-show="p.playMode === 'SLIDING_WINDOW' || p.playMode === 'SEQ_RESUME'"
-                    :disabled="Number(p.cursorIndex) <= 0"
+                    :disabled="Number(p.cursorIndex) <= 0 || isPending('advancePlan_' + p.id)"
                     :title="Number(p.cursorIndex) <= 0 ? '已是第一集' : '上一集'"
                     aria-label="上一集" @click="advancePlan(p, -1)">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8H3M6.5 4.5 3 8l3.5 3.5" /></svg>
             </button>
             <button type="button" class="row-icon-btn"
                     x-show="p.playMode === 'SLIDING_WINDOW' || p.playMode === 'SEQ_RESUME'"
+                    :disabled="isPending('advancePlan_' + p.id)"
                     title="下一集" aria-label="下一集" @click="advancePlan(p, 1)">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8h10M9.5 4.5 13 8l-3.5 3.5" /></svg>
             </button>
             <button type="button" class="row-icon-btn danger" title="删除计划" aria-label="删除计划"
+                    :disabled="isPending('deletePlan_' + p.id)"
                     @click="deletePlan(p)">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3.5 4.5h9M6 4.5V3h4v1.5M5 4.5l.5 8h5l.5-8M7 6.5v4M9 6.5v4" /></svg>
             </button>
@@ -1039,7 +1051,10 @@
               <div class="list-item" style="cursor:pointer;" @click="runCmd('playTrack_' + t.id, 'PLAY_TRACK', { trackId: t.id }, { success: '已发送播放指令' })">
                 <div class="flex-1">
                   <div class="truncate" x-text="(t.sortOrder + 1) + '. ' + t.title"></div>
-                  <div class="small muted truncate" x-text="((t.format || 'audio').toUpperCase()) + ' · ' + formatMs(t.durationMs) + ' · 已听 ' + t.playCount + ' 遍'"></div>
+                  <div class="small muted truncate">
+                    <span x-text="((t.format || 'audio').toUpperCase()) + ' · ' + formatMs(t.durationMs) + ' · 已听 ' + t.playCount + ' 遍'"></span>
+                    <span class="corrupted-tag" x-show="t.isCorrupted === 1 || t.isCorrupted === true"> · 疑似损坏</span>
+                  </div>
                 </div>
                 <span class="badge" x-text="t.remotePath ? '已缓存' : '本地'"></span>
                 <button type="button" class="sm danger" title="删除本地音频（仅删本地文件）" @click.stop="deleteLocalTrack(t)">🗑</button>
@@ -1976,7 +1991,8 @@
             <canvas x-ref="qrCanvas" style="display:none;"></canvas>
             <div class="small muted">请对准熏听机「系统设置 → 远程控制」页展示的配对二维码</div>
           </div>
-          <div class="row">
+          <div class="small pc-pair-hint" x-show="showPcPairHint()">电脑无摄像头可直接粘贴配对链接</div>
+          <div class="row pair-paste-row" :class="pairPasteEmphasis() ? 'pc-emphasis' : ''">
             <input type="text" x-model="pairPasteText" placeholder="粘贴配对链接（https://.../#cfg=...）、#cfg=... 或旧版 JSON" class="flex-1" />
             <button type="button" class="sm tonal" @click="applyPairingJsonText()">导入</button>
           </div>

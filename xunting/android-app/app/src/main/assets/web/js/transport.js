@@ -676,15 +676,27 @@
         action,
         payload: payload || null
       };
-      const resp = await fetch('/api/cmd', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(req)
-      });
-      if (!resp.ok) throw new Error('HTTP ' + resp.status);
-      const data = await resp.json();
-      if (!data.ok) throw new Error(data.error || '指令执行失败');
-      return data.data;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 10000);
+      try {
+        const resp = await fetch('/api/cmd', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(req),
+          signal: ctrl.signal
+        });
+        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+        const data = await resp.json();
+        if (!data.ok) throw new Error(data.error || '指令执行失败');
+        return data.data;
+      } catch (e) {
+        if ((e && e.name === 'AbortError') || ctrl.signal.aborted) {
+          throw new Error('设备响应超时，请确认播放端在线');
+        }
+        throw e;
+      } finally {
+        clearTimeout(timer);
+      }
     }
   }
 
