@@ -1,0 +1,1601 @@
+package com.xunting.remote
+
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.ContextCompat
+import androidx.room.withTransaction
+import com.xunting.XuntingApplication
+import com.xunting.data.db.BackupManager
+import com.xunting.data.db.CloudSourceEntity
+import com.xunting.data.db.FolderEntity
+import com.xunting.data.db.ScheduleMode
+import com.xunting.data.db.ScheduleSlotEntity
+import com.xunting.data.db.ScheduleStepEntity
+import com.xunting.data.db.StepStopType
+import com.xunting.data.db.ListeningPlanEntity
+import com.xunting.data.db.PlaybackMode
+import com.xunting.data.db.TargetType
+import com.xunting.data.db.TrackEntity
+import com.xunting.data.db.XuntingDatabase
+import com.xunting.data.model.ChildRole
+import com.xunting.data.model.ChildRolePolicy
+import com.xunting.data.prefs.XuntingPreferences
+import com.xunting.data.scanner.LocalMediaScanner
+import com.xunting.domain.compiler.PlanModeParams
+import com.xunting.domain.deletion.LocalMediaDeletionRepository
+import com.xunting.domain.library.visibleLocalFolderIds
+import com.xunting.domain.schedule.ListeningPlanRepository
+import com.xunting.domain.schedule.PlanBinding
+import com.xunting.domain.schedule.ScheduleControlRepository
+import com.xunting.media.PlaybackHub
+import com.xunting.media.XuntingPlaybackService
+import com.xunting.sync.CacheLruEvictor
+import com.xunting.sync.DownloadManager
+import com.xunting.sync.WebDavClient
+import com.xunting.sync.WebDavEntry
+import com.xunting.sync.WebDavXmlParser
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.floatOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+import kotlinx.serialization.json.put
+import java.io.File
+import java.time.LocalDate
+import java.time.ZoneId
+
+@Serializable
+data class LocalDirListingDto(
+    val parentFolder: FolderEntity?,
+    val folders: List<FolderEntity>,
+    val tracks: List<TrackEntity>
+)
+
+/** 计划编辑器用：某目录下的全部曲目（含未下载的网盘曲目） */
+@Serializable
+data class FolderTracksDto(
+    val folderId: Long,
+    val tracks: List<TrackEntity>
+)
+
+@Serializable
+data class IdleCacheItemDto(
+    val trackId: Long,
+    val title: String,
+    val fileName: String,
+    val localPath: String,
+    val fileSizeBytes: Long
+)
+
+@Serializable
+data class IdleCacheListingDto(
+    val items: List<IdleCacheItemDto>,
+    val totalBytes: Long
+)
+
+@Serializable
+data class SubjectStatDto(
+    val subject: String,
+    val minutes: Int
+)
+
+@Serializable
+data class TopTrackDto(
+    val trackId: Long,
+    val title: String,
+    val playCount: Int
+)
+
+@Serializable
+data class DailyStatDto(
+    val date: String,
+    val minutes: Int,
+    val bySubject: List<SubjectStatDto> = emptyList()
+)
+
+@Serializable
+data class MonthlyStatDto(
+    val month: String,
+    val minutes: Int
+)
+
+@Serializable
+data class TimeOfDayStatDto(
+    val bucket: String,
+    val minutes: Int
+)
+
+@Serializable
+data class PeriodStatsDto(
+    val minutes: Int,
+    val bySubject: List<SubjectStatDto> = emptyList(),
+    val timeOfDay: List<TimeOfDayStatDto> = emptyList()
+)
+
+@Serializable
+data class AlbumStatDto(
+    val folderId: Long,
+    val name: String,
+    val path: String,
+    val trackCount: Int,
+    val listenedCount: Int,
+    val totalPlays: Int,
+    val avgPlays: Float,
+    val lastPlayedAt: Long? = null
+)
+
+@Serializable
+data class TodayAlbumDto(
+    val name: String,
+    val minutes: Int,
+    val playCount: Int
+)
+
+@Serializable
+data class PlayRecordDto(
+    val logId: Long,
+    val playedAt: Long,
+    val trackId: Long,
+    val title: String,
+    val folderName: String,
+    val durationSec: Int,
+    val speed: Float,
+    val scheduleId: Long? = null,
+    val slotName: String? = null,
+    /** 该条流水绑定的听众角色 ID 列表（空数组表示未指定） */
+    val roleIds: List<String> = emptyList()
+)
+
+@Serializable
+data class SlotHitDto(
+    val slotId: Long,
+    val slotName: String,
+    val hitDays: Int
+)
+
+@Serializable
+data class ScheduleHealthDto(
+    val autoMinutes: Int,
+    val manualMinutes: Int,
+    val slotHits: List<SlotHitDto> = emptyList()
+)
+
+@Serializable
+data class StatsResponseDto(
+    val todayMinutes: Int,
+    val weekMinutes: Int,
+    val totalMinutes: Int,
+    val todayBySubject: List<SubjectStatDto>,
+    val weekBySubject: List<SubjectStatDto>,
+    val topTracks: List<TopTrackDto>,
+    // 新增字段全部可选，旧 Web 自动忽略；均由 play_logs 现算，不落库
+    val daily: List<DailyStatDto> = emptyList(),
+    val monthly: List<MonthlyStatDto> = emptyList(),
+    val todayStats: PeriodStatsDto? = null,
+    val todayAlbums: List<TodayAlbumDto> = emptyList(),
+    val todayRecords: List<PlayRecordDto> = emptyList(),
+    val scheduleHealth: ScheduleHealthDto? = null,
+    val weekStats: PeriodStatsDto? = null,
+    val monthStats: PeriodStatsDto? = null,
+    val allStats: PeriodStatsDto? = null,
+    val albums: List<AlbumStatDto> = emptyList(),
+    /** 每日目标熏听分钟数（按筛选角色返回该角色目标；全部/未指定返回全局目标） */
+    val dailyTargetMinutes: Int = XuntingPreferences.DEFAULT_DAILY_TARGET_MINUTES,
+    /** 全局每日目标（始终等于 App 本地全局目标，不随角色筛选变化） */
+    val globalDailyTargetMinutes: Int = dailyTargetMinutes,
+    /** 当前全部多孩角色配置 */
+    val roles: List<com.xunting.data.model.ChildRole> = emptyList(),
+    /** 今日各角色已听分钟数（按角色 ID 独立累加，例 {"r_1":45,"r_2":30}） */
+    val todayRoleMinutes: Map<String, Int> = emptyMap()
+)
+
+@Serializable
+data class PreviewUnitSummaryDto(
+    val trackId: Long,
+    val title: String,
+    val speed: Float,
+    val stepOrder: Int
+)
+
+@Serializable
+data class CloudDirListingDto(
+    val source: CloudSourceEntity,
+    val currentPath: String,
+    val entries: List<WebDavEntry>
+)
+
+@Serializable
+data class EnqueueDownloadPayload(
+    val sourceId: Long? = null,
+    val remoteDirPath: String? = null,
+    val recursive: Boolean = false,
+    val syncOnly: Boolean = false,
+    val entries: List<WebDavEntry> = emptyList()
+)
+
+@Serializable
+data class AdvanceWindowResponseDto(
+    val scheduleId: Long,
+    val delta: Int,
+    val updatedCursors: Map<Long, Int>,
+    val totalUnits: Int,
+    val estimatedMinutes: Int,
+    val previewUnits: List<PreviewUnitSummaryDto>
+)
+
+/** 临时暂停远控指令的纯 Kotlin 参数校验与解析（便于纯 JVM 单测直接覆盖） */
+object TempPauseCommandPolicy {
+    const val MIN_TEMP_PAUSE_MINUTES = 1
+    const val MAX_TEMP_PAUSE_MINUTES = 60
+
+    /** 解析 TEMP_PAUSE 的 minutes：缺失或越界时抛出明确参数错误 */
+    fun parseTempPauseMinutes(payload: JsonObject?): Int {
+        val minutes = (payload?.get("minutes") as? JsonPrimitive)?.intOrNull
+            ?: throw IllegalArgumentException("缺少临时暂停分钟数 minutes")
+        if (minutes !in MIN_TEMP_PAUSE_MINUTES..MAX_TEMP_PAUSE_MINUTES) {
+            throw IllegalArgumentException("临时暂停分钟数需在 1~60 之间")
+        }
+        return minutes
+    }
+
+    /** 解析 allowToggleOff（缺省为 false） */
+    fun parseAllowToggleOff(payload: JsonObject?): Boolean =
+        (payload?.get("allowToggleOff") as? JsonPrimitive)?.booleanOrNull ?: false
+
+    /** 解析 CANCEL_TEMP_PAUSE 的 resume（缺省为 true，即立即恢复播放） */
+    fun parseCancelResumeImmediately(payload: JsonObject?): Boolean =
+        (payload?.get("resume") as? JsonPrimitive)?.booleanOrNull ?: true
+}
+
+/** 临时暂停恢复状态快照（解耦 Android 播放服务状态，供指令分发单测使用） */
+internal data class TempPauseStateSnapshot(
+    val tempPauseResumeAtMs: Long? = null,
+    val tempPauseMinutes: Int = 0
+)
+
+/**
+ * 临时暂停 / 取消临时暂停统一分发：
+ * 仅负责参数校验、回调调用与响应 JSON 构建，不直接依赖 Android 播放服务，便于纯 JVM 单测覆盖。
+ */
+internal suspend fun dispatchTempPauseAction(
+    action: String,
+    payload: JsonObject?,
+    onTempPause: suspend (minutes: Int, allowToggleOff: Boolean) -> Boolean,
+    onCancelTempPause: suspend (resume: Boolean) -> Unit,
+    stateProvider: () -> TempPauseStateSnapshot = { TempPauseStateSnapshot() },
+    onStateMutated: (Boolean) -> Unit = {}
+): JsonElement {
+    return when (action.uppercase()) {
+        "TEMP_PAUSE" -> {
+            val minutes = TempPauseCommandPolicy.parseTempPauseMinutes(payload)
+            val allowToggleOff = TempPauseCommandPolicy.parseAllowToggleOff(payload)
+            val started = onTempPause(minutes, allowToggleOff)
+            // 播放服务返回 false 表示当前未在播放，交由统一 catch 转成 ok=false 错误响应
+            if (!started) throw IllegalStateException("当前未在播放，无法开启临时暂停")
+            onStateMutated(false)
+            val state = stateProvider()
+            buildJsonObject {
+                put("active", state.tempPauseResumeAtMs != null)
+                state.tempPauseResumeAtMs?.let { put("tempPauseUntilMs", it) }
+                if (state.tempPauseResumeAtMs != null && state.tempPauseMinutes > 0) {
+                    put("tempPauseMinutes", state.tempPauseMinutes)
+                }
+            }
+        }
+        "CANCEL_TEMP_PAUSE" -> {
+            val resume = TempPauseCommandPolicy.parseCancelResumeImmediately(payload)
+            onCancelTempPause(resume)
+            onStateMutated(false)
+            buildJsonObject {
+                put("active", false)
+                put("resumed", resume)
+            }
+        }
+        else -> throw IllegalArgumentException("未知临时暂停指令: $action")
+    }
+}
+
+/**
+ * 规格书 6.3 统一指令分发中心（MQTT 与本地 Ktor 服务共用同一套逻辑）
+ */
+class RemoteCommandRouter(
+    private val context: Context,
+    private val db: XuntingDatabase,
+    private val prefs: XuntingPreferences,
+    private val scanner: LocalMediaScanner,
+    private val localMediaDeletionRepository: LocalMediaDeletionRepository,
+    private val backupManager: BackupManager,
+    private val telemetryBuilder: DeviceTelemetryBuilder,
+    private val deviceEnvironmentDetector: DeviceEnvironmentDetector,
+    private val webDavClient: WebDavClient,
+    private val downloadManager: DownloadManager,
+    private val cacheLruEvictor: CacheLruEvictor? = null,
+    private val onStateMutated: (pushSchedules: Boolean) -> Unit
+) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    suspend fun handleRawJson(rawJson: String): RemoteCommandResponse {
+        val req = runCatching { json.decodeFromString<RemoteCommandRequest>(rawJson) }
+            .getOrElse {
+                return RemoteCommandResponse(reqId = "", ok = false, error = "JSON 解析失败: ${it.message}")
+            }
+        return handle(req)
+    }
+
+    suspend fun handle(req: RemoteCommandRequest): RemoteCommandResponse {
+        val settings = prefs.getSettings()
+        if (settings.pin.isNotBlank() && req.pin != settings.pin) {
+            return RemoteCommandResponse(
+                reqId = req.reqId,
+                ok = false,
+                action = req.action,
+                error = "PIN_INVALID"
+            )
+        }
+
+        val p = req.payload
+        return try {
+            val dataElement = when (req.action.uppercase()) {
+                "GET_STATUS" -> json.encodeToJsonElement(telemetryBuilder.buildStatusSnapshot())
+
+                // ===== 播控类 =====
+                "PLAY_TRACK" -> {
+                    val trackId = p?.long("trackId") ?: error("缺少 trackId")
+                    withPlaybackService { it.playTrack(trackId) }
+                    onStateMutated(false)
+                    null
+                }
+                "PLAY_FOLDER" -> {
+                    val folderId = p?.long("folderId") ?: error("缺少 folderId")
+                    val startIndex = p.int("startIndex")
+                    withPlaybackService { it.playFolder(folderId, startIndex) }
+                    onStateMutated(false)
+                    null
+                }
+                "PAUSE_RESUME" -> {
+                    withPlaybackService { it.togglePlayPause() }
+                    onStateMutated(false)
+                    null
+                }
+                "CLEAR_ALERT" -> {
+                    PlaybackHub.clearAlert()
+                    onStateMutated(false)
+                    null
+                }
+                "NEXT_TRACK" -> {
+                    withPlaybackService { it.nextTrack() }
+                    onStateMutated(false)
+                    null
+                }
+                "PREV_TRACK" -> {
+                    withPlaybackService { it.previousTrack() }
+                    onStateMutated(false)
+                    null
+                }
+                // ===== 网页播放列表与定时停止 =====
+                "PLAY_QUEUE_INDEX" -> {
+                    val index = p?.int("index") ?: error("缺少 index")
+                    withPlaybackService { it.playQueueItemAt(index) }
+                    onStateMutated(false)
+                    null
+                }
+                "SET_SLEEP_TIMER" -> {
+                    val minutes = p?.int("minutes") ?: error("缺少 minutes")
+                    withPlaybackService { it.setSleepTimer(minutes) }
+                    onStateMutated(false)
+                    null
+                }
+                "SET_SLEEP_TIMER_FINISH_TRACK" -> {
+                    withPlaybackService { it.setSleepTimerFinishCurrentTrack() }
+                    onStateMutated(false)
+                    null
+                }
+                "CANCEL_SLEEP_TIMER" -> {
+                    withPlaybackService { it.cancelSleepTimer() }
+                    onStateMutated(false)
+                    null
+                }
+                "REWIND" -> {
+                    val sec = p?.int("seconds") ?: 10
+                    withPlaybackService { it.rewindByMs(sec.toLong() * 1000L) }
+                    onStateMutated(false)
+                    null
+                }
+                "SEEK" -> {
+                    val posMs = p?.long("posMs") ?: 0L
+                    withPlaybackService { it.seekToMs(posMs) }
+                    onStateMutated(false)
+                    null
+                }
+                "SET_SPEED" -> {
+                    val speed = p?.float("speed") ?: 1.0f
+                    withPlaybackService { it.setManualSpeed(speed) }
+                    onStateMutated(false)
+                    null
+                }
+                "SET_VOLUME" -> {
+                    val vol = p?.int("volume") ?: 50
+                    withPlaybackService { it.setVolumePercent(vol) }
+                    onStateMutated(false)
+                    null
+                }
+                "SET_AB_LOOP" -> {
+                    val active = p?.bool("active") ?: false
+                    val aMs = p?.long("aMs") ?: 0L
+                    val bMs = p?.long("bMs") ?: 0L
+                    if (p?.bool("toggle") == true) {
+                        withPlaybackService { it.toggleAbLoopPoint() }
+                    } else {
+                        withPlaybackService { it.setAbLoop(active, aMs, bMs) }
+                    }
+                    onStateMutated(false)
+                    null
+                }
+                "TEMP_PAUSE", "CANCEL_TEMP_PAUSE" -> {
+                    dispatchTempPauseAction(
+                        action = req.action,
+                        payload = p,
+                        onTempPause = { minutes, allowToggleOff ->
+                            var activated = false
+                            withPlaybackService { activated = it.pauseTemporarily(minutes, allowToggleOff) }
+                            activated
+                        },
+                        onCancelTempPause = { resume ->
+                            withPlaybackService { svc ->
+                                // resume=true：恢复播放并补偿步骤计时；resume=false：取消临停闹钟并保持暂停
+                                if (resume) svc.resumePlayback() else svc.pausePlayback()
+                            }
+                        },
+                        stateProvider = {
+                            val state = PlaybackHub.state.value
+                            TempPauseStateSnapshot(
+                                tempPauseResumeAtMs = state.tempPauseResumeAtMs,
+                                tempPauseMinutes = state.tempPauseMinutes
+                            )
+                        },
+                        onStateMutated = onStateMutated
+                    )
+                }
+
+                // ===== 课表与场景调度 =====
+
+                // ===== 三模式排课（新模型，Web 排课页使用） =====
+                "GET_SCHEDULE_STATE" -> json.encodeToJsonElement(telemetryBuilder.buildScheduleState())
+
+                "START_SLOT" -> {
+                    val slotId = p?.long("slotId") ?: error("缺少 slotId")
+                    withPlaybackService { it.startSlotNow(slotId) }
+                    onStateMutated(false)
+                    null
+                }
+
+                "START_STEP" -> {
+                    val slotId = p?.long("slotId") ?: error("缺少 slotId")
+                    val stepId = p?.long("stepId") ?: error("缺少 stepId")
+                    withPlaybackService { it.startStepNow(slotId, stepId) }
+                    onStateMutated(false)
+                    null
+                }
+
+                "SET_SCHEDULE_PAUSED" -> {
+                    val paused = p?.bool("isPaused") ?: false
+                    val until = p?.epochSecOrNull("pausedUntilEpochSec")
+                    withContext(Dispatchers.IO) {
+                        ScheduleControlRepository(prefs).setPaused(paused, until)
+                        val appCtx = context.applicationContext as XuntingApplication
+                        if (paused) appCtx.slotScheduler.cancelAlarm()
+                        appCtx.slotScheduler.scheduleNext()
+                    }
+                    if (paused) withPlaybackService { it.pauseIfAutoSchedule() }
+                    onStateMutated(false)
+                    null
+                }
+
+                "SET_LONG_HOLIDAY" -> {
+                    val enabled = p?.bool("enabled") ?: false
+                    withContext(Dispatchers.IO) {
+                        ScheduleControlRepository(prefs).setLongHoliday(enabled)
+                        (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
+                    }
+                    onStateMutated(false)
+                    null
+                }
+
+                "SET_WEEKDAYS" -> {
+                    val mode = parseScheduleMode(p?.str("mode") ?: error("缺少 mode"))
+                    val mask = p?.int("mask") ?: error("缺少 mask")
+                    withContext(Dispatchers.IO) {
+                        // SCHOOL_DAY / REST_DAY / CUSTOM 三方互斥在 ListeningPlanRepository 事务内统一处理
+                        ListeningPlanRepository(db).updateWeekdays(mode, mask)
+                        (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
+                    }
+                    onStateMutated(true)
+                    null
+                }
+
+                "SET_CUSTOM_MODE_NAME" -> {
+                    val rawName = p?.str("name") ?: ""
+                    val saved = withContext(Dispatchers.IO) {
+                        prefs.setCustomModeName(rawName)
+                    }
+                    val app = context.applicationContext as? XuntingApplication
+                    app?.notifyRemoteChannels(pushSchedules = true)
+                    app?.autoBackupManager?.requestAutoBackup("custom_mode_name")
+                    json.encodeToJsonElement(mapOf("name" to saved))
+                }
+
+                "UPSERT_SLOT" -> {
+                    val id = p?.long("id") ?: 0L
+                    val mode = parseScheduleMode(p?.str("mode") ?: error("缺少 mode"))
+                    val startTime = p?.str("startTime")?.trim() ?: error("缺少 startTime")
+                    val label = p?.str("label") ?: ""
+                    val enabled = p?.bool("enabled") ?: true
+                    val speakerOverride = p?.get("speakerVolOverride")
+                        ?.jsonPrimitive?.intOrNull?.coerceIn(0, 100)
+                    val headsetOverride = p?.get("headsetVolOverride")
+                        ?.jsonPrimitive?.intOrNull?.coerceIn(0, 100)
+                    if (!Regex("^([01]\\d|2[0-3]):[0-5]\\d$").matches(startTime)) {
+                        error("时间格式应为 HH:mm")
+                    }
+                    val savedId = withContext(Dispatchers.IO) {
+                        val dao = db.scheduleSlotDao()
+                        val duplicate = dao.find(mode, startTime)
+                        if (duplicate != null && duplicate.id != id) error("该模式已有 $startTime 的时间槽")
+                        if (id > 0L) {
+                            dao.update(
+                                ScheduleSlotEntity(
+                                    id = id,
+                                    mode = mode,
+                                    startTime = startTime,
+                                    label = label,
+                                    enabled = enabled,
+                                    speakerVolOverride = speakerOverride,
+                                    headsetVolOverride = headsetOverride
+                                )
+                            )
+                            id
+                        } else {
+                            dao.insert(
+                                ScheduleSlotEntity(
+                                    mode = mode,
+                                    startTime = startTime,
+                                    label = label,
+                                    enabled = enabled,
+                                    speakerVolOverride = speakerOverride,
+                                    headsetVolOverride = headsetOverride
+                                )
+                            )
+                        }
+                    }
+                    withContext(Dispatchers.IO) {
+                        (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
+                    }
+                    precacheSlotAsync(savedId)
+                    onStateMutated(true)
+                    json.encodeToJsonElement(mapOf("slotId" to savedId))
+                }
+
+                "PREVIEW_STEP" -> {
+                    val planId = p?.long("planId") ?: error("缺少 planId")
+                    val stopType = p?.str("stopType") ?: StepStopType.BY_DURATION
+                    val repeatCount = p?.int("repeatCount") ?: 1
+                    val durationLimitMin = p?.int("durationLimitMin") ?: 20
+                    val speed = p?.float("speed")?.coerceIn(0.5f, 2.0f)
+                    val preview = withContext(Dispatchers.IO) {
+                        com.xunting.domain.compiler.StepPreviewBuilder(db).build(
+                            planId = planId,
+                            stopType = stopType,
+                            repeatCount = repeatCount,
+                            durationLimitMin = durationLimitMin,
+                            speed = speed
+                        )
+                    }
+                    preview?.let { json.encodeToJsonElement(it) }
+                }
+
+                "SET_SLOT_ENABLED" -> {
+                    val slotId = p?.long("slotId") ?: error("缺少 slotId")
+                    val enabled = p?.bool("enabled") ?: true
+                    withContext(Dispatchers.IO) {
+                        val slot = db.scheduleSlotDao().getById(slotId) ?: error("时间槽不存在")
+                        db.scheduleSlotDao().update(slot.copy(enabled = enabled))
+                        (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
+                    }
+                    onStateMutated(true)
+                    null
+                }
+
+                "DELETE_PLAN" -> {
+                    val planId = p?.long("planId") ?: error("缺少 planId")
+                    withContext(Dispatchers.IO) {
+                        ListeningPlanRepository(db).deletePlan(planId)
+                        (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
+                    }
+                    onStateMutated(true)
+                    null
+                }
+
+                "DELETE_SLOT" -> {
+                    val slotId = p?.long("slotId") ?: error("缺少 slotId")
+                    withContext(Dispatchers.IO) {
+                        ListeningPlanRepository(db).deleteSlot(slotId)
+                        (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
+                    }
+                    onStateMutated(true)
+                    null
+                }
+
+                "UPSERT_STEP" -> {
+                    val id = p?.long("id") ?: 0L
+                    val slotId = p?.long("slotId") ?: error("缺少 slotId")
+                    val planId = p?.long("planId") ?: error("缺少 planId")
+                    val repeatCount = p?.int("repeatCount") ?: 1
+                    val durationLimitMin = p?.int("durationLimitMin") ?: 20
+                    val maxDurationMin = p?.int("maxDurationMin")?.takeIf { it > 0 }
+                    val requestedStopType = p?.str("stopType") ?: StepStopType.BY_DURATION
+                    val speed = p?.float("speed")?.coerceIn(0.5f, 2.0f)
+                    val enabled = p?.bool("enabled") ?: true
+                    val modeParamsJson = p?.str("modeParamsJson")
+                    // 可选 roleIds 数组；字段缺失时编辑保留原标签、新建默认空
+                    val hasRoleIdsField = p?.containsKey("roleIds") == true
+                    val parsedRoleIdsJson = if (hasRoleIdsField) {
+                        val roleIds = p?.get("roleIds")?.jsonArray
+                            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                            .orEmpty()
+                        ChildRolePolicy.encodeRoleIds(roleIds)
+                    } else {
+                        null
+                    }
+                    val savedId = withContext(Dispatchers.IO) {
+                        val dao = db.scheduleStepDao()
+                        // 结束条件三选一；顺序续播按 SPEC 强制按时长
+                        val planMode = db.listeningPlanDao().getById(planId)?.playMode
+                        val picked = requestedStopType.takeIf { it in StepStopType.ALL }
+                            ?: StepStopType.BY_DURATION
+                        val stopType = if (planMode == PlaybackMode.SEQ_RESUME) StepStopType.BY_DURATION else picked
+                        val isDuration = stopType == StepStopType.BY_DURATION ||
+                            stopType == StepStopType.BY_DURATION_HARD
+                        val effectiveRepeat = if (isDuration) 1 else repeatCount.coerceAtLeast(1)
+                        val effectiveDuration = if (isDuration) durationLimitMin.coerceAtLeast(1) else 0
+                        val effectiveMaxDuration = if (isDuration) null else maxDurationMin
+                        if (id > 0L) {
+                            val existing = dao.getById(id) ?: error("步骤不存在")
+                            dao.update(
+                                existing.copy(
+                                    slotId = slotId,
+                                    planId = planId,
+                                    stopType = stopType,
+                                    repeatCount = effectiveRepeat,
+                                    durationLimitMin = effectiveDuration,
+                                    maxDurationMin = effectiveMaxDuration,
+                                    speed = speed,
+                                    enabled = enabled,
+                                    modeParamsJson = modeParamsJson,
+                                    roleIdsJson = parsedRoleIdsJson ?: existing.roleIdsJson
+                                )
+                            )
+                            id
+                        } else {
+                            dao.insert(
+                                ScheduleStepEntity(
+                                    slotId = slotId,
+                                    orderIndex = PlanBinding.nextOrderIndex(dao.getBySlot(slotId)),
+                                    planId = planId,
+                                    stopType = stopType,
+                                    repeatCount = effectiveRepeat,
+                                    durationLimitMin = effectiveDuration,
+                                    maxDurationMin = effectiveMaxDuration,
+                                    speed = speed,
+                                    enabled = enabled,
+                                    modeParamsJson = modeParamsJson,
+                                    roleIdsJson = parsedRoleIdsJson ?: "[]"
+                                )
+                            )
+                        }
+                    }
+                    withContext(Dispatchers.IO) {
+                        (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
+                    }
+                    precacheSlotAsync(slotId)
+                    onStateMutated(true)
+                    json.encodeToJsonElement(mapOf("stepId" to savedId))
+                }
+
+                "DELETE_STEP" -> {
+                    val stepId = p?.long("stepId") ?: error("缺少 stepId")
+                    withContext(Dispatchers.IO) {
+                        ListeningPlanRepository(db).deleteStep(stepId)
+                        (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
+                    }
+                    onStateMutated(true)
+                    null
+                }
+
+                "MOVE_STEP" -> {
+                    val stepId = p?.long("stepId") ?: error("缺少 stepId")
+                    val up = p?.bool("up") ?: true
+                    withContext(Dispatchers.IO) {
+                        val dao = db.scheduleStepDao()
+                        val step = dao.getById(stepId) ?: return@withContext
+                        val siblings = dao.getBySlot(step.slotId)
+                        val index = siblings.indexOfFirst { it.id == stepId }
+                        val target = if (up) index - 1 else index + 1
+                        if (index >= 0 && target in siblings.indices) {
+                            val other = siblings[target]
+                            dao.update(step.copy(orderIndex = other.orderIndex))
+                            dao.update(other.copy(orderIndex = step.orderIndex))
+                        }
+                    }
+                    onStateMutated(true)
+                    null
+                }
+
+                "COPY_SLOT" -> {
+                    val slotId = p?.long("slotId") ?: error("缺少 slotId")
+                    val targetMode = parseScheduleMode(p?.str("targetMode") ?: error("缺少 targetMode"))
+                    val overwrite = p?.bool("overwrite") ?: false
+                    val targetId = withContext(Dispatchers.IO) {
+                        val id = ListeningPlanRepository(db).copySlot(slotId, targetMode, overwrite)
+                        (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
+                        id
+                    }
+                    precacheSlotAsync(targetId)
+                    onStateMutated(true)
+                    json.encodeToJsonElement(mapOf("slotId" to targetId))
+                }
+
+                "COPY_MODE" -> {
+                    // 精确入参 sourceMode / targetMode（兼容别名 from / to）；4 模式全部放行，源=目标明确报错
+                    val (sourceMode, targetMode) = resolveCopyModePayload(p)
+                    val targetIds = withContext(Dispatchers.IO) {
+                        val ids = ListeningPlanRepository(db).copyMode(sourceMode, targetMode)
+                        (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
+                        ids
+                    }
+                    targetIds.forEach { precacheSlotAsync(it) }
+                    onStateMutated(true)
+                    (context.applicationContext as? XuntingApplication)
+                        ?.autoBackupManager?.requestAutoBackup("copy_mode")
+                    json.encodeToJsonElement(mapOf("slotIds" to targetIds.joinToString(",")))
+                }
+
+                "UPSERT_PLAN" -> {
+                    val planId = p?.long("id") ?: error("缺少 id")
+                    withContext(Dispatchers.IO) {
+                        val dao = db.listeningPlanDao()
+                        val existing = dao.getById(planId) ?: error("计划不存在")
+                        val targetType = p?.str("targetType")
+                            ?.takeIf { it in setOf(TargetType.FOLDER, TargetType.TRACK_RANGE, TargetType.SPECIFIC_TRACKS) }
+                            ?: existing.targetType
+                        val trackIds = p?.get("trackIds")?.jsonArray
+                            ?.mapNotNull { it.jsonPrimitive.longOrNull }
+                            ?: com.xunting.domain.compiler.PlanTrackSelection.parseIds(existing.trackIdsJson)
+                        val rawModeParams = p?.str("modeParamsJson")
+                            ?.takeIf { it.isNotBlank() && it != "null" }
+                        val hasDirectModeFields = p?.containsKey("dailyNew") == true ||
+                            p?.containsKey("intervals") == true ||
+                            p?.containsKey("reviewRepeat") == true ||
+                            p?.containsKey("newRepeat") == true ||
+                            p?.containsKey("targetRounds") == true ||
+                            p?.containsKey("resumeRewindSec") == true
+                        // 局部安全合并 modeParamsJson：先合并 incoming JSON 中实际出现的键，再叠加独立字段，绝不冲掉其他模式参数
+                        val mergedModeParams = when {
+                            rawModeParams != null || hasDirectModeFields -> {
+                                val afterJsonMerge = if (rawModeParams != null) {
+                                    PlanModeParams.encode(
+                                        PlanModeParams.mergeJson(existing.modeParamsJson, rawModeParams)
+                                    )
+                                } else {
+                                    existing.modeParamsJson
+                                }
+                                PlanModeParams.merge(
+                                    existingRaw = afterJsonMerge,
+                                    dailyNew = p?.int("dailyNew"),
+                                    intervalsRaw = p?.get("intervals")?.asParamText(),
+                                    reviewRepeat = p?.int("reviewRepeat"),
+                                    newRepeat = p?.int("newRepeat"),
+                                    targetRounds = p?.int("targetRounds"),
+                                    resumeRewindSec = p?.int("resumeRewindSec")
+                                )
+                            }
+                            else -> null
+                        }
+                        val nextPlayMode = p?.str("playMode") ?: existing.playMode
+                        val nextWindowAdvance = p?.str("windowAdvance") ?: existing.windowAdvance
+                        val requestedContinueDaily = p?.bool("continueDaily") ?: existing.continueDaily
+                        val effectiveContinueDaily = com.xunting.domain.compiler.ContinueDailyPolicy.eligible(
+                            continueDaily = requestedContinueDaily,
+                            playMode = nextPlayMode,
+                            windowAdvance = nextWindowAdvance
+                        )
+                        val edited = existing.copy(
+                            name = p?.str("name")?.ifBlank { existing.name } ?: existing.name,
+                            targetType = targetType,
+                            rangeStart = p?.int("rangeStart") ?: existing.rangeStart,
+                            rangeEnd = p?.int("rangeEnd") ?: existing.rangeEnd,
+                            trackIdsJson = com.xunting.domain.compiler.PlanTrackSelection.encodeIds(trackIds),
+                            playMode = nextPlayMode,
+                            windowSize = (p?.int("windowSize") ?: existing.windowSize).coerceAtLeast(1),
+                            stepSize = (p?.int("stepSize") ?: existing.stepSize).coerceAtLeast(1),
+                            windowAdvance = nextWindowAdvance,
+                            advanceEveryNDays = (p?.int("advanceEveryNDays") ?: existing.advanceEveryNDays)
+                                .coerceAtLeast(1),
+                            continueDaily = effectiveContinueDaily,
+                            oldTrackRepeat = PlanModeParams.repeat(p?.int("oldTrackRepeat"), existing.oldTrackRepeat),
+                            newTrackRepeat = PlanModeParams.repeat(p?.int("newTrackRepeat"), existing.newTrackRepeat),
+                            modeParamsJson = mergedModeParams?.let(PlanModeParams::encode)
+                                ?: existing.modeParamsJson,
+                            cursorIndex = (p?.int("cursorIndex") ?: existing.cursorIndex).coerceAtLeast(0),
+                            ebbinghausDayIndex = (p?.int("ebbinghausDayIndex") ?: existing.ebbinghausDayIndex).coerceAtLeast(0)
+                        )
+                        ListeningPlanRepository(db).savePlanEdit(edited)
+                        if (!effectiveContinueDaily) {
+                            db.continueDailySnapshotDao().deleteByPlan(planId)
+                        }
+                    }
+                    precachePlanAsync(planId)
+                    onStateMutated(true)
+                    null
+                }
+
+                "CHANGE_PLAN_SOURCE" -> {
+                    val planId = p?.long("planId") ?: error("缺少 planId")
+                    val stepId = p?.long("stepId") ?: 0L
+                    val sourceUri = p?.str("sourceUri")?.trim() ?: error("缺少 sourceUri")
+                    val targetPlanId = withContext(Dispatchers.IO) {
+                        val folder = db.folderDao().getByRelativePath(sourceUri.trim('/'))
+                            ?: error("目录不存在")
+                        val repository = ListeningPlanRepository(db)
+                        val effectiveId = if (stepId > 0L) {
+                            repository.changeStepSource(stepId, folder.relativePath)
+                                ?: error("步骤或计划不存在")
+                        } else {
+                            repository.changePlanSource(planId, folder.relativePath)
+                                ?: error("计划不存在")
+                            planId
+                        }
+                        (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
+                        effectiveId
+                    }
+                    precachePlanAsync(targetPlanId)
+                    onStateMutated(true)
+                    null
+                }
+
+                "RESET_EBBINGHAUS_PROGRESS" -> {
+                    val planId = p?.long("planId") ?: error("缺少 planId")
+                    withContext(Dispatchers.IO) {
+                        ListeningPlanRepository(db).resetEbbinghausProgress(planId)
+                            ?: error("计划不存在")
+                    }
+                    onStateMutated(true)
+                    null
+                }
+
+                "ADVANCE_PLAN" -> {
+                    val planId = p?.long("planId") ?: error("缺少 planId")
+                    val delta = (p?.int("delta") ?: 1).coerceIn(-20, 20)
+                    withContext(Dispatchers.IO) {
+                        val dao = db.listeningPlanDao()
+                        val plan = dao.getById(planId) ?: error("计划不存在")
+                        ListeningPlanRepository(db).markManualProgressChange(
+                            planId,
+                            (plan.cursorIndex + delta).coerceAtLeast(0)
+                        )
+                    }
+                    onStateMutated(true)
+                    null
+                }
+
+                "CREATE_PLAN" -> {
+                    val name = p?.str("name")?.trim().orEmpty()
+                    val sourceUri = p?.str("sourceUri")?.trim() ?: error("缺少 sourceUri")
+                    val rawModeParams = p?.str("modeParamsJson")
+                        ?.takeIf { it.isNotBlank() && it != "null" }
+                    val hasEbbinghausFields = p?.containsKey("dailyNew") == true ||
+                        p?.containsKey("intervals") == true ||
+                        p?.containsKey("reviewRepeat") == true ||
+                        p?.containsKey("newRepeat") == true
+                    val modeParams = when {
+                        rawModeParams != null -> PlanModeParams.normalize(PlanModeParams.parse(rawModeParams))
+                        hasEbbinghausFields -> PlanModeParams.merge(
+                            existingRaw = null,
+                            dailyNew = p?.int("dailyNew"),
+                            intervalsRaw = p?.get("intervals")?.asParamText(),
+                            reviewRepeat = p?.int("reviewRepeat"),
+                            newRepeat = p?.int("newRepeat")
+                        )
+                        else -> null
+                    }
+                    val planId = withContext(Dispatchers.IO) {
+                        val folder = db.folderDao().getByRelativePath(sourceUri.trim('/')) ?: error("目录不存在")
+                        db.listeningPlanDao().insert(
+                            ListeningPlanEntity(
+                                name = name.ifBlank { folder.name },
+                                sourceUri = folder.relativePath,
+                                playMode = p?.str("playMode") ?: PlaybackMode.ALL,
+                                windowSize = (p?.int("windowSize") ?: 3).coerceAtLeast(1),
+                                stepSize = (p?.int("stepSize") ?: 1).coerceAtLeast(1),
+                                windowAdvance = p?.str("windowAdvance") ?: "DAILY",
+                                advanceEveryNDays = (p?.int("advanceEveryNDays") ?: 1).coerceAtLeast(1),
+                                oldTrackRepeat = PlanModeParams.repeat(p?.int("oldTrackRepeat")),
+                                newTrackRepeat = PlanModeParams.repeat(p?.int("newTrackRepeat")),
+                                modeParamsJson = modeParams?.let(PlanModeParams::encode)
+                            )
+                        )
+                    }
+                    onStateMutated(true)
+                    json.encodeToJsonElement(mapOf("planId" to planId))
+                }
+
+                "LIST_PLAN_TRACKS" -> {
+                    val planId = p?.long("planId") ?: error("缺少 planId")
+                    val list = withContext(Dispatchers.IO) {
+                        val plan = db.listeningPlanDao().getById(planId) ?: error("计划不存在")
+                        val folder = db.folderDao().getByRelativePath(plan.sourceUri.trim('/'))
+                            ?: error("目录不存在")
+                        com.xunting.domain.compiler.PlanTrackSelection
+                            .playable(db.trackDao().getByFolder(folder.id))
+                            .mapIndexed { index, track ->
+                                com.xunting.remote.PlanTrackDto(
+                                    id = track.id,
+                                    index = index + 1,
+                                    title = track.title,
+                                    durationMs = track.durationMs
+                                )
+                            }
+                    }
+                    json.encodeToJsonElement(list)
+                }
+
+                "LIST_PLAN_FOLDERS" -> {
+                    val albums = withContext(Dispatchers.IO) { db.folderDao().getAllAlbums() }
+                    json.encodeToJsonElement(
+                        albums.map { mapOf("id" to it.id.toString(), "path" to it.relativePath, "name" to it.name) }
+                    )
+                }
+                "SET_FOLDER_SPEED" -> {
+                    val folderId = p?.long("folderId") ?: error("缺少 folderId")
+                    val speed = p.float("speed")
+                    withContext(Dispatchers.IO) {
+                        db.folderDao().updateDefaultSpeed(folderId, speed)
+                    }
+                    onStateMutated(true)
+                    null
+                }
+
+                // ===== 本地目录浏览与扫描 =====
+                "LIST_LOCAL_DIR" -> {
+                    val parentId = p?.long("parentId")?.takeIf { it > 0L }
+                    val listing = withContext(Dispatchers.IO) {
+                        val allFolders = db.folderDao().getAllFolders()
+                        val parent = parentId?.let { id -> allFolders.firstOrNull { it.id == id } }
+                        // 只显示真正有本地文件的目录与曲目：纯网盘镜像条目不出现在本地目录，
+                        // 这样删掉本地缓存后目录会自动消失，而不是留下一个空壳
+                        val visibleIds = visibleLocalFolderIds(
+                            folders = allFolders,
+                            folderIdsWithLocalTracks = db.trackDao().getFolderIdsWithLocalFiles().toSet()
+                        )
+                        val children = allFolders.filter { it.parentId == parentId && it.id in visibleIds }
+                        val tracks = if (parentId != null) {
+                            db.trackDao().getByFolder(parentId).filter { !it.localPath.isNullOrBlank() }
+                        } else {
+                            emptyList()
+                        }
+                        LocalDirListingDto(parent, children, tracks)
+                    }
+                    json.encodeToJsonElement(listing)
+                }
+                // 计划编辑器用：返回目录下的全部曲目（含未下载的网盘曲目），不做本地目录过滤
+                "LIST_FOLDER_TRACKS" -> {
+                    val folderId = p?.long("folderId") ?: error("缺少 folderId")
+                    val tracks = withContext(Dispatchers.IO) { db.trackDao().getByFolder(folderId) }
+                    json.encodeToJsonElement(FolderTracksDto(folderId = folderId, tracks = tracks))
+                }
+                "SCAN_LOCAL_DIR" -> {
+                    val res = scanner.scanRoot(settings.rootDirPath)
+                    onStateMutated(true)
+                    json.encodeToJsonElement(
+                        mapOf(
+                            "foldersFound" to res.foldersFound,
+                            "tracksFound" to res.tracksFound
+                        )
+                    )
+                }
+
+                // ===== 本地文件安全删除（仅删本机本地文件，绝不删除网盘源文件） =====
+                "PREVIEW_DELETE_LOCAL_TRACK" -> {
+                    val trackId = p?.long("trackId") ?: error("缺少 trackId")
+                    val preview = withContext(Dispatchers.IO) {
+                        localMediaDeletionRepository.previewTrack(trackId)
+                    } ?: error("曲目不存在或已被删除")
+                    json.encodeToJsonElement(preview)
+                }
+                "DELETE_LOCAL_TRACK" -> {
+                    val trackId = p?.long("trackId") ?: error("缺少 trackId")
+                    val result = withContext(Dispatchers.IO) {
+                        localMediaDeletionRepository.deleteTrack(trackId)
+                    }
+                    onStateMutated(true)
+                    json.encodeToJsonElement(result)
+                }
+                "PREVIEW_DELETE_LOCAL_FOLDER" -> {
+                    val folderId = p?.long("folderId") ?: error("缺少 folderId")
+                    val preview = withContext(Dispatchers.IO) {
+                        localMediaDeletionRepository.previewFolder(folderId)
+                    } ?: error("目录不存在或已被删除")
+                    json.encodeToJsonElement(preview)
+                }
+                "DELETE_LOCAL_FOLDER" -> {
+                    val folderId = p?.long("folderId") ?: error("缺少 folderId")
+                    val result = withContext(Dispatchers.IO) {
+                        localMediaDeletionRepository.deleteFolder(folderId)
+                    }
+                    onStateMutated(true)
+                    json.encodeToJsonElement(result)
+                }
+
+                // ===== M3: OpenList WebDAV 网盘浏览、试听边播边存与断点下载队列 =====
+                "GET_CLOUD_SOURCES" -> {
+                    val sources = withContext(Dispatchers.IO) { db.cloudSourceDao().getAll() }
+                    json.encodeToJsonElement(sources)
+                }
+                "UPSERT_CLOUD_SOURCE" -> {
+                    val baseUrl = p?.str("baseUrl")?.trim()?.ifBlank { null } ?: "http://127.0.0.1:5244/dav"
+                    val name = p?.str("name")?.trim()?.ifBlank { null } ?: "本机 OpenList"
+                    val username = p?.str("username")?.trim() ?: ""
+                    val password = p?.str("password") ?: ""
+                    val sourceId = p?.long("id") ?: 0L
+                    val saved = withContext(Dispatchers.IO) {
+                        val existing = if (sourceId > 0L) db.cloudSourceDao().getById(sourceId)
+                        else db.cloudSourceDao().getAll().firstOrNull()
+                        if (existing != null) {
+                            val updated = existing.copy(
+                                name = name,
+                                baseUrl = baseUrl,
+                                username = username,
+                                password = password,
+                                enabled = 1
+                            )
+                            db.cloudSourceDao().update(updated)
+                            updated
+                        } else {
+                            val id = db.cloudSourceDao().insert(
+                                CloudSourceEntity(
+                                    name = name,
+                                    baseUrl = baseUrl,
+                                    username = username,
+                                    password = password,
+                                    enabled = 1
+                                )
+                            )
+                            db.cloudSourceDao().getById(id)!!
+                        }
+                    }
+                    json.encodeToJsonElement(saved)
+                }
+                "LIST_CLOUD_DIR" -> {
+                    val sourceId = p?.long("sourceId")
+                    val remotePath = WebDavXmlParser.normalizeRemotePath(p?.str("remotePath") ?: "/")
+                    val source = withContext(Dispatchers.IO) {
+                        sourceId?.let { db.cloudSourceDao().getById(it) } ?: webDavClient.getDefaultSource()
+                    } ?: error("未找到已配置的 OpenList 网盘源")
+                    val entries = webDavClient.listDirectory(source, remotePath)
+                    json.encodeToJsonElement(CloudDirListingDto(source, remotePath, entries))
+                }
+                "SYNC_CLOUD_PLAN_FOLDER" -> {
+                    val remotePath = p?.str("remotePath") ?: error("缺少 remotePath")
+                    val source = withContext(Dispatchers.IO) { webDavClient.getDefaultSource() }
+                        ?: error("未找到已配置的 OpenList 网盘源")
+                    val folder = webDavClient.syncPlanFolder(source, remotePath)
+                    onStateMutated(true)
+                    json.encodeToJsonElement(
+                        buildJsonObject {
+                            put("folderPath", folder?.relativePath ?: "")
+                            put("folderName", folder?.name ?: "")
+                            put("folderId", folder?.id ?: 0L)
+                        }
+                    )
+                }
+                "PLAY_CLOUD_TRACK" -> {
+                    val sourceId = p?.long("sourceId")
+                    val remotePath = WebDavXmlParser.normalizeRemotePath(p?.str("remotePath") ?: error("缺少 remotePath"))
+                    val name = p?.str("name")?.ifBlank { null } ?: remotePath.substringAfterLast('/')
+                    val fileSize = p?.long("fileSize") ?: 0L
+                    val source = withContext(Dispatchers.IO) {
+                        sourceId?.let { db.cloudSourceDao().getById(it) } ?: webDavClient.getDefaultSource()
+                    } ?: error("未找到 OpenList 网盘源")
+                    val entry = WebDavEntry(
+                        name = name,
+                        remotePath = remotePath,
+                        isDirectory = false,
+                        fileSize = fileSize
+                    )
+                    val track = webDavClient.syncSingleCloudFileToDb(source, entry)
+                    withPlaybackService { it.playTrack(track.id) }
+                    onStateMutated(true)
+                    json.encodeToJsonElement(mapOf("trackId" to track.id))
+                }
+                "ENQUEUE_DOWNLOAD" -> {
+                    val dto = json.decodeFromJsonElement<EnqueueDownloadPayload>(
+                        p ?: error("缺少下载参数")
+                    )
+                    val source = withContext(Dispatchers.IO) {
+                        dto.sourceId?.let { db.cloudSourceDao().getById(it) } ?: webDavClient.getDefaultSource()
+                    } ?: error("未找到 OpenList 网盘源")
+
+                    val tracksToQueue = mutableListOf<TrackEntity>()
+                    var primaryFolderId: Long? = null
+                    if (!dto.remoteDirPath.isNullOrBlank()) {
+                        val synced = webDavClient.syncCloudFolderToDb(source, dto.remoteDirPath, recursive = dto.recursive)
+                        tracksToQueue.addAll(synced)
+                        primaryFolderId = synced.firstOrNull()?.folderId
+                            ?: db.folderDao().getByRelativePath(dto.remoteDirPath.trim('/'))?.id
+                    }
+                    for (entry in dto.entries) {
+                        if (entry.isDirectory) {
+                            val synced = webDavClient.syncCloudFolderToDb(source, entry.remotePath, recursive = dto.recursive)
+                            tracksToQueue.addAll(synced)
+                            if (primaryFolderId == null) {
+                                primaryFolderId = synced.firstOrNull()?.folderId
+                                    ?: db.folderDao().getByRelativePath(entry.remotePath.trim('/'))?.id
+                            }
+                        } else {
+                            val t = webDavClient.syncSingleCloudFileToDb(source, entry)
+                            tracksToQueue.add(t)
+                            if (primaryFolderId == null) primaryFolderId = t.folderId
+                        }
+                    }
+                    val enqueued = if (dto.syncOnly) 0 else {
+                        downloadManager.enqueueTracks(
+                            tracks = tracksToQueue.distinctBy { it.id },
+                            priority = DownloadManager.PRIORITY_MANUAL,
+                            sourceIdOverride = source.id
+                        )
+                    }
+                    val folderPath = primaryFolderId
+                        ?.let { db.folderDao().getById(it)?.relativePath }
+                        .orEmpty()
+                    onStateMutated(true)
+                    json.encodeToJsonElement(
+                        buildJsonObject {
+                            put("syncedCount", tracksToQueue.size)
+                            put("enqueuedCount", enqueued)
+                            put("folderId", primaryFolderId ?: 0L)
+                            put("folderPath", folderPath)
+                        }
+                    )
+                }
+                "PACK_SCHEDULE_OFFLINE" -> {
+                    val slotId = p?.long("slotId") ?: error("缺少 slotId")
+                    val queued = downloadManager.packScheduleOffline(slotId)
+                    onStateMutated(false)
+                    json.encodeToJsonElement(mapOf("enqueuedCount" to queued))
+                }
+                "LIST_DOWNLOADS" -> {
+                    val tasks = withContext(Dispatchers.IO) { db.downloadTaskDao().getAll() }
+                    json.encodeToJsonElement(tasks)
+                }
+                "PAUSE_DOWNLOADS" -> {
+                    downloadManager.pauseAllDownloads()
+                    onStateMutated(false)
+                    null
+                }
+                "RESUME_DOWNLOADS" -> {
+                    downloadManager.resumeAndRetryDownloads(retryFailed = false)
+                    onStateMutated(false)
+                    null
+                }
+                "RETRY_FAILED_DOWNLOADS" -> {
+                    downloadManager.resumeAndRetryDownloads(retryFailed = true)
+                    onStateMutated(false)
+                    null
+                }
+                "CLEAR_DONE_DOWNLOADS" -> {
+                    withContext(Dispatchers.IO) { db.downloadTaskDao().clearCompleted() }
+                    onStateMutated(false)
+                    null
+                }
+
+                // ===== 闲置缓存扫描与清理（只删未被启用课表引用的本地文件，保留进度与账本） =====
+                "LIST_IDLE_CACHE" -> {
+                    val idle = computeIdleCacheListing()
+                    json.encodeToJsonElement(idle)
+                }
+                "CLEAN_IDLE_CACHE" -> {
+                    val targetIds = p?.get("trackIds")?.jsonArray
+                        ?.mapNotNull { it.jsonPrimitive.longOrNull }
+                        ?.toSet()
+                    val idle = computeIdleCacheListing()
+                    val toDelete = if (targetIds.isNullOrEmpty()) idle.items else idle.items.filter { it.trackId in targetIds }
+                    var deletedCount = 0
+                    var freedBytes = 0L
+                    withContext(Dispatchers.IO) {
+                        for (item in toDelete) {
+                            val file = File(item.localPath)
+                            val ok = if (file.exists()) file.delete() else true
+                            if (ok) {
+                                db.trackDao().clearLocalCacheFlag(item.trackId)
+                                deletedCount++
+                                freedBytes += item.fileSizeBytes
+                            }
+                        }
+                    }
+                    onStateMutated(true)
+                    json.encodeToJsonElement(
+                        mapOf(
+                            "deletedCount" to deletedCount.toLong(),
+                            "freedBytes" to freedBytes
+                        )
+                    )
+                }
+
+                // ===== 多孩角色管理与账本分角色标签 =====
+                "UPSERT_ROLE" -> {
+                    val currentRoles = withContext(Dispatchers.IO) { prefs.readChildRoles() }
+                    val requestedId = p?.str("id")?.trim().orEmpty()
+                    val existing = requestedId
+                        .takeIf { it.isNotEmpty() }
+                        ?.let { id -> currentRoles.firstOrNull { it.id == id } }
+                    val name = p?.str("name") ?: error("缺少 name")
+                    val colorHex = p?.str("colorHex")?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: existing?.colorHex
+                        ?: ChildRolePolicy.nextPresetColor(currentRoles.size)
+                    val targetMinutes = p?.int("dailyTargetMinutes")
+                        ?: existing?.dailyTargetMinutes
+                        ?: settings.dailyTargetMinutes
+                    val saved = withContext(Dispatchers.IO) {
+                        prefs.upsertChildRole(
+                            ChildRole(
+                                id = requestedId,
+                                name = name,
+                                colorHex = colorHex,
+                                dailyTargetMinutes = targetMinutes
+                            )
+                        )
+                    }
+                    val roles = withContext(Dispatchers.IO) { prefs.readChildRoles() }
+                    notifyRoleMutation("remote_upsert_role")
+                    json.encodeToJsonElement(
+                        RoleUpsertResponseDto(
+                            role = saved,
+                            roles = roles,
+                            globalDailyTargetMinutes = settings.dailyTargetMinutes
+                        )
+                    )
+                }
+                "DELETE_ROLE" -> {
+                    val id = p?.str("id")?.trim()?.takeIf { it.isNotEmpty() } ?: error("缺少 id")
+                    // 仅删角色配置，绝不删除任何历史 play_logs
+                    val roles = withContext(Dispatchers.IO) { prefs.deleteChildRole(id) }
+                    notifyRoleMutation("remote_delete_role")
+                    json.encodeToJsonElement(RolesResponseDto(roles = roles))
+                }
+                "SAVE_ROLES" -> {
+                    val rawRoles = p?.get("roles")?.jsonArray ?: error("缺少 roles")
+                    val incoming = rawRoles.map { element ->
+                        runCatching { json.decodeFromJsonElement<ChildRole>(element) }
+                            .getOrElse { error("角色参数格式无效: ${it.message}") }
+                    }
+                    val roles = withContext(Dispatchers.IO) { prefs.saveChildRoles(incoming) }
+                    notifyRoleMutation("remote_save_roles")
+                    json.encodeToJsonElement(RolesResponseDto(roles = roles))
+                }
+                "UPDATE_PLAY_LOG_ROLES" -> {
+                    val logId = p?.long("logId") ?: error("缺少 logId")
+                    val rawRoleIds = p?.get("roleIds")?.jsonArray ?: error("缺少 roleIds")
+                    val roleIds = ChildRolePolicy.normalizeRoleIds(
+                        rawRoleIds.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                    )
+                    withContext(Dispatchers.IO) {
+                        db.playLogDao().getById(logId) ?: error("账本记录不存在")
+                        db.playLogDao().updateRoleIds(logId, ChildRolePolicy.encodeRoleIds(roleIds))
+                    }
+                    val app = context.applicationContext as? XuntingApplication
+                    app?.notifyRemoteChannels(pushSchedules = false)
+                    app?.autoBackupManager?.requestAutoBackup("remote_play_log_roles")
+                    json.encodeToJsonElement(
+                        UpdatePlayLogRolesResponseDto(logId = logId, roleIds = roleIds)
+                    )
+                }
+
+                // ===== 账本统计与全量 JSON 备份 =====
+                "GET_STATS" -> {
+                    val roleId = p?.str("roleId")?.trim()?.takeIf { it.isNotEmpty() }
+                    val stats = computeStats(roleId)
+                    json.encodeToJsonElement(stats)
+                }
+                "SET_DAILY_TARGET_MINUTES", "SET_DAILY_TARGET" -> {
+                    val raw = p?.int("dailyTargetMinutes")
+                        ?: p?.int("minutes")
+                        ?: error("缺少 dailyTargetMinutes")
+                    val saved = withContext(Dispatchers.IO) {
+                        prefs.setDailyTargetMinutes(raw)
+                    }
+                    onStateMutated(false)
+                    (context.applicationContext as? XuntingApplication)?.autoBackupManager?.requestAutoBackup("remote_daily_target")
+                    json.encodeToJsonElement(
+                        mapOf(
+                            "dailyTargetMinutes" to saved,
+                            "globalDailyTargetMinutes" to saved
+                        )
+                    )
+                }
+                "GET_DAY_LOGS" -> {
+                    val dateStr = p?.str("date")?.trim()?.takeIf { it.isNotBlank() }
+                        ?: error("缺少 date（格式 YYYY-MM-DD）")
+                    val roleId = p?.str("roleId")?.trim()?.takeIf { it.isNotEmpty() }
+                    val records = computeDayLogs(dateStr, roleId)
+                    json.encodeToJsonElement(records)
+                }
+                "DELETE_PLAY_LOG" -> {
+                    val logId = p?.long("logId") ?: error("缺少 logId")
+                    val deleted = deletePlayLogSafely(logId)
+                    onStateMutated(false)
+                    if (deleted) {
+                        (context.applicationContext as? XuntingApplication)?.autoBackupManager?.requestAutoBackup("remote_delete_play_log")
+                    }
+                    json.encodeToJsonElement(mapOf("deleted" to deleted))
+                }
+                "EXPORT_BACKUP" -> {
+                    val raw = withContext(Dispatchers.IO) { backupManager.exportJson() }
+                    json.encodeToJsonElement(mapOf("backupJson" to raw))
+                }
+                "IMPORT_BACKUP" -> {
+                    val raw = p?.str("backupJson") ?: error("缺少 backupJson")
+                    withContext(Dispatchers.IO) {
+                        backupManager.importJson(raw)
+                        val app = context.applicationContext as XuntingApplication
+                        prefs.setAutoBackupRestoreResolved(true)
+                        app.slotScheduler.scheduleNext()
+                        app.autoBackupManager.requestAutoBackup("remote_import_backup")
+                    }
+                    onStateMutated(true)
+                    null
+                }
+
+                // ===== 远端调整设备安全设置 =====
+                "UPDATE_SETTINGS" -> {
+                    withContext(Dispatchers.IO) {
+                        p?.int("headsetMaxVol")?.let { prefs.setHeadsetMaxVolPercent(it) }
+                        p?.int("speakerDefaultVol")?.let { prefs.setSpeakerDefaultVolPercent(it) }
+                        p?.int("scheduleHeadsetVol")?.let { prefs.setScheduleHeadsetVolPercent(it) }
+                        p?.int("softStopMaxOvertimeMin")?.let { prefs.setSoftStopMaxOvertimeMin(it) }
+                        p?.bool("loudnessNorm")?.let { prefs.setLoudnessNormEnabled(it) }
+                        p?.bool("btSpeakerKeepAlive")?.let { prefs.setBtSpeakerKeepAliveEnabled(it) }
+                        p?.int("cacheLimitMb")?.let { prefs.setCacheLimitMb(it) }
+                        p?.int("dailyTargetMinutes")?.let { prefs.setDailyTargetMinutes(it) }
+                    }
+                    onStateMutated(false)
+                    null
+                }
+
+                "EVICT_CACHE_LRU" -> {
+                    val evictor = cacheLruEvictor ?: error("缓存清理器未初始化")
+                    val result = evictor.evictIfNeeded()
+                    onStateMutated(false)
+                    json.encodeToJsonElement(result)
+                }
+
+                // ===== 网络环境：把当前连接的 Wi-Fi 设为居家网络 =====
+                "SET_CURRENT_NETWORK_AS_HOME" -> {
+                    val fingerprint = deviceEnvironmentDetector.captureCurrentWifiFingerprint()
+                        ?: error("播放端当前未连接 Wi-Fi，无法设为居家网络")
+                    withContext(Dispatchers.IO) {
+                        prefs.setHomeNetworkFingerprint(
+                            ssid = fingerprint.ssid,
+                            bssid = fingerprint.bssid,
+                            gatewayIp = fingerprint.gatewayIp,
+                            subnetPrefix = fingerprint.subnetPrefix
+                        )
+                    }
+                    deviceEnvironmentDetector.updateHomeFingerprint(
+                        HomeNetworkFingerprint(
+                            ssid = fingerprint.ssid,
+                            bssid = fingerprint.bssid,
+                            gatewayIp = fingerprint.gatewayIp,
+                            subnetPrefix = fingerprint.subnetPrefix
+                        )
+                    )
+                    val app = context.applicationContext as? XuntingApplication
+                    app?.notifyRemoteChannels(pushSchedules = false)
+                    app?.autoBackupManager?.requestAutoBackup("home_network")
+                    val snapshot = deviceEnvironmentDetector.snapshot.value
+                    buildJsonObject {
+                        put("deviceEnv", snapshot.env.name)
+                        put("deviceNetworkLabel", snapshot.label)
+                        put("currentWifiSsid", snapshot.currentWifiSsid)
+                        put("currentSubnet", snapshot.currentSubnet)
+                        put("isHomeNetworkConfigured", snapshot.isHomeNetworkConfigured)
+                    }
+                }
+
+                else -> error("未知指令: ${req.action}")
+            }
+
+            RemoteCommandResponse(
+                reqId = req.reqId,
+                ok = true,
+                action = req.action,
+                data = dataElement
+            )
+        } catch (t: Throwable) {
+            RemoteCommandResponse(
+                reqId = req.reqId,
+                ok = false,
+                action = req.action,
+                error = t.message ?: "执行失败"
+            )
+        }
+    }
+
+    /** 保存后异步预缓存，不阻塞接口响应 */
+    private fun precacheSlotAsync(slotId: Long) {
+        (context.applicationContext as XuntingApplication).appScope.launch(Dispatchers.IO) {
+            runCatching { downloadManager.packScheduleOffline(slotId) }
+        }
+    }
+
+    private fun precachePlanAsync(planId: Long) {
+        (context.applicationContext as XuntingApplication).appScope.launch(Dispatchers.IO) {
+            runCatching { downloadManager.packSlotsForPlan(planId) }
+        }
+    }
+
+    private suspend fun withPlaybackService(block: (XuntingPlaybackService) -> Unit) {
+        val current = PlaybackHub.activeService
+        if (current != null) {
+            withContext(Dispatchers.Main.immediate) { block(current) }
+            return
+        }
+        val intent = Intent(context, XuntingPlaybackService::class.java)
+        ContextCompat.startForegroundService(context, intent)
+        repeat(20) {
+            delay(100L)
+            val svc = PlaybackHub.activeService
+            if (svc != null) {
+                withContext(Dispatchers.Main.immediate) { block(svc) }
+                return
+            }
+        }
+        error("播放服务启动超时")
+    }
+
+    /**
+     * 找出未被任何「已启用计划」引用的本地已缓存音频文件
+     */
+    private suspend fun computeIdleCacheListing(): IdleCacheListingDto = withContext(Dispatchers.IO) {
+        val trackDao = db.trackDao()
+        val referencedTrackIds = HashSet<Long>()
+
+        // 新调度模型：被任一「启用的时间槽 → 步骤 → 计划」引用的目录曲目都算被引用
+        val enabledSlotIds = db.scheduleSlotDao().getAll().filter { it.enabled }.map { it.id }.toSet()
+        val planIds = db.scheduleStepDao().getAll()
+            .filter { it.enabled && it.slotId in enabledSlotIds }
+            .map { it.planId }
+            .toSet()
+        db.listeningPlanDao().getAll()
+            .filter { it.id in planIds }
+            .forEach { plan ->
+                val folder = db.folderDao().getByRelativePath(plan.sourceUri.trim('/')) ?: return@forEach
+                trackDao.getByFolder(folder.id).forEach { referencedTrackIds.add(it.id) }
+            }
+
+        val cached = trackDao.getAllCachedTracks()
+        val idle = cached
+            .filter { it.id !in referencedTrackIds && !it.localPath.isNullOrBlank() }
+            .map {
+                IdleCacheItemDto(
+                    trackId = it.id,
+                    title = it.title,
+                    fileName = it.fileName,
+                    localPath = it.localPath!!,
+                    fileSizeBytes = it.fileSize
+                )
+            }
+        IdleCacheListingDto(items = idle, totalBytes = idle.sumOf { it.fileSizeBytes })
+    }
+
+    /** 角色或账本标签变更：立即刷新远端状态/排课快照并触发防抖外置备份 */
+    private fun notifyRoleMutation(reason: String) {
+        val app = context.applicationContext as? XuntingApplication
+        app?.notifyRemoteChannels(pushSchedules = false)
+        app?.autoBackupManager?.requestAutoBackup(reason)
+    }
+
+    /** 供局域网 HTTP /api/stats 复用的分角色统计查询 */
+    suspend fun computeStatsForApi(roleId: String? = null): StatsResponseDto = computeStats(roleId)
+
+    /** 供局域网 HTTP /api/day-logs 复用的分角色单日流水查询 */
+    suspend fun computeDayLogsForApi(dateStr: String, roleId: String? = null): List<PlayRecordDto> =
+        computeDayLogs(dateStr, roleId)
+
+    private suspend fun computeStats(roleFilter: String? = null): StatsResponseDto = withContext(Dispatchers.IO) {
+        val settings = prefs.getSettings()
+        StatsAggregator.compute(
+            logs = db.playLogDao().getAll(),
+            tracks = db.trackDao().getAllTracks(),
+            folders = db.folderDao().getAllFolders(),
+            slots = db.scheduleSlotDao().getAll(),
+            now = java.time.LocalDateTime.now(),
+            zone = java.time.ZoneId.systemDefault(),
+            dailyTargetMinutes = settings.dailyTargetMinutes,
+            roleFilter = roleFilter,
+            roles = settings.childRoles
+        )
+    }
+
+    private suspend fun computeDayLogs(
+        dateStr: String,
+        roleFilter: String? = null
+    ): List<PlayRecordDto> = withContext(Dispatchers.IO) {
+        val date = runCatching { java.time.LocalDate.parse(dateStr) }
+            .getOrElse { error("日期格式无效：$dateStr，应为 YYYY-MM-DD") }
+        val zone = java.time.ZoneId.systemDefault()
+        val startMs = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        val endMs = date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val logs = db.playLogDao().getBetween(startMs, endMs)
+        val settings = prefs.getSettings()
+        StatsAggregator.buildDayRecords(
+            logs = logs,
+            tracks = db.trackDao().getAllTracks(),
+            folders = db.folderDao().getAllFolders(),
+            slots = db.scheduleSlotDao().getAll(),
+            date = date,
+            zone = zone,
+            roleFilter = roleFilter,
+            roles = settings.childRoles
+        )
+    }
+
+    /** 删除单条误播/空放记录，并安全将对应曲目 playCount 减 1（不低于 0） */
+    private suspend fun deletePlayLogSafely(logId: Long): Boolean = withContext(Dispatchers.IO) {
+        db.withTransaction {
+            val existing = db.playLogDao().getById(logId) ?: return@withTransaction false
+            val affected = db.playLogDao().deleteById(logId)
+            if (affected > 0) {
+                // 只有已完播（completed == 1）的记录才累加过 play_count；未完结合并记录删除时不得误减
+                if (existing.completed == 1) {
+                    db.trackDao().decrementPlayCountSafely(existing.trackId)
+                }
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+        private fun JsonObject.long(key: String): Long? = get(key)?.jsonPrimitive?.longOrNull
+    private fun JsonObject.int(key: String): Int? = get(key)?.jsonPrimitive?.intOrNull
+    private fun JsonObject.float(key: String): Float? = get(key)?.jsonPrimitive?.floatOrNull
+    private fun JsonObject.bool(key: String): Boolean? = get(key)?.jsonPrimitive?.booleanOrNull
+    private fun JsonObject.str(key: String): String? = get(key)?.jsonPrimitive?.content
+
+    /** 兼容字符串 "1,2,4" 与 JSON 数组 [1,2,4] 两种 intervals 入参 */
+    private fun JsonElement?.asParamText(): String? = when (this) {
+        is JsonArray -> toString()
+        is JsonPrimitive -> content
+        else -> null
+    }
+
+    private fun parseScheduleMode(raw: String): ScheduleMode = parseScheduleModeName(raw)
+}

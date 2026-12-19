@@ -1,0 +1,467 @@
+package com.xunting.sync
+
+import android.content.Context
+import android.util.Log
+import com.xunting.BuildConfig
+import com.xunting.diagnostics.DiagnosticsSanitizer
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.concurrent.TimeUnit
+
+enum class OpenListPhase {
+    STOPPED,
+    STARTING,
+    RUNNING,
+    MISSING_BINARY,
+    ERROR
+}
+
+data class OpenListProcessState(
+    val phase: OpenListPhase = OpenListPhase.STOPPED,
+    val alive: Boolean = false,
+    val message: String = "未启动",
+    val adminUrl: String = "http://127.0.0.1:5244",
+    val binaryFound: Boolean = false,
+    val retryCount: Int = 0,
+    val initialPasswordHint: String? = null
+)
+
+/**
+ * 单 APK 内嵌 OpenList 二进制自启与守护管理器：
+ * - 从 nativeLibraryDir 加载 libopenlist.so（依赖 extractNativeLibs="true"）
+ * - 数据目录固定于应用私有目录 filesDir/openlist，避开外部存储权限限制
+ * - 后台运行 `libopenlist.so server --data <dataDir>` 监听 127.0.0.1:5244
+ * - 内置心跳检查（探测 127.0.0.1:5244）与异常退出指数退避自动重启
+ * - 应用退出时优雅 destroy() 子进程
+ */
+class OpenListProcessManager(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val onAliveChanged: (Boolean) -> Unit = {}
+) {
+    companion object {
+        private const val TAG = "OpenListProcessManager"
+        private const val BINARY_NAME = "libopenlist.so"
+        const val DEFAULT_HOST = "127.0.0.1"
+        const val DEFAULT_PORT = 5244
+        const val ADMIN_URL = "http://127.0.0.1:5244"
+
+        private val RETRY_BACKOFF_MS = longArrayOf(3_000L, 6_000L, 12_000L, 24_000L, 60_000L)
+        private const val MAX_CONSECUTIVE_RETRIES = 5
+        private const val HEARTBEAT_INTERVAL_MS = 10_000L
+    }
+
+    private val _state = MutableStateFlow(inspectInitialState())
+    val state: StateFlow<OpenListProcessState> = _state.asStateFlow()
+
+    @Volatile
+    private var process: Process? = null
+
+    @Volatile
+    private var manuallyStopped: Boolean = false
+
+    @Volatile
+    private var cachedPasswordHint: String? = null
+
+    private var supervisorJob: Job? = null
+    private var logReaderJob: Job? = null
+
+    init {
+        // 进程彻底退出时优雅关闭 OpenList 子进程
+        runCatching {
+            Runtime.getRuntime().addShutdownHook(Thread {
+                destroyProcessSync()
+            })
+        }
+    }
+
+    fun getBinaryFile(): File = File(context.applicationInfo.nativeLibraryDir, BINARY_NAME)
+
+    fun getDataDir(): File = File(context.filesDir, "openlist").apply { mkdirs() }
+
+    /**
+     * 通过内嵌二进制执行 `admin set <password> --data <dataDir>` 设定本地管理员密码。
+     * 仅在未配置已有 WebDAV 密码或登录失败需要自动修复时调用，不破坏已有配置。
+     */
+    fun trySetAdminPassword(password: String): Boolean {
+        val binFile = getBinaryFile()
+        if (!binFile.exists() || password.isBlank()) return false
+        return runCatching {
+            val dataDir = getDataDir()
+            if (!binFile.canExecute()) runCatching { binFile.setExecutable(true) }
+            val pb = ProcessBuilder(
+                binFile.absolutePath,
+                "admin",
+                "set",
+                password,
+                "--data",
+                dataDir.absolutePath
+            ).apply {
+                directory(dataDir)
+                redirectErrorStream(true)
+            }
+            val p = pb.start()
+            BufferedReader(InputStreamReader(p.inputStream)).use { it.readText() }
+            val finished = p.waitFor(8, TimeUnit.SECONDS)
+            val exit = if (finished) p.exitValue() else -1
+            if (!finished) runCatching { p.destroyForcibly() }
+            // 严禁打印 output 回显口令，仅记录退出码
+            Log.i(TAG, "admin set 执行完成: exit=$exit")
+            exit == 0
+        }.onFailure { e ->
+            Log.w(TAG, "执行 libopenlist.so admin set 失败", e)
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 供 DeviceTelemetryBuilder 直接读取真实存活状态
+     */
+    fun isAliveNow(): Boolean = _state.value.alive
+
+    /**
+     * 启动并守护内嵌 OpenList 进程（幂等调用，供 Application 与前台播放服务随启）
+     */
+    @Synchronized
+    fun ensureStarted() {
+        manuallyStopped = false
+        if (supervisorJob?.isActive == true) {
+            return
+        }
+        supervisorJob = scope.launch(Dispatchers.IO) {
+            runSupervisorLoop()
+        }
+    }
+
+    /**
+     * 一键手动重启 OpenList（清零退避计数）
+     */
+    fun restart() {
+        manuallyStopped = false
+        supervisorJob?.cancel()
+        supervisorJob = scope.launch(Dispatchers.IO) {
+            destroyProcessSync()
+            delay(400L)
+            runSupervisorLoop()
+        }
+    }
+
+    /**
+     * 优雅停止 OpenList 子进程
+     */
+    fun stopGracefully() {
+        manuallyStopped = true
+        supervisorJob?.cancel()
+        supervisorJob = null
+        scope.launch(Dispatchers.IO) {
+            destroyProcessSync()
+            publishState(
+                OpenListProcessState(
+                    phase = OpenListPhase.STOPPED,
+                    alive = false,
+                    message = "已手动停止",
+                    binaryFound = getBinaryFile().exists(),
+                    initialPasswordHint = cachedPasswordHint
+                )
+            )
+        }
+    }
+
+    private suspend fun runSupervisorLoop() {
+        val binFile = getBinaryFile()
+        if (!binFile.exists()) {
+            // 兼容：若用户本机恰好独立运行着其他 OpenList 实例（5244 已通），也友好识别
+            val externalAlive = probePortOpen()
+            publishState(
+                OpenListProcessState(
+                    phase = if (externalAlive) OpenListPhase.RUNNING else OpenListPhase.MISSING_BINARY,
+                    alive = externalAlive,
+                    message = if (externalAlive) {
+                        "检测到外部 OpenList 正在 5244 端口运行（未内置 libopenlist.so）"
+                    } else {
+                        "未内置 libopenlist.so（请参考 README 放置 openlist-android-arm64 后重新打包）"
+                    },
+                    binaryFound = false,
+                    initialPasswordHint = cachedPasswordHint
+                )
+            )
+            // 即使未内置二进制，也低频探测一次外部 5244 端口，避免误报
+            while (scope.isActive && !manuallyStopped) {
+                delay(15_000L)
+                val nowExternal = probePortOpen()
+                if (nowExternal != _state.value.alive) {
+                    publishState(
+                        _state.value.copy(
+                            phase = if (nowExternal) OpenListPhase.RUNNING else OpenListPhase.MISSING_BINARY,
+                            alive = nowExternal,
+                            message = if (nowExternal) "检测到外部 OpenList 运行中 (5244)" else "未内置 libopenlist.so"
+                        )
+                    )
+                }
+            }
+            return
+        }
+
+        var consecutiveFailures = 0
+
+        while (scope.isActive && !manuallyStopped) {
+            // 如果 5244 端口已存活且当前子进程也在跑，继续心跳守护
+            val existingProc = process
+            if (existingProc != null && existingProc.isAlive && probePortOpen()) {
+                if (!_state.value.alive || _state.value.phase != OpenListPhase.RUNNING) {
+                    publishState(
+                        OpenListProcessState(
+                            phase = OpenListPhase.RUNNING,
+                            alive = true,
+                            message = "运行中（127.0.0.1:$DEFAULT_PORT）",
+                            binaryFound = true,
+                            retryCount = 0,
+                            initialPasswordHint = cachedPasswordHint
+                        )
+                    )
+                }
+                delay(HEARTBEAT_INTERVAL_MS)
+                continue
+            }
+
+            // 如果端口被外部进程占着且我们没拉起过子进程，直接视为已就绪
+            if (existingProc == null && probePortOpen()) {
+                publishState(
+                    OpenListProcessState(
+                        phase = OpenListPhase.RUNNING,
+                        alive = true,
+                        message = "5244 端口服务已就绪",
+                        binaryFound = true,
+                        initialPasswordHint = cachedPasswordHint
+                    )
+                )
+                delay(HEARTBEAT_INTERVAL_MS)
+                continue
+            }
+
+            // 拉起内嵌 libopenlist.so 进程
+            destroyProcessSync()
+            publishState(
+                OpenListProcessState(
+                    phase = OpenListPhase.STARTING,
+                    alive = false,
+                    message = if (consecutiveFailures == 0) "正在启动内嵌 OpenList..." else "正在重启 OpenList（第 $consecutiveFailures 次）...",
+                    binaryFound = true,
+                    retryCount = consecutiveFailures,
+                    initialPasswordHint = cachedPasswordHint
+                )
+            )
+
+            val startedAtMs = System.currentTimeMillis()
+            val launchOk = launchBinaryProcess(binFile)
+            if (!launchOk) {
+                consecutiveFailures++
+                if (consecutiveFailures >= MAX_CONSECUTIVE_RETRIES) {
+                    publishState(
+                        OpenListProcessState(
+                            phase = OpenListPhase.ERROR,
+                            alive = false,
+                            message = "连续启动失败 $MAX_CONSECUTIVE_RETRIES 次，已停止自动重试（请点击手动重启）",
+                            binaryFound = true,
+                            retryCount = consecutiveFailures,
+                            initialPasswordHint = cachedPasswordHint
+                        )
+                    )
+                    return
+                }
+                val waitMs = RETRY_BACKOFF_MS[(consecutiveFailures - 1).coerceAtMost(RETRY_BACKOFF_MS.lastIndex)]
+                publishState(
+                    OpenListProcessState(
+                        phase = OpenListPhase.ERROR,
+                        alive = false,
+                        message = "启动失败，${waitMs / 1000}秒后自动重试 ($consecutiveFailures/$MAX_CONSECUTIVE_RETRIES)",
+                        binaryFound = true,
+                        retryCount = consecutiveFailures,
+                        initialPasswordHint = cachedPasswordHint
+                    )
+                )
+                delay(waitMs)
+                continue
+            }
+
+            // 等待最多 12 秒直到 127.0.0.1:5244 监听就绪
+            var portReady = false
+            for (i in 0 until 24) {
+                if (manuallyStopped || !scope.isActive) break
+                val p = process
+                if (p == null || !p.isAlive) break
+                if (probePortOpen()) {
+                    portReady = true
+                    break
+                }
+                delay(500L)
+            }
+
+            if (portReady) {
+                publishState(
+                    OpenListProcessState(
+                        phase = OpenListPhase.RUNNING,
+                        alive = true,
+                        message = "运行中（127.0.0.1:$DEFAULT_PORT）",
+                        binaryFound = true,
+                        retryCount = 0,
+                        initialPasswordHint = cachedPasswordHint
+                    )
+                )
+
+                // 心跳守护循环
+                while (scope.isActive && !manuallyStopped) {
+                    delay(HEARTBEAT_INTERVAL_MS)
+                    val p = process
+                    val alive = p != null && p.isAlive && probePortOpen()
+                    if (!alive) {
+                        Log.w(TAG, "心跳检测到 OpenList 进程异常退出，准备退避重启")
+                        break
+                    }
+                    // 稳定运行超过 30 秒则重置连续失败计数
+                    if (consecutiveFailures > 0 && System.currentTimeMillis() - startedAtMs > 30_000L) {
+                        consecutiveFailures = 0
+                    }
+                }
+            }
+
+            if (manuallyStopped || !scope.isActive) break
+
+            // 异常退出：执行退避重启保护
+            consecutiveFailures++
+            if (consecutiveFailures >= MAX_CONSECUTIVE_RETRIES) {
+                publishState(
+                    OpenListProcessState(
+                        phase = OpenListPhase.ERROR,
+                        alive = false,
+                        message = "OpenList 异常退出达上限 ($MAX_CONSECUTIVE_RETRIES 次)，请点击一键重启",
+                        binaryFound = true,
+                        retryCount = consecutiveFailures,
+                        initialPasswordHint = cachedPasswordHint
+                    )
+                )
+                return
+            }
+            val waitMs = RETRY_BACKOFF_MS[(consecutiveFailures - 1).coerceAtMost(RETRY_BACKOFF_MS.lastIndex)]
+            publishState(
+                OpenListProcessState(
+                    phase = OpenListPhase.STOPPED,
+                    alive = false,
+                    message = "进程异常退出，${waitMs / 1000}秒后自动拉起 ($consecutiveFailures/$MAX_CONSECUTIVE_RETRIES)",
+                    binaryFound = true,
+                    retryCount = consecutiveFailures,
+                    initialPasswordHint = cachedPasswordHint
+                )
+            )
+            delay(waitMs)
+        }
+    }
+
+    private fun launchBinaryProcess(binFile: File): Boolean {
+        return try {
+            val dataDir = getDataDir()
+            if (!binFile.canExecute()) {
+                runCatching { binFile.setExecutable(true) }
+            }
+            val pb = ProcessBuilder(
+                binFile.absolutePath,
+                "server",
+                "--data",
+                dataDir.absolutePath
+            ).apply {
+                directory(dataDir)
+                redirectErrorStream(true)
+            }
+            val proc = pb.start()
+            process = proc
+            startLogConsumer(proc)
+            Log.i(TAG, "已拉起内嵌 OpenList 子进程: ${binFile.absolutePath} server --data ${dataDir.absolutePath}")
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "拉起 libopenlist.so 失败", t)
+            false
+        }
+    }
+
+    /**
+     * 持续消费子进程输出，防止管道阻塞，并自动提取首次生成的初始管理员密码提示
+     */
+    private fun startLogConsumer(proc: Process) {
+        logReaderJob?.cancel()
+        logReaderJob = scope.launch(Dispatchers.IO) {
+            runCatching {
+                BufferedReader(InputStreamReader(proc.inputStream)).use { reader ->
+                    while (isActive) {
+                        val line = reader.readLine() ?: break
+                        if (BuildConfig.DEBUG) {
+                            Log.d(TAG, "[openlist] ${DiagnosticsSanitizer.maskCredentialPairs(line)}")
+                        }
+                        val lower = line.lowercase()
+                        if (lower.contains("password") && (lower.contains("initial") || lower.contains("admin"))) {
+                            // 不在状态中缓存任何含明文口令的原始行，仅记录安全状态提示
+                            val safeHint = "已完成初始化，请使用应用自动管理的本地凭据"
+                            if (cachedPasswordHint != safeHint) {
+                                cachedPasswordHint = safeHint
+                                publishState(_state.value.copy(initialPasswordHint = safeHint))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun destroyProcessSync() {
+        logReaderJob?.cancel()
+        logReaderJob = null
+        val p = process
+        process = null
+        if (p != null) {
+            runCatching {
+                p.destroy()
+                if (!p.waitFor(2, TimeUnit.SECONDS)) {
+                    p.destroyForcibly()
+                }
+                Log.i(TAG, "已优雅关闭 OpenList 子进程")
+            }
+        }
+    }
+
+    private fun probePortOpen(): Boolean {
+        return runCatching {
+            Socket().use { sock ->
+                sock.connect(InetSocketAddress(DEFAULT_HOST, DEFAULT_PORT), 350)
+                true
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun inspectInitialState(): OpenListProcessState {
+        val exists = getBinaryFile().exists()
+        return OpenListProcessState(
+            phase = if (exists) OpenListPhase.STOPPED else OpenListPhase.MISSING_BINARY,
+            alive = false,
+            message = if (exists) "准备启动内嵌 OpenList..." else "未内置 libopenlist.so",
+            binaryFound = exists
+        )
+    }
+
+    private fun publishState(newState: OpenListProcessState) {
+        val prevAlive = _state.value.alive
+        _state.value = newState
+        if (prevAlive != newState.alive) {
+            onAliveChanged(newState.alive)
+        }
+    }
+}

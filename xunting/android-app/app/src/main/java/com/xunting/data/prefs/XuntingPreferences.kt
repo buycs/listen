@@ -1,0 +1,787 @@
+package com.xunting.data.prefs
+
+import android.content.Context
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import com.xunting.AppBrandConfig
+import com.xunting.data.model.ChildRole
+import com.xunting.data.model.ChildRolePolicy
+import com.xunting.diagnostics.DiagnosticsSanitizer
+import com.xunting.media.AudioBoostLevel
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.util.UUID
+
+private val Context.xuntingDataStore: DataStore<Preferences> by preferencesDataStore(name = "xunting_prefs")
+
+/**
+ * 全局应用配置模型
+ */
+data class AppSettings(
+    val deviceId: String = "",
+    val pin: String = "",
+    val rootDirPath: String = "/sdcard/Xunting",
+    val headsetMaxVolPercent: Int = 45,
+    val speakerDefaultVolPercent: Int = 50,
+    /** 排课播放的耳机音量（不超过耳机安全上限） */
+    val scheduleHeadsetVolPercent: Int = 60,
+    val loudnessNormEnabled: Boolean = true,
+    val btSpeakerKeepAliveEnabled: Boolean = false,
+    val softStopMaxOvertimeMin: Int = 10,
+    val globalPausedUntilEpochSec: Long = 0L,
+    val localWebEnabled: Boolean = false,
+    val hideLocalWebOnHome: Boolean = false,
+    // M2 预留：EMQX 连接参数（支持手动填写与剪贴板 JSON 一键导入）
+    val mqttTlsUrl: String = "",
+    val mqttWssUrl: String = "",
+    val mqttUsername: String = "",
+    val mqttPassword: String = "",
+    // 阶段 2：远程控制总开关、双模式（pool=公共节点池 | private=私有 EMQX）、AES-256-GCM 密钥与公网遥控页网址
+    val remoteEnabled: Boolean = true,
+    val mqttMode: String = "pool",
+    val remoteAesKey: String = "",
+    val publicWebBaseUrl: String = XuntingPreferences.DEFAULT_PUBLIC_WEB_BASE_URL,
+    // 阶段 3：本机 OpenList 自动初始化管理员密码（仅存本机 DataStore）
+    val openListAdminPassword: String = "",
+    // 阶段 4：落盘网盘缓存上限（MB，默认 5120 = 5GB，0 表示不限）
+    val cacheLimitMb: Int = 5120,
+    // 排课模式展示名与自定义模式名称
+    val customModeName: String = XuntingPreferences.DEFAULT_CUSTOM_MODE_NAME,
+    // 账本每日目标熏听分钟数（App 端唯一数据源，合法范围 5..600，默认 60 分钟）
+    val dailyTargetMinutes: Int = XuntingPreferences.DEFAULT_DAILY_TARGET_MINUTES,
+    // 全屏锁屏播控页开关（默认开启：仅播放中或临时暂停倒计时中生效，待机不打扰）
+    val lockScreenPlayerEnabled: Boolean = true,
+    // 蓝牙音箱断开/连接差异化播控开关（均默认关闭）与按 MAC 手动分类覆盖
+    val btSpeakerContinueOnDisconnect: Boolean = true,
+    val btSpeakerAutoResumeOnConnect: Boolean = false,
+    val btDeviceCategoryOverrides: Map<String, String> = emptyMap(),
+    val btKnownDevices: List<com.xunting.media.TrackedBluetoothDevice> = emptyList(),
+    // 居家蓝牙音箱无缝续播（仅本地 DataStore，不入备份）
+    val homeBtAutoConnectEnabled: Boolean = false,
+    val homeBtSpeakerMac: String = "",
+    val homeBtSpeakerName: String = "",
+    // 居家网络指纹（四个字段任一有效非空即视为已配置居家网络，默认空字符串）
+    val homeWifiSsid: String = "",
+    val homeWifiBssid: String = "",
+    val homeGatewayIp: String = "",
+    val homeSubnetPrefix: String = "",
+    // 多孩角色配置（默认空列表；仅当角色数 >= 2 时启用多角色 UI 与分角色统计）
+    val childRoles: List<ChildRole> = emptyList(),
+    // 本机外放「户外扩音」档位记忆（默认关闭；外设接入时仅运行时旁路，不改写此值）
+    val speakerBoostLevel: AudioBoostLevel = AudioBoostLevel.OFF
+) {
+    val isMultiRoleEnabled: Boolean
+        get() = ChildRolePolicy.isMultiRoleEnabled(childRoles)
+
+    /** 居家网络是否已配置：四个字段任一有效非空即为 true */
+    val isHomeNetworkConfigured: Boolean
+        get() = com.xunting.remote.DeviceEnvironmentPolicy.isHomeNetworkConfigured(
+            ssid = homeWifiSsid,
+            bssid = homeWifiBssid,
+            gatewayIp = homeGatewayIp,
+            subnetPrefix = homeSubnetPrefix
+        )
+
+    fun isGloballyPaused(nowEpochSec: Long = System.currentTimeMillis() / 1000L): Boolean {
+        return globalPausedUntilEpochSec == Long.MAX_VALUE || globalPausedUntilEpochSec > nowEpochSec
+    }
+}
+
+/**
+ * 支持从剪贴板粘贴 JSON 一键导入本机 EMQX 参数
+ */
+@Serializable
+data class EmqxImportConfig(
+    val brokerTlsUrl: String = "",
+    val brokerWssUrl: String = "",
+    val username: String = "",
+    val password: String = "",
+    val deviceId: String? = null,
+    val pin: String? = null
+)
+
+class XuntingPreferences(private val context: Context) {
+
+    companion object {
+        const val DEFAULT_PUBLIC_WEB_BASE_URL = AppBrandConfig.DEFAULT_PUBLIC_WEB_BASE_URL
+        const val DEFAULT_DAILY_TARGET_MINUTES = 60
+        const val MIN_DAILY_TARGET_MINUTES = 5
+        const val MAX_DAILY_TARGET_MINUTES = 600
+        const val DEFAULT_CUSTOM_MODE_NAME = "自定义"
+        const val MAX_CUSTOM_MODE_NAME_LENGTH = 8
+
+        /** 标准化自定义模式名称：去首尾空白、空白回退“自定义”、最多保留 8 个字符 */
+        fun normalizeCustomModeName(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isBlank()) return DEFAULT_CUSTOM_MODE_NAME
+            return trimmed.take(MAX_CUSTOM_MODE_NAME_LENGTH)
+        }
+
+        /** 校验每日目标分钟数是否在合法范围（5..600），非法抛出 IllegalArgumentException */
+        fun requireValidDailyTargetMinutes(minutes: Int): Int {
+            require(minutes in MIN_DAILY_TARGET_MINUTES..MAX_DAILY_TARGET_MINUTES) {
+                "每日目标需在 ${MIN_DAILY_TARGET_MINUTES}～${MAX_DAILY_TARGET_MINUTES} 分钟之间"
+            }
+            return minutes
+        }
+
+        /** 读取时兜底夹紧到合法范围，防止旧数据异常 */
+        fun sanitizeDailyTargetMinutes(raw: Int): Int =
+            raw.coerceIn(MIN_DAILY_TARGET_MINUTES, MAX_DAILY_TARGET_MINUTES)
+
+        /** 规范化外放扩音档位偏好字符串，非法值兜底回退 OFF */
+        fun normalizeSpeakerBoostLevel(raw: String?): AudioBoostLevel =
+            AudioBoostLevel.fromStored(raw)
+
+        /**
+         * 规范化公网控制页地址：
+         * - 空值/全空白返回空串（优先走局域网配对，不再回退个人域名或示例域名）；
+         * - 仅接受 http:// 或 https:// 地址，去掉末尾斜杠后保存。
+         */
+        fun normalizePublicWebBaseUrl(raw: String?): String {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return ""
+            val lower = trimmed.lowercase()
+            if (!lower.startsWith("http://") && !lower.startsWith("https://")) return ""
+            return trimmed.trimEnd('/')
+        }
+    }
+
+    private object Keys {
+        val DEVICE_ID = stringPreferencesKey("device_id")
+        val PIN = stringPreferencesKey("pin")
+        val ROOT_DIR = stringPreferencesKey("root_dir")
+        val HEADSET_MAX_VOL = intPreferencesKey("headset_max_vol")
+        val SPEAKER_DEFAULT_VOL = intPreferencesKey("speaker_default_vol")
+        val SCHEDULE_HEADSET_VOL = intPreferencesKey("schedule_headset_vol")
+        val LOUDNESS_NORM = booleanPreferencesKey("loudness_norm")
+        val BT_SPEAKER_KEEP_ALIVE = booleanPreferencesKey("bt_speaker_keep_alive")
+        val SOFT_STOP_MAX_OVERTIME_MIN = intPreferencesKey("soft_stop_max_overtime_min")
+        val GLOBAL_PAUSED_UNTIL = longPreferencesKey("global_paused_until")
+        val LOCAL_WEB_ENABLED = booleanPreferencesKey("local_web_enabled")
+        val HIDE_LOCAL_WEB_ON_HOME = booleanPreferencesKey("hide_local_web_on_home")
+        val MQTT_TLS_URL = stringPreferencesKey("mqtt_tls_url")
+        val MQTT_WSS_URL = stringPreferencesKey("mqtt_wss_url")
+        val MQTT_USERNAME = stringPreferencesKey("mqtt_username")
+        val MQTT_PASSWORD = stringPreferencesKey("mqtt_password")
+        val CORRUPTED_FLAG_RESET_DONE = booleanPreferencesKey("corrupted_flag_reset_done")
+        // 新调度控制：暂停排课（合并原「外出免打扰」）与防早响记录
+        val SCHEDULE_PAUSED = booleanPreferencesKey("schedule_paused")
+        val SCHEDULE_PAUSED_UNTIL = longPreferencesKey("schedule_paused_until")
+        val SCHEDULE_LAST_FIRED = stringPreferencesKey("schedule_last_fired_at")
+        val SCHEDULE_LONG_HOLIDAY = booleanPreferencesKey("schedule_long_holiday")
+        val CUSTOM_MODE_NAME = stringPreferencesKey("custom_mode_name")
+        // 手动播放队列快照：队列单元 + 当前索引 + 进度 + 倍速
+        val PLAYBACK_QUEUE_SNAPSHOT = stringPreferencesKey("playback_queue_snapshot")
+        // 阶段 2：双模式远程控制与 AES-256-GCM 端到端加密
+        val REMOTE_ENABLED = booleanPreferencesKey("remote_enabled")
+        val MQTT_MODE = stringPreferencesKey("mqtt_mode")
+        val REMOTE_AES_KEY = stringPreferencesKey("remote_aes_key")
+        val PUBLIC_WEB_BASE_URL = stringPreferencesKey("public_web_base_url")
+        val OPENLIST_ADMIN_PASSWORD = stringPreferencesKey("openlist_admin_password")
+        val CACHE_LIMIT_MB = intPreferencesKey("cache_limit_mb")
+        val DAILY_TARGET_MINUTES = intPreferencesKey("daily_target_minutes")
+        val LOCK_SCREEN_PLAYER_ENABLED = booleanPreferencesKey("lock_screen_player_enabled")
+        // 蓝牙音箱/耳机差异化播放状态控制设置与设备分类覆盖
+        val BT_SPEAKER_CONTINUE_ON_DISCONNECT = booleanPreferencesKey("bt_speaker_continue_on_disconnect")
+        val BT_SPEAKER_AUTO_RESUME_ON_CONNECT = booleanPreferencesKey("bt_speaker_auto_resume_on_connect")
+        val BT_DEVICE_CATEGORY_OVERRIDES_JSON = stringPreferencesKey("bt_device_category_overrides_json")
+        val BT_KNOWN_DEVICES_JSON = stringPreferencesKey("bt_known_devices_json")
+        // 居家蓝牙音箱无缝续播（仅本地配置，不入备份）
+        val HOME_BT_AUTO_CONNECT_ENABLED = booleanPreferencesKey("home_bt_auto_connect_enabled")
+        val HOME_BT_SPEAKER_MAC = stringPreferencesKey("home_bt_speaker_mac")
+        val HOME_BT_SPEAKER_NAME = stringPreferencesKey("home_bt_speaker_name")
+        // 居家网络指纹
+        val HOME_WIFI_SSID = stringPreferencesKey("home_wifi_ssid")
+        val HOME_WIFI_BSSID = stringPreferencesKey("home_wifi_bssid")
+        val HOME_GATEWAY_IP = stringPreferencesKey("home_gateway_ip")
+        val HOME_SUBNET_PREFIX = stringPreferencesKey("home_subnet_prefix")
+        val CHILD_ROLES_JSON = stringPreferencesKey("child_roles_json")
+        val SPEAKER_BOOST_LEVEL = stringPreferencesKey("speaker_boost_level")
+        // 重装恢复决策标记：卸载重装后自动回到 false，防止首次启动空库覆写外置共享备份
+        val AUTO_BACKUP_RESTORE_RESOLVED = booleanPreferencesKey("auto_backup_restore_resolved")
+    }
+
+    private val json = Json { ignoreUnknownKeys = true }
+
+    /** 排课控制原始值（供统一快照流 combine 使用） */
+    data class ScheduleControlPrefs(
+        val isPaused: Boolean,
+        val pausedUntilEpochSec: Long?,
+        val isLongHoliday: Boolean,
+        val lastFiredTriggerAt: String?
+    )
+
+    val scheduleControlFlow: Flow<ScheduleControlPrefs> = context.xuntingDataStore.data.map { prefs ->
+        ScheduleControlPrefs(
+            isPaused = prefs[Keys.SCHEDULE_PAUSED] ?: false,
+            pausedUntilEpochSec = (prefs[Keys.SCHEDULE_PAUSED_UNTIL] ?: 0L).takeIf { it > 0L },
+            isLongHoliday = prefs[Keys.SCHEDULE_LONG_HOLIDAY] ?: false,
+            lastFiredTriggerAt = prefs[Keys.SCHEDULE_LAST_FIRED]
+        )
+    }
+
+    val settingsFlow: Flow<AppSettings> = context.xuntingDataStore.data.map { prefs ->
+        val savedTls = prefs[Keys.MQTT_TLS_URL] ?: ""
+        val rawMode = prefs[Keys.MQTT_MODE]
+        // 兼容旧版升级：若用户此前已经填过私有 EMQX 地址且未显式选过模式，沿用 private 避免断连
+        val resolvedMode = when {
+            rawMode == "pool" || rawMode == "private" -> rawMode
+            savedTls.isNotBlank() -> "private"
+            else -> "pool"
+        }
+        AppSettings(
+            deviceId = prefs[Keys.DEVICE_ID] ?: "",
+            pin = prefs[Keys.PIN] ?: "",
+            rootDirPath = prefs[Keys.ROOT_DIR] ?: "/sdcard/Xunting",
+            headsetMaxVolPercent = prefs[Keys.HEADSET_MAX_VOL] ?: 45,
+            speakerDefaultVolPercent = prefs[Keys.SPEAKER_DEFAULT_VOL] ?: 50,
+            scheduleHeadsetVolPercent = prefs[Keys.SCHEDULE_HEADSET_VOL] ?: 60,
+            loudnessNormEnabled = prefs[Keys.LOUDNESS_NORM] ?: true,
+            btSpeakerKeepAliveEnabled = prefs[Keys.BT_SPEAKER_KEEP_ALIVE] ?: false,
+            softStopMaxOvertimeMin = prefs[Keys.SOFT_STOP_MAX_OVERTIME_MIN] ?: 10,
+            globalPausedUntilEpochSec = prefs[Keys.GLOBAL_PAUSED_UNTIL] ?: 0L,
+            localWebEnabled = prefs[Keys.LOCAL_WEB_ENABLED] ?: false,
+            hideLocalWebOnHome = prefs[Keys.HIDE_LOCAL_WEB_ON_HOME] ?: false,
+            mqttTlsUrl = savedTls,
+            mqttWssUrl = prefs[Keys.MQTT_WSS_URL] ?: "",
+            mqttUsername = prefs[Keys.MQTT_USERNAME] ?: "",
+            mqttPassword = prefs[Keys.MQTT_PASSWORD] ?: "",
+            remoteEnabled = prefs[Keys.REMOTE_ENABLED] ?: true,
+            mqttMode = resolvedMode,
+            remoteAesKey = prefs[Keys.REMOTE_AES_KEY] ?: "",
+            publicWebBaseUrl = normalizePublicWebBaseUrl(prefs[Keys.PUBLIC_WEB_BASE_URL]),
+            openListAdminPassword = prefs[Keys.OPENLIST_ADMIN_PASSWORD] ?: "",
+            cacheLimitMb = prefs[Keys.CACHE_LIMIT_MB] ?: 5120,
+            customModeName = normalizeCustomModeName(prefs[Keys.CUSTOM_MODE_NAME]),
+            dailyTargetMinutes = sanitizeDailyTargetMinutes(
+                prefs[Keys.DAILY_TARGET_MINUTES] ?: DEFAULT_DAILY_TARGET_MINUTES
+            ),
+            lockScreenPlayerEnabled = prefs[Keys.LOCK_SCREEN_PLAYER_ENABLED] ?: true,
+            btSpeakerContinueOnDisconnect = prefs[Keys.BT_SPEAKER_CONTINUE_ON_DISCONNECT] ?: true,
+            btSpeakerAutoResumeOnConnect = prefs[Keys.BT_SPEAKER_AUTO_RESUME_ON_CONNECT] ?: false,
+            btDeviceCategoryOverrides = prefs[Keys.BT_DEVICE_CATEGORY_OVERRIDES_JSON]
+                ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
+                ?: emptyMap(),
+            btKnownDevices = prefs[Keys.BT_KNOWN_DEVICES_JSON]
+                ?.let { raw ->
+                    runCatching {
+                        json.decodeFromString<List<com.xunting.media.TrackedBluetoothDevice>>(raw)
+                    }.getOrNull()
+                }
+                ?: emptyList(),
+            homeBtAutoConnectEnabled = prefs[Keys.HOME_BT_AUTO_CONNECT_ENABLED] ?: false,
+            homeBtSpeakerMac = prefs[Keys.HOME_BT_SPEAKER_MAC] ?: "",
+            homeBtSpeakerName = prefs[Keys.HOME_BT_SPEAKER_NAME] ?: "",
+            homeWifiSsid = prefs[Keys.HOME_WIFI_SSID] ?: "",
+            homeWifiBssid = prefs[Keys.HOME_WIFI_BSSID] ?: "",
+            homeGatewayIp = prefs[Keys.HOME_GATEWAY_IP] ?: "",
+            homeSubnetPrefix = prefs[Keys.HOME_SUBNET_PREFIX] ?: "",
+            childRoles = ChildRolePolicy.parseRolesJson(prefs[Keys.CHILD_ROLES_JSON]),
+            speakerBoostLevel = normalizeSpeakerBoostLevel(prefs[Keys.SPEAKER_BOOST_LEVEL])
+        )
+    }
+
+    suspend fun getSettings(): AppSettings = settingsFlow.first()
+
+    /**
+     * 首次启动时自动生成唯一短设备 ID
+     */
+    suspend fun ensureDeviceId(): String {
+        val current = getSettings().deviceId
+        if (current.isNotBlank()) return current
+        val generated = "xt-" + UUID.randomUUID().toString().substring(0, 8)
+        context.xuntingDataStore.edit { it[Keys.DEVICE_ID] = generated }
+        return generated
+    }
+
+    /** 是否已执行过「疑似损坏」标记的一次性清零 */
+    suspend fun isCorruptedFlagResetDone(): Boolean =
+        context.xuntingDataStore.data.first()[Keys.CORRUPTED_FLAG_RESET_DONE] == true
+
+    suspend fun markCorruptedFlagResetDone() {
+        context.xuntingDataStore.edit { it[Keys.CORRUPTED_FLAG_RESET_DONE] = true }
+    }
+
+    suspend fun setScheduleHeadsetVolPercent(percent: Int) {
+        context.xuntingDataStore.edit { it[Keys.SCHEDULE_HEADSET_VOL] = percent.coerceIn(0, 100) }
+    }
+
+    suspend fun setSpeakerDefaultVolPercent(percent: Int) {
+        context.xuntingDataStore.edit { it[Keys.SPEAKER_DEFAULT_VOL] = percent.coerceIn(0, 100) }
+    }
+
+    suspend fun setHeadsetMaxVolPercent(percent: Int) {
+        context.xuntingDataStore.edit { it[Keys.HEADSET_MAX_VOL] = percent.coerceIn(10, 85) }
+    }
+
+    suspend fun setLoudnessNormEnabled(enabled: Boolean) {
+        context.xuntingDataStore.edit { it[Keys.LOUDNESS_NORM] = enabled }
+    }
+
+    suspend fun setSpeakerBoostLevel(level: AudioBoostLevel) {
+        context.xuntingDataStore.edit { it[Keys.SPEAKER_BOOST_LEVEL] = level.name }
+    }
+
+    suspend fun setBtSpeakerKeepAliveEnabled(enabled: Boolean) {
+        context.xuntingDataStore.edit { it[Keys.BT_SPEAKER_KEEP_ALIVE] = enabled }
+    }
+
+    suspend fun setSoftStopMaxOvertimeMin(minutes: Int) {
+        context.xuntingDataStore.edit { it[Keys.SOFT_STOP_MAX_OVERTIME_MIN] = minutes.coerceIn(0, 30) }
+    }
+
+    suspend fun setGlobalPausedUntil(epochSec: Long) {
+        context.xuntingDataStore.edit { it[Keys.GLOBAL_PAUSED_UNTIL] = epochSec }
+    }
+
+    // ==================== 新调度控制（暂停排课 / 防早响） ====================
+
+    /** 读取暂停排课原始值：isPaused、pausedUntilEpochSec（0 表示无限期）、lastFiredTriggerAt */
+    suspend fun readScheduleControlRaw(): Triple<Boolean, Long, String?> {
+        val prefs = context.xuntingDataStore.data.first()
+        return Triple(
+            prefs[Keys.SCHEDULE_PAUSED] ?: false,
+            prefs[Keys.SCHEDULE_PAUSED_UNTIL] ?: 0L,
+            prefs[Keys.SCHEDULE_LAST_FIRED]
+        )
+    }
+
+    /** 写入暂停排课：untilEpochSec 为空表示无限期暂停 */
+    suspend fun writeSchedulePaused(isPaused: Boolean, untilEpochSec: Long?) {
+        context.xuntingDataStore.edit { prefs ->
+            prefs[Keys.SCHEDULE_PAUSED] = isPaused
+            if (isPaused && untilEpochSec != null) {
+                prefs[Keys.SCHEDULE_PAUSED_UNTIL] = untilEpochSec
+            } else {
+                prefs.remove(Keys.SCHEDULE_PAUSED_UNTIL)
+            }
+        }
+    }
+
+    /** 记录最近一次已触发的时间槽，供单链闹钟防早响重播 */
+    suspend fun writeLastFiredTriggerAt(value: String?) {
+        context.xuntingDataStore.edit { prefs ->
+            if (value == null) prefs.remove(Keys.SCHEDULE_LAST_FIRED) else prefs[Keys.SCHEDULE_LAST_FIRED] = value
+        }
+    }
+
+    suspend fun readLongHoliday(): Boolean =
+        context.xuntingDataStore.data.first()[Keys.SCHEDULE_LONG_HOLIDAY] ?: false
+
+    suspend fun writeLongHoliday(enabled: Boolean) {
+        context.xuntingDataStore.edit { it[Keys.SCHEDULE_LONG_HOLIDAY] = enabled }
+    }
+
+    /** 写入自定义模式名称，返回标准化后的最终名称 */
+    suspend fun setCustomModeName(name: String): String {
+        val normalized = normalizeCustomModeName(name)
+        context.xuntingDataStore.edit { it[Keys.CUSTOM_MODE_NAME] = normalized }
+        return normalized
+    }
+
+    suspend fun setLocalWebEnabled(enabled: Boolean) {
+        context.xuntingDataStore.edit { it[Keys.LOCAL_WEB_ENABLED] = enabled }
+    }
+
+    suspend fun setHideLocalWebOnHome(hide: Boolean) {
+        context.xuntingDataStore.edit { it[Keys.HIDE_LOCAL_WEB_ON_HOME] = hide }
+    }
+
+    suspend fun setRootDirPath(path: String) {
+        if (path.isNotBlank()) {
+            context.xuntingDataStore.edit { it[Keys.ROOT_DIR] = path.trim() }
+        }
+    }
+
+    // ==================== 手动播放队列快照（重装/重启后恢复播放列表） ====================
+
+    suspend fun readPlaybackQueueSnapshot(): String? =
+        context.xuntingDataStore.data.first()[Keys.PLAYBACK_QUEUE_SNAPSHOT]
+
+    suspend fun writePlaybackQueueSnapshot(json: String) {
+        context.xuntingDataStore.edit { it[Keys.PLAYBACK_QUEUE_SNAPSHOT] = json }
+    }
+
+    suspend fun clearPlaybackQueueSnapshot() {
+        context.xuntingDataStore.edit { it.remove(Keys.PLAYBACK_QUEUE_SNAPSHOT) }
+    }
+
+    /**
+     * 首次开启远程功能时自动生成 32 字节 AES-256-GCM 密钥并持久化
+     */
+    suspend fun ensureRemoteAesKey(): String {
+        val current = getSettings().remoteAesKey
+        if (com.xunting.remote.AesGcmCrypto.isValidKeyBase64(current)) return current
+        val generated = com.xunting.remote.AesGcmCrypto.generateKeyBase64()
+        context.xuntingDataStore.edit { it[Keys.REMOTE_AES_KEY] = generated }
+        return generated
+    }
+
+    /** 重置 AES-256-GCM 密钥（重置后家人需重新扫码配对） */
+    suspend fun regenerateRemoteAesKey(): String {
+        val generated = com.xunting.remote.AesGcmCrypto.generateKeyBase64()
+        context.xuntingDataStore.edit { it[Keys.REMOTE_AES_KEY] = generated }
+        return generated
+    }
+
+    suspend fun setRemoteEnabled(enabled: Boolean) {
+        context.xuntingDataStore.edit { it[Keys.REMOTE_ENABLED] = enabled }
+    }
+
+    suspend fun setMqttMode(mode: String) {
+        val normalized = if (mode == "private") "private" else "pool"
+        context.xuntingDataStore.edit { it[Keys.MQTT_MODE] = normalized }
+    }
+
+    suspend fun setPublicWebBaseUrl(url: String) {
+        val clean = normalizePublicWebBaseUrl(url)
+        context.xuntingDataStore.edit { prefs ->
+            if (clean.isBlank()) prefs.remove(Keys.PUBLIC_WEB_BASE_URL) else prefs[Keys.PUBLIC_WEB_BASE_URL] = clean
+        }
+    }
+
+    /**
+     * 确保本机存在非空 PIN：
+     * - 老设备升级、旧备份或用户自定义已有 PIN 时原样返回绝不修改；
+     * - 仅当从未设置或为空时随机生成 4 位非弱 PIN 并持久化。
+     */
+    suspend fun ensurePin(): String {
+        var resolved = ""
+        context.xuntingDataStore.edit { prefs ->
+            val existing = prefs[Keys.PIN]
+            if (!existing.isNullOrBlank()) {
+                resolved = existing
+            } else {
+                val generated = DiagnosticsSanitizer.generateSafeRandomPin()
+                prefs[Keys.PIN] = generated
+                resolved = generated
+            }
+        }
+        return resolved
+    }
+
+    suspend fun setPinCode(pin: String) {
+        val clean = pin.trim()
+        if (clean.isNotBlank()) {
+            context.xuntingDataStore.edit { it[Keys.PIN] = clean }
+        }
+    }
+
+    suspend fun ensureOpenListAdminPassword(): String {
+        val current = getSettings().openListAdminPassword
+        if (current.isNotBlank()) return current
+        val generated = "xt_" + UUID.randomUUID().toString().replace("-", "").take(12)
+        context.xuntingDataStore.edit { it[Keys.OPENLIST_ADMIN_PASSWORD] = generated }
+        return generated
+    }
+
+    suspend fun saveOpenListAdminPassword(password: String) {
+        if (password.isNotBlank()) {
+            context.xuntingDataStore.edit { it[Keys.OPENLIST_ADMIN_PASSWORD] = password.trim() }
+        }
+    }
+
+    suspend fun setCacheLimitMb(limitMb: Int) {
+        val safe = limitMb.coerceAtLeast(0)
+        context.xuntingDataStore.edit { it[Keys.CACHE_LIMIT_MB] = safe }
+    }
+
+    suspend fun setDailyTargetMinutes(minutes: Int): Int {
+        val valid = requireValidDailyTargetMinutes(minutes)
+        context.xuntingDataStore.edit { it[Keys.DAILY_TARGET_MINUTES] = valid }
+        return valid
+    }
+
+    // ==================== 多孩角色管理 ====================
+
+    suspend fun readChildRoles(): List<ChildRole> = getSettings().childRoles
+
+    /** 新增或编辑角色（按 id 命中更新，否则追加）；名称/目标分钟数校验，未传目标时沿用默认值 */
+    suspend fun upsertChildRole(role: ChildRole): ChildRole {
+        val globalDefaultTarget = getSettings().dailyTargetMinutes
+        var saved: ChildRole? = null
+        context.xuntingDataStore.edit { prefs ->
+            val current = ChildRolePolicy.parseRolesJson(prefs[Keys.CHILD_ROLES_JSON])
+            val cleanId = role.id.trim()
+            val existingIndex = if (cleanId.isEmpty()) -1 else current.indexOfFirst { it.id == cleanId }
+            val existingRole = existingIndex.takeIf { it >= 0 }?.let { current[it] }
+            val defaultTarget = existingRole?.dailyTargetMinutes ?: globalDefaultTarget
+            val prepared = role.copy(
+                id = cleanId,
+                colorHex = role.colorHex.trim().ifBlank {
+                    existingRole?.colorHex ?: ChildRolePolicy.nextPresetColor(current.size)
+                },
+                dailyTargetMinutes = if (role.dailyTargetMinutes == 0) defaultTarget else role.dailyTargetMinutes
+            )
+            val others = if (existingIndex >= 0) {
+                current.filterIndexed { index, _ -> index != existingIndex }
+            } else {
+                current
+            }
+            val normalized = ChildRolePolicy.normalizeRoleForSave(
+                raw = prepared,
+                existing = others,
+                defaultDailyTargetMinutes = defaultTarget
+            )
+            val next = if (existingIndex >= 0) {
+                current.toMutableList().also { it[existingIndex] = normalized }
+            } else {
+                current + normalized
+            }
+            prefs[Keys.CHILD_ROLES_JSON] = ChildRolePolicy.encodeRolesJson(next)
+            saved = normalized
+        }
+        return saved ?: role
+    }
+
+    /** 仅删除角色配置，绝不触碰任何历史 play_logs 账本记录 */
+    suspend fun deleteChildRole(roleId: String): List<ChildRole> {
+        val cleanId = roleId.trim()
+        var remaining: List<ChildRole> = emptyList()
+        context.xuntingDataStore.edit { prefs ->
+            val current = ChildRolePolicy.parseRolesJson(prefs[Keys.CHILD_ROLES_JSON])
+            remaining = current.filterNot { it.id == cleanId }
+            prefs[Keys.CHILD_ROLES_JSON] = ChildRolePolicy.encodeRolesJson(remaining)
+        }
+        return remaining
+    }
+
+    /** 整表保存（远端 SAVE_ROLES / 备份恢复使用），逐条校验并规范化 */
+    suspend fun saveChildRoles(roles: List<ChildRole>): List<ChildRole> {
+        val globalDefaultTarget = getSettings().dailyTargetMinutes
+        var saved: List<ChildRole> = emptyList()
+        context.xuntingDataStore.edit { prefs ->
+            saved = ChildRolePolicy.normalizeRolesForSave(roles, globalDefaultTarget)
+            prefs[Keys.CHILD_ROLES_JSON] = ChildRolePolicy.encodeRolesJson(saved)
+        }
+        return saved
+    }
+
+    suspend fun setLockScreenPlayerEnabled(enabled: Boolean) {
+        context.xuntingDataStore.edit { it[Keys.LOCK_SCREEN_PLAYER_ENABLED] = enabled }
+    }
+
+    suspend fun setBtSpeakerContinueOnDisconnect(enabled: Boolean) {
+        context.xuntingDataStore.edit { it[Keys.BT_SPEAKER_CONTINUE_ON_DISCONNECT] = enabled }
+    }
+
+    suspend fun setBtSpeakerAutoResumeOnConnect(enabled: Boolean) {
+        context.xuntingDataStore.edit { it[Keys.BT_SPEAKER_AUTO_RESUME_ON_CONNECT] = enabled }
+    }
+
+    // ==================== 居家蓝牙音箱无缝续播（仅本地 DataStore，不入备份） ====================
+
+    suspend fun setHomeBtAutoConnectEnabled(enabled: Boolean) {
+        context.xuntingDataStore.edit { it[Keys.HOME_BT_AUTO_CONNECT_ENABLED] = enabled }
+    }
+
+    /** 设置或清除指定居家蓝牙音箱；传空串表示清除指定 */
+    suspend fun setHomeBtSpeaker(mac: String, name: String) {
+        val normalizedMac = com.xunting.media.BluetoothPlaybackPolicy.normalizeMac(mac)
+        context.xuntingDataStore.edit { prefs ->
+            if (normalizedMac.isBlank()) {
+                prefs.remove(Keys.HOME_BT_SPEAKER_MAC)
+                prefs.remove(Keys.HOME_BT_SPEAKER_NAME)
+            } else {
+                prefs[Keys.HOME_BT_SPEAKER_MAC] = normalizedMac
+                prefs[Keys.HOME_BT_SPEAKER_NAME] = name.trim()
+            }
+        }
+    }
+
+    // ==================== 居家网络指纹 ====================
+
+    /** 保存当前 Wi-Fi 作为居家网络指纹（统一清洗 SSID/BSSID 并规范化网段前缀） */
+    suspend fun setHomeNetworkFingerprint(
+        ssid: String,
+        bssid: String,
+        gatewayIp: String,
+        subnetPrefix: String
+    ) {
+        val cleanSsid = com.xunting.remote.DeviceEnvironmentPolicy.sanitizeSsid(ssid)
+        val cleanBssid = com.xunting.remote.DeviceEnvironmentPolicy.sanitizeBssid(bssid)
+        val cleanGateway = com.xunting.remote.DeviceEnvironmentPolicy.sanitizeGateway(gatewayIp)
+        val cleanSubnet = com.xunting.remote.DeviceEnvironmentPolicy.normalizeSubnetPrefix(subnetPrefix)
+        context.xuntingDataStore.edit { prefs ->
+            prefs[Keys.HOME_WIFI_SSID] = cleanSsid
+            prefs[Keys.HOME_WIFI_BSSID] = cleanBssid
+            prefs[Keys.HOME_GATEWAY_IP] = cleanGateway
+            prefs[Keys.HOME_SUBNET_PREFIX] = cleanSubnet
+        }
+    }
+
+    /** 读取当前已保存的居家网络指纹 */
+    suspend fun readHomeNetworkFingerprint(): com.xunting.remote.HomeNetworkFingerprint {
+        val settings = getSettings()
+        return com.xunting.remote.HomeNetworkFingerprint(
+            ssid = settings.homeWifiSsid,
+            bssid = settings.homeWifiBssid,
+            gatewayIp = settings.homeGatewayIp,
+            subnetPrefix = settings.homeSubnetPrefix
+        )
+    }
+
+    /** 便捷判断：四个居家网络字段任一有效非空即为 true */
+    suspend fun isHomeNetworkConfigured(): Boolean = getSettings().isHomeNetworkConfigured
+
+    /** 按蓝牙 MAC 地址持久化用户手动标记覆盖（SPEAKER / HEADPHONES，优先级最高） */
+    suspend fun setBtDeviceCategoryOverride(
+        macAddress: String,
+        category: com.xunting.media.BluetoothDeviceCategory
+    ) {
+        val normMac = com.xunting.media.BluetoothPlaybackPolicy.normalizeMac(macAddress)
+        if (normMac.isBlank()) return
+        context.xuntingDataStore.edit { prefs ->
+            val current = prefs[Keys.BT_DEVICE_CATEGORY_OVERRIDES_JSON]
+                ?.let { raw -> runCatching { json.decodeFromString<Map<String, String>>(raw) }.getOrNull() }
+                ?.toMutableMap()
+                ?: mutableMapOf()
+            current[normMac] = category.name
+            prefs[Keys.BT_DEVICE_CATEGORY_OVERRIDES_JSON] = json.encodeToString(current)
+        }
+    }
+
+    /** 记录连接过的蓝牙音频设备（按 MAC 去重，最多保留最近 30 台，供设置页展示与分类标记） */
+    suspend fun rememberKnownBtDevice(device: com.xunting.media.TrackedBluetoothDevice) {
+        val normMac = com.xunting.media.BluetoothPlaybackPolicy.normalizeMac(device.macAddress)
+        if (normMac.isBlank()) return
+        context.xuntingDataStore.edit { prefs ->
+            val current = prefs[Keys.BT_KNOWN_DEVICES_JSON]
+                ?.let { raw ->
+                    runCatching {
+                        json.decodeFromString<List<com.xunting.media.TrackedBluetoothDevice>>(raw)
+                    }.getOrNull()
+                }
+                ?.toMutableList()
+                ?: mutableListOf()
+            val clean = device.copy(
+                macAddress = normMac,
+                name = device.name.trim().ifBlank { normMac },
+                lastSeenAtMs = if (device.lastSeenAtMs > 0L) device.lastSeenAtMs else System.currentTimeMillis()
+            )
+            current.removeAll { com.xunting.media.BluetoothPlaybackPolicy.normalizeMac(it.macAddress) == normMac }
+            current.add(0, clean)
+            val trimmed = if (current.size > 30) current.take(30) else current
+            prefs[Keys.BT_KNOWN_DEVICES_JSON] = json.encodeToString(trimmed)
+        }
+    }
+
+    suspend fun isAutoBackupRestoreResolved(): Boolean =
+        context.xuntingDataStore.data.first()[Keys.AUTO_BACKUP_RESTORE_RESOLVED] ?: false
+
+    suspend fun setAutoBackupRestoreResolved(resolved: Boolean) {
+        context.xuntingDataStore.edit { it[Keys.AUTO_BACKUP_RESTORE_RESOLVED] = resolved }
+    }
+
+    /** 导出 DataStore 中需要随备份保留的用户配置与实时播放状态 */
+    suspend fun exportBackupPreferencesSnapshot(): com.xunting.data.db.BackupPreferencesSnapshot {
+        val prefs = context.xuntingDataStore.data.first()
+        return com.xunting.data.db.BackupPreferencesSnapshot(
+            dailyTargetMinutes = sanitizeDailyTargetMinutes(
+                prefs[Keys.DAILY_TARGET_MINUTES] ?: DEFAULT_DAILY_TARGET_MINUTES
+            ),
+            playbackQueueSnapshotJson = prefs[Keys.PLAYBACK_QUEUE_SNAPSHOT],
+            schedulePaused = prefs[Keys.SCHEDULE_PAUSED] ?: false,
+            schedulePausedUntilEpochSec = prefs[Keys.SCHEDULE_PAUSED_UNTIL] ?: 0L,
+            scheduleLastFiredAt = prefs[Keys.SCHEDULE_LAST_FIRED],
+            scheduleLongHoliday = prefs[Keys.SCHEDULE_LONG_HOLIDAY] ?: false,
+            customModeName = normalizeCustomModeName(prefs[Keys.CUSTOM_MODE_NAME]),
+            globalPausedUntilEpochSec = prefs[Keys.GLOBAL_PAUSED_UNTIL] ?: 0L,
+            speakerDefaultVolPercent = prefs[Keys.SPEAKER_DEFAULT_VOL] ?: 50,
+            scheduleHeadsetVolPercent = prefs[Keys.SCHEDULE_HEADSET_VOL] ?: 60,
+            headsetMaxVolPercent = prefs[Keys.HEADSET_MAX_VOL] ?: 45,
+            loudnessNormEnabled = prefs[Keys.LOUDNESS_NORM] ?: true,
+            softStopMaxOvertimeMin = prefs[Keys.SOFT_STOP_MAX_OVERTIME_MIN] ?: 10,
+            childRolesJson = ChildRolePolicy.encodeRolesJson(
+                ChildRolePolicy.parseRolesJson(prefs[Keys.CHILD_ROLES_JSON])
+            ),
+            homeWifiSsid = prefs[Keys.HOME_WIFI_SSID] ?: "",
+            homeWifiBssid = prefs[Keys.HOME_WIFI_BSSID] ?: "",
+            homeGatewayIp = prefs[Keys.HOME_GATEWAY_IP] ?: "",
+            homeSubnetPrefix = prefs[Keys.HOME_SUBNET_PREFIX] ?: ""
+        )
+    }
+
+    /** 将备份中的 DataStore 配置与实时播放队列快照回填到本机（保留设备 ID / 加密密钥 / 根目录等本机配置） */
+    suspend fun applyBackupPreferencesSnapshot(snapshot: com.xunting.data.db.BackupPreferencesSnapshot) {
+        context.xuntingDataStore.edit { prefs ->
+            prefs[Keys.DAILY_TARGET_MINUTES] = sanitizeDailyTargetMinutes(snapshot.dailyTargetMinutes)
+            if (!snapshot.playbackQueueSnapshotJson.isNullOrBlank()) {
+                prefs[Keys.PLAYBACK_QUEUE_SNAPSHOT] = snapshot.playbackQueueSnapshotJson
+            }
+            prefs[Keys.SCHEDULE_PAUSED] = snapshot.schedulePaused
+            if (snapshot.schedulePaused && snapshot.schedulePausedUntilEpochSec > 0L) {
+                prefs[Keys.SCHEDULE_PAUSED_UNTIL] = snapshot.schedulePausedUntilEpochSec
+            } else {
+                prefs.remove(Keys.SCHEDULE_PAUSED_UNTIL)
+            }
+            if (!snapshot.scheduleLastFiredAt.isNullOrBlank()) {
+                prefs[Keys.SCHEDULE_LAST_FIRED] = snapshot.scheduleLastFiredAt
+            } else {
+                prefs.remove(Keys.SCHEDULE_LAST_FIRED)
+            }
+            prefs[Keys.SCHEDULE_LONG_HOLIDAY] = snapshot.scheduleLongHoliday
+            prefs[Keys.CUSTOM_MODE_NAME] = normalizeCustomModeName(snapshot.customModeName)
+            prefs[Keys.GLOBAL_PAUSED_UNTIL] = snapshot.globalPausedUntilEpochSec
+            prefs[Keys.SPEAKER_DEFAULT_VOL] = snapshot.speakerDefaultVolPercent.coerceIn(0, 100)
+            prefs[Keys.SCHEDULE_HEADSET_VOL] = snapshot.scheduleHeadsetVolPercent.coerceIn(0, 100)
+            prefs[Keys.HEADSET_MAX_VOL] = snapshot.headsetMaxVolPercent.coerceIn(10, 85)
+            prefs[Keys.LOUDNESS_NORM] = snapshot.loudnessNormEnabled
+            prefs[Keys.SOFT_STOP_MAX_OVERTIME_MIN] = snapshot.softStopMaxOvertimeMin.coerceIn(0, 30)
+            // 旧版备份无 childRolesJson 字段时回退 "[]"，不报错、不丢旧数据
+            val restoredRoles = ChildRolePolicy.parseRolesJson(snapshot.childRolesJson)
+            prefs[Keys.CHILD_ROLES_JSON] = ChildRolePolicy.encodeRolesJson(restoredRoles)
+            // 旧版备份无居家网络字段时默认空字符串，不报错、不误写
+            prefs[Keys.HOME_WIFI_SSID] = snapshot.homeWifiSsid
+            prefs[Keys.HOME_WIFI_BSSID] = snapshot.homeWifiBssid
+            prefs[Keys.HOME_GATEWAY_IP] = snapshot.homeGatewayIp
+            prefs[Keys.HOME_SUBNET_PREFIX] = snapshot.homeSubnetPrefix
+        }
+    }
+
+    suspend fun saveEmqxConfig(
+        tlsUrl: String,
+        wssUrl: String,
+        username: String,
+        password: String,
+        pin: String? = null
+    ) {
+        context.xuntingDataStore.edit { prefs ->
+            prefs[Keys.MQTT_TLS_URL] = tlsUrl.trim()
+            prefs[Keys.MQTT_WSS_URL] = wssUrl.trim()
+            prefs[Keys.MQTT_USERNAME] = username.trim()
+            prefs[Keys.MQTT_PASSWORD] = password
+            prefs[Keys.MQTT_MODE] = "private"
+            if (!pin.isNullOrBlank()) {
+                prefs[Keys.PIN] = pin.trim()
+            }
+        }
+    }
+
+    /**
+     * 解析剪贴板 JSON 一键导入 EMQX 配置
+     */
+    suspend fun importEmqxConfigJson(rawJson: String): Result<EmqxImportConfig> = runCatching {
+        val cfg = json.decodeFromString<EmqxImportConfig>(rawJson.trim())
+        context.xuntingDataStore.edit { prefs ->
+            if (cfg.brokerTlsUrl.isNotBlank()) prefs[Keys.MQTT_TLS_URL] = cfg.brokerTlsUrl.trim()
+            if (cfg.brokerWssUrl.isNotBlank()) prefs[Keys.MQTT_WSS_URL] = cfg.brokerWssUrl.trim()
+            if (cfg.username.isNotBlank()) prefs[Keys.MQTT_USERNAME] = cfg.username.trim()
+            if (cfg.password.isNotBlank()) prefs[Keys.MQTT_PASSWORD] = cfg.password
+            if (!cfg.deviceId.isNullOrBlank()) prefs[Keys.DEVICE_ID] = cfg.deviceId.trim()
+            if (!cfg.pin.isNullOrBlank()) prefs[Keys.PIN] = cfg.pin.trim()
+        }
+        cfg
+    }
+}

@@ -1,0 +1,1482 @@
+/**
+ * 统一双模传输抽象层（支持居家 Ktor HTTP + 外出公共节点池 / 私有 EMQX + AES-256-GCM + URL Hash 配对）：
+ * - https: 协议直接跳过局域网 /api/info 探测，直入外出模式（MqttTransport）
+ * - http: 协议优先探测同源 /api/info，命中本机局域网直连服务时切入 LocalHttpTransport（POST /api/cmd + SSE）
+ * - 外出模式下所有业务 Topic（cmd / resp / status / schedules）统一走 AES-256-GCM 密文信封，online 遗嘱保持极简明文
+ */
+(function (root) {
+  const STORAGE_KEY = 'xunting_pairing_v1';
+  const LAN_URL_STORAGE_KEY = 'xunting_saved_lan_url';
+  const REMOTE_URL_STORAGE_KEY = 'xunting_saved_remote_url';
+  const BRAND_CONFIG = Object.freeze({
+    defaultRemoteUrl: '', // 开源默认留空，发版前可单点替换为公开部署域名
+    remoteUrlPlaceholder: 'https://listen.example.com',
+  });
+  const DEFAULT_REMOTE_URL = BRAND_CONFIG.defaultRemoteUrl;
+  const AUTH_ERROR_MSG = '节点认证失败，请核对账密或重新配对';
+  const KEY_ERROR_MSG = '配对密钥不匹配，请重新扫码配对';
+  const PRIVATE_BACKOFF_MS = [2000, 5000, 10000, 30000];
+  const PRIVATE_CONNECT_TIMEOUT_MS = 15000;
+  const PROBE_TIMEOUT_MS = 3500;
+  const PROBE_SETTLE_GRACE_MS = 600;
+  const POOL_OFFLINE_REPROBE_DELAY_MS = 6000;
+  const POOL_OFFLINE_BACKOFF_MS = [15000, 30000, 60000];
+  const LWT_STALE_GUARD_MS = 12000;
+  const STATUS_FRESH_WINDOW_SEC = 90;
+
+  const CONNACK_REASONS = {
+    0: '连接已接受',
+    1: '协议版本不支持',
+    2: '客户端 ID 被拒绝',
+    3: '服务暂不可用',
+    4: '用户名或密码错误',
+    5: '未授权（请检查账号权限或 ACL）',
+    134: '用户名或密码错误',
+    135: '未授权（请检查账号权限或 ACL）'
+  };
+
+  function describeConnackCode(code) {
+    const n = Number(code);
+    if (!Number.isFinite(n)) return '未知返回码';
+    return CONNACK_REASONS[n] ? `CONNACK ${n}（${CONNACK_REASONS[n]}）` : `CONNACK ${n}`;
+  }
+
+  function markNonReactive(obj, tag) {
+    // 防止 Alpine.js / Vue reactive() 将 transport 或内部 MqttClient 包成 Proxy 破坏对象引用与事件回调
+    try {
+      Object.defineProperty(obj, '__v_skip', { value: true, enumerable: false, configurable: false });
+      if (typeof Symbol !== 'undefined' && Symbol.toStringTag && tag) {
+        Object.defineProperty(obj, Symbol.toStringTag, { value: tag, enumerable: false, configurable: false });
+      }
+    } catch (_) {}
+    return obj;
+  }
+
+  /** 与 Android MqttNodePool.DEFAULT_NODES 保持完全一致的默认顺序（仅保留 2 个主力 EMQX 节点） */
+  const PUBLIC_POOL = [
+    { id: 'emqx-cn', label: 'EMQX 国内节点', host: 'broker-cn.emqx.io', wssPort: 8084, path: '/mqtt' },
+    { id: 'emqx-global', label: 'EMQX 国际节点', host: 'broker.emqx.io', wssPort: 8084, path: '/mqtt' }
+  ];
+
+  /** 兼容旧版缓存：若传入已移除的旧节点 ID 或空值，平滑回退到首个主力节点（EMQX 国内节点） */
+  function resolvePoolNodeOrDefault(nodeId) {
+    const clean = String(nodeId || '').trim();
+    return PUBLIC_POOL.find((n) => n.id === clean) || PUBLIC_POOL[0];
+  }
+
+  function getCrypto() {
+    if (root && root.XuntingCrypto) return root.XuntingCrypto;
+    if (typeof require === 'function') {
+      try { return require('./crypto.js'); } catch (_) {}
+    }
+    return null;
+  }
+
+  function normalizeUrlBase(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return '';
+    return text.replace(/\/+$/, '');
+  }
+
+  function loadSavedLanUrl() {
+    try {
+      if (typeof localStorage === 'undefined') return '';
+      const direct = normalizeUrlBase(localStorage.getItem(LAN_URL_STORAGE_KEY));
+      if (direct) return direct;
+      const cfg = loadSavedConfig();
+      return normalizeUrlBase(cfg && cfg.lan);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  function saveLanUrl(url) {
+    const clean = normalizeUrlBase(url);
+    if (!clean || typeof localStorage === 'undefined') return '';
+    try {
+      localStorage.setItem(LAN_URL_STORAGE_KEY, clean);
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = normalizeConfig(JSON.parse(raw));
+        if (parsed.lan !== clean) {
+          parsed.lan = clean;
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+        }
+      }
+    } catch (_) {}
+    return clean;
+  }
+
+  function loadSavedRemoteUrl() {
+    try {
+      if (typeof localStorage === 'undefined') return DEFAULT_REMOTE_URL;
+      const direct = normalizeUrlBase(localStorage.getItem(REMOTE_URL_STORAGE_KEY));
+      if (direct) return direct;
+      const cfg = loadSavedConfig();
+      return normalizeUrlBase(cfg && cfg.pub) || DEFAULT_REMOTE_URL;
+    } catch (_) {
+      return DEFAULT_REMOTE_URL;
+    }
+  }
+
+  function saveRemoteUrl(url) {
+    const clean = normalizeUrlBase(url);
+    if (!clean || typeof localStorage === 'undefined') return '';
+    try {
+      localStorage.setItem(REMOTE_URL_STORAGE_KEY, clean);
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const parsed = normalizeConfig(JSON.parse(raw));
+        if (parsed.pub !== clean) {
+          parsed.pub = clean;
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+        }
+      }
+    } catch (_) {}
+    return clean;
+  }
+
+  function loadSavedConfig() {
+    try {
+      if (typeof localStorage === 'undefined') return null;
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (!raw) return null;
+      return normalizeConfig(JSON.parse(raw));
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /**
+   * 局域网直连模式下通过 PIN 校验换取完整配对链接（用于居家 -> 外出免二次扫码跳转）
+   */
+  async function fetchLocalPairing(pin) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3000);
+      const res = await fetch('/api/pairing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: String(pin || '').trim() }),
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      let data = null;
+      try { data = await res.json(); } catch (_) {}
+      if (res.ok && data && data.ok && data.pairingUrl) {
+        return {
+          ok: true,
+          pairingUrl: data.pairingUrl,
+          remoteUrl: data.remoteUrl || '',
+          lanUrl: data.lanUrl || ''
+        };
+      }
+      return {
+        ok: false,
+        status: res.status,
+        error: (data && data.error) || (res.status === 401 ? 'PIN_INVALID' : 'PAIRING_FETCH_FAILED')
+      };
+    } catch (_) {
+      return { ok: false, status: 0, error: 'NETWORK_ERROR' };
+    }
+  }
+
+  function saveConfig(cfg) {
+    if (typeof localStorage === 'undefined') return;
+    const normalized = normalizeConfig(cfg);
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+    if (normalized.lan) localStorage.setItem(LAN_URL_STORAGE_KEY, normalizeUrlBase(normalized.lan));
+    if (normalized.pub) localStorage.setItem(REMOTE_URL_STORAGE_KEY, normalizeUrlBase(normalized.pub));
+  }
+
+  function clearConfig() {
+    if (typeof localStorage === 'undefined') return;
+    localStorage.removeItem(STORAGE_KEY);
+  }
+
+  /** 从 Cloudflare /cdn-cgi/trace 纯文本解析出口 IP */
+  function parseCloudflareTraceIp(body) {
+    if (!body) return '';
+    const lines = String(body).split(/\r?\n/);
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (line.toLowerCase().startsWith('ip=')) {
+        const ip = line.slice(3).trim();
+        if (ip && !/\s/.test(ip) && (ip.includes('.') || ip.includes(':'))) {
+          return ip;
+        }
+      }
+    }
+    return '';
+  }
+
+  /** 请求同源 /cdn-cgi/trace 获取当前控制端公网出口 IP（默认 2 秒超时） */
+  async function fetchClientPublicIp(timeoutMs) {
+    const ms = Number(timeoutMs) > 0 ? Number(timeoutMs) : 2000;
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), ms);
+      const res = await fetch('/cdn-cgi/trace', {
+        method: 'GET',
+        cache: 'no-store',
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      if (!res.ok) return '';
+      const text = await res.text();
+      return parseCloudflareTraceIp(text);
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /**
+   * 切换局域网直连前的同网校验结果：
+   * - MATCH：两端出口 IP 均非空且相等，直接无弹窗跳转
+   * - MISMATCH：两端出口 IP 均非空且不相等，弹出网络不一致软警告（允许用户选择仍要切换）
+   * - UNKNOWN：无法获取当前控制端出口 IP 或播放端尚未上报 publicIp，弹出无法检测外网软警告
+   */
+  function evaluateLanSwitchCheck(clientIp, devicePublicIp) {
+    const c = String(clientIp || '').trim();
+    const d = String(devicePublicIp || '').trim();
+    if (!c || !d) return 'UNKNOWN';
+    return c === d ? 'MATCH' : 'MISMATCH';
+  }
+
+  /**
+   * 处理 xunting/{id}/online 消息时的防覆写判定：
+   * - 带时间戳的 online:true / online:false 必须不早于当前已知最新时间戳；
+   * - Broker LWT 遗嘱（ts <= 0）若在刚收到有效在线/心跳后的保护窗（12s）内到达，判定为旧半开会话被踢的滞后遗嘱，忽略不覆写。
+   */
+  function evaluateOnlineEvent(state, incoming, nowMs) {
+    const cur = state || {};
+    const now = Number(nowMs) || Date.now();
+    const incomingOnline = !!(incoming && incoming.online);
+    const incomingTs = Number(incoming && incoming.ts) || 0;
+    const prevTs = Number(cur.lastOnlineTs) || 0;
+    const prevAtMs = Number(cur.lastOnlineReceivedAtMs) || 0;
+
+    if (incomingOnline) {
+      if (incomingTs > 0 && prevTs > 0 && incomingTs < prevTs) {
+        return { apply: false, reason: 'stale_online_ts' };
+      }
+      return {
+        apply: true,
+        online: true,
+        lastOnlineTs: Math.max(prevTs, incomingTs),
+        lastOnlineReceivedAtMs: now
+      };
+    }
+
+    // 主动下线（带真实秒级时间戳）
+    if (incomingTs > 0) {
+      if (prevTs > 0 && incomingTs < prevTs) {
+        return { apply: false, reason: 'stale_offline_ts' };
+      }
+      return {
+        apply: true,
+        online: false,
+        lastOnlineTs: incomingTs,
+        lastOnlineReceivedAtMs: prevAtMs
+      };
+    }
+
+    // LWT 遗嘱（ts === 0）：若刚确认在线不久，忽略滞后到达的旧连接 LWT，防止在线/离线反复闪烁
+    if (cur.deviceOnline && prevAtMs > 0 && (now - prevAtMs) <= LWT_STALE_GUARD_MS) {
+      return { apply: false, reason: 'stale_lwt_guard' };
+    }
+    return {
+      apply: true,
+      online: false,
+      lastOnlineTs: prevTs,
+      lastOnlineReceivedAtMs: prevAtMs
+    };
+  }
+
+  /**
+   * 收到已通过 AES-256-GCM 解密校验的 status 心跳包时，判断是否足够新鲜以自愈在线态：
+   * - 严禁被关机前数小时遗留的陈旧 Retained status 误判在线；
+   * - 若 ts 严格递增（会话内新产生）或距当前时间不超过 90 秒，视为实时有效心跳并自愈在线。
+   */
+  function canHealOnlineFromStatus(snapshot, lastStatusTs, nowSec) {
+    const ts = Number(snapshot && snapshot.ts) || 0;
+    if (ts <= 0) return false;
+    const prev = Number(lastStatusTs) || 0;
+    if (prev > 0 && ts > prev) return true;
+    const now = Number(nowSec) || Math.floor(Date.now() / 1000);
+    return Math.abs(now - ts) <= STATUS_FRESH_WINDOW_SEC;
+  }
+
+  /**
+   * 公共池多节点并发探活择优：
+   * - 优先选出 deviceOnline === true 且 onlineTs 最新的节点，防止被已离开旧节点残留的较老 Retained 抢跑误锁；
+   * - 均不在线时回退首个已成功连通的节点。
+   */
+  function pickBestProbeCandidate(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    const onlineOnes = list.filter((e) => e && e.connected && e.deviceOnline);
+    if (onlineOnes.length > 0) {
+      onlineOnes.sort((a, b) => {
+        const diff = (Number(b.onlineTs) || 0) - (Number(a.onlineTs) || 0);
+        if (diff !== 0) return diff;
+        return (Number(a.order) || 0) - (Number(b.order) || 0);
+      });
+      return onlineOnes[0];
+    }
+    return list.find((e) => e && e.connected) || null;
+  }
+
+  function genReqId() {
+    return 'r_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+  }
+
+  function isMqttAuthError(err) {
+    if (!err) return false;
+    const code = Number(err.code !== undefined ? err.code : err.reasonCode);
+    if (code === 4 || code === 5 || code === 134 || code === 135) return true;
+    const msg = String(err.message || err).toLowerCase();
+    return msg.includes('not authorized') ||
+      msg.includes('not_authorized') ||
+      msg.includes('bad username or password') ||
+      msg.includes('bad user name or password') ||
+      msg.includes('bad_user_name_or_password');
+  }
+
+  function buildPrivateWssUrl(b) {
+    if (!b || !b.h) return '';
+    const host = String(b.h).trim();
+    const port = Number(b.p) || 8084;
+    const rawPath = b.path ? String(b.path).trim() : '';
+    const path = (!rawPath || rawPath === '/')
+      ? '/mqtt'
+      : (rawPath.startsWith('/') ? rawPath : '/' + rawPath);
+    return `wss://${host}:${port}${path}`;
+  }
+
+  function parsePrivateWssUrl(wss) {
+    if (!wss) return null;
+    const trimmed = String(wss).trim();
+    if (!trimmed) return null;
+    try {
+      const u = new URL(trimmed.includes('://') ? trimmed : 'wss://' + trimmed);
+      const rawPath = u.pathname && u.pathname !== '' && u.pathname !== '/' ? u.pathname : '/mqtt';
+      return {
+        h: u.hostname,
+        p: Number(u.port) || 8084,
+        path: rawPath
+      };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /**
+   * 局域网直连模式下通过 PIN 校验换取完整配对链接（用于居家 -> 外出免二次扫码跳转）
+   */
+  async function fetchLocalPairing(pin) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3000);
+      const res = await fetch('/api/pairing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: String(pin || '').trim() }),
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      let data = null;
+      try { data = await res.json(); } catch (_) {}
+      if (res.ok && data && data.ok && data.pairingUrl) {
+        return {
+          ok: true,
+          pairingUrl: data.pairingUrl,
+          remoteUrl: data.remoteUrl || '',
+          lanUrl: data.lanUrl || ''
+        };
+      }
+      return {
+        ok: false,
+        status: res.status,
+        error: (data && data.error) || (res.status === 401 ? 'PIN_INVALID' : 'PAIRING_FETCH_FAILED')
+      };
+    } catch (_) {
+      return { ok: false, status: 0, error: 'NETWORK_ERROR' };
+    }
+  }
+
+  /**
+   * 将任意来源（v2 URL Hash / 旧版 v1 JSON / 本地存储）规范化为统一配置对象
+   */
+  function normalizeConfig(obj) {
+    const src = obj || {};
+    const mode = src.m === 'private' || (!src.m && (src.wss || (src.b && src.b.h))) ? 'private' : 'pool';
+    const bFromObj = src.b && typeof src.b === 'object' ? src.b : null;
+    const parsedWss = src.wss ? parsePrivateWssUrl(src.wss) : null;
+    const b = parsedWss
+      ? { ...(bFromObj || {}), h: parsedWss.h, p: parsedWss.p, path: parsedWss.path }
+      : bFromObj;
+    const wss = b ? buildPrivateWssUrl(b) : String(src.wss || '').trim();
+    // 兼容 src.u / src.p 与紧凑载荷 b.u / b.w：避免空字符串覆盖 b 中携带的真实账密
+    const hasExplicitU = typeof src.u === 'string' && src.u.trim() !== '';
+    const hasExplicitP = typeof src.p === 'string' && src.p !== '';
+    const u = hasExplicitU ? src.u : (bFromObj && bFromObj.u !== undefined ? bFromObj.u : (src.u || ''));
+    const p = hasExplicitP ? src.p : (bFromObj && bFromObj.w !== undefined ? bFromObj.w : (src.p || ''));
+    return {
+      v: src.v || 2,
+      m: mode,
+      d: String(src.d || src.deviceId || '').trim(),
+      k: String(src.k || src.aesKey || '').trim(),
+      lan: normalizeUrlBase(src.lan || src.lanUrl || ''),
+      pub: normalizeUrlBase(src.pub || src.remoteUrl || src.publicWebUrl || ''),
+      wss: String(wss || '').trim(),
+      u: String(u || '').trim(),
+      p: String(p || ''),
+      pin: String(src.pin || '').trim()
+    };
+  }
+
+  /**
+   * 编码为紧凑 v2 `#cfg=<base64url>`（用于居家切外出免二次扫码携带参数）
+   */
+  function encodePairingHash(cfg) {
+    const cryptoApi = getCrypto();
+    const n = normalizeConfig(cfg);
+    if (!n.d || !n.k || !cryptoApi) return '';
+    const compact = { v: 2, m: n.m, d: n.d, k: n.k };
+    if (n.lan) compact.lan = n.lan;
+    if (n.pub) compact.pub = n.pub;
+    if (n.pin) compact.pin = n.pin;
+    if (n.m === 'private') {
+      const parsed = parsePrivateWssUrl(n.wss);
+      if (parsed) {
+        compact.b = { h: parsed.h, p: parsed.p, u: n.u || '', w: n.p || '', path: parsed.path || '/mqtt' };
+      }
+    }
+    return '#cfg=' + cryptoApi.encodeBase64UrlUtf8(JSON.stringify(compact));
+  }
+
+  /**
+   * 解析用户输入的任意配对字符串：
+   * 1. 完整 URL（如 https://listen.example.com/#cfg=...）
+   * 2. 纯片段（#cfg=... 或 cfg=...）
+   * 3. 旧版/新版 JSON 文本
+   */
+  function parsePairingInput(raw) {
+    const text = String(raw || '').trim();
+    if (!text) throw new Error('配对内容为空');
+
+    const cryptoApi = getCrypto();
+    const hashIdx = text.indexOf('#cfg=');
+    if (hashIdx >= 0 || text.startsWith('cfg=')) {
+      const encoded = (hashIdx >= 0 ? text.slice(hashIdx + 5) : text.slice(4)).split('&')[0].trim();
+      if (!cryptoApi) throw new Error('缺少加密解码模块');
+      const jsonStr = cryptoApi.decodeBase64UrlUtf8(encoded);
+      const parsed = JSON.parse(jsonStr);
+      const cfg = normalizeConfig(parsed);
+      if (!cfg.d) throw new Error('配对信息缺少设备 ID');
+      if (!cryptoApi.isValidKeyBase64(cfg.k)) throw new Error('配对信息 AES 密钥无效');
+      return cfg;
+    }
+
+    if (text.startsWith('{')) {
+      const parsed = JSON.parse(text);
+      const cfg = normalizeConfig(parsed);
+      if (!cfg.d) throw new Error('配对 JSON 缺少设备 ID');
+      return cfg;
+    }
+
+    // 尝试按纯 Base64URL 解析
+    if (cryptoApi) {
+      const jsonStr = cryptoApi.decodeBase64UrlUtf8(text);
+      const parsed = JSON.parse(jsonStr);
+      const cfg = normalizeConfig(parsed);
+      if (!cfg.d) throw new Error('配对信息缺少设备 ID');
+      return cfg;
+    }
+    throw new Error('无法识别的配对格式');
+  }
+
+  /**
+   * 启动时从 location.hash 提取 #cfg= 并立即用 history.replaceState 擦除地址栏中的敏感密钥
+   */
+  function extractAndClearHashPairing() {
+    if (typeof window === 'undefined' || !window.location) return null;
+    const hash = window.location.hash || '';
+    if (!hash.includes('cfg=')) return null;
+    try {
+      const cfg = parsePairingInput(hash);
+      saveConfig(cfg);
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+      return cfg;
+    } catch (err) {
+      // 解析失败也尽快清理无效 hash，避免污染地址栏
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+      }
+      return { _parseError: err && err.message ? err.message : '配对链接解析失败' };
+    }
+  }
+
+  /**
+   * 统一 3 态连接 UI 状态推导（纯函数，供 UI 与 Node.js 自动化测试复用）
+   * 返回 { level: 'ok'|'warn'|'offline'|'error', label, detail, controlsDisabled }
+   */
+  function deriveConnectionUiState(transportMode, connPhase, deviceOnline, activeNodeLabel, paired) {
+    if (transportMode === 'LOCAL') {
+      if (connPhase === 'connected') {
+        return { level: 'ok', label: '居家已连', detail: '居家局域网直连中', controlsDisabled: false };
+      }
+      if (connPhase === 'connecting' || connPhase === 'reconnecting') {
+        return { level: 'warn', label: '直连连接中', detail: '正在连接居家局域网…', controlsDisabled: false };
+      }
+      return { level: 'error', label: '直连异常', detail: '居家局域网服务未响应', controlsDisabled: true };
+    }
+
+    // 远程控制 3 态：1 红认证/密钥错误，2 黄重连中(含节点名)，3 灰远程已连·播放端离线
+    if (connPhase === 'auth_error') {
+      return { level: 'error', label: '认证失败', detail: AUTH_ERROR_MSG, controlsDisabled: true };
+    }
+    if (connPhase === 'key_error') {
+      return { level: 'error', label: '密钥不匹配', detail: KEY_ERROR_MSG, controlsDisabled: true };
+    }
+    if (connPhase === 'crypto_unavailable') {
+      return { level: 'error', label: '需 HTTPS', detail: '加密通道需在 HTTPS 域名下使用', controlsDisabled: true };
+    }
+    if (connPhase === 'error') {
+      return { level: 'error', label: '连接异常', detail: '请检查网络或重新配对', controlsDisabled: true };
+    }
+    if (connPhase === 'connecting' || connPhase === 'reconnecting') {
+      const nodeTip = activeNodeLabel ? `（${activeNodeLabel}）` : '';
+      return {
+        level: 'warn',
+        label: '连接中',
+        detail: `正在连接远程节点${nodeTip}…`,
+        controlsDisabled: true
+      };
+    }
+    if (connPhase === 'connected') {
+      if (deviceOnline) {
+        const nodeTip = activeNodeLabel ? ` · ${activeNodeLabel}` : '';
+        return { level: 'ok', label: '远程已连', detail: `远程控制已连接${nodeTip}`, controlsDisabled: false };
+      }
+      return { level: 'offline', label: '播放端离线', detail: '远程节点已连 · 播放端离线', controlsDisabled: true };
+    }
+    if (!paired) {
+      return { level: 'offline', label: '未配对', detail: '请扫码或粘贴配对链接', controlsDisabled: true };
+    }
+    return { level: 'offline', label: '未连接', detail: '远程连接未建立', controlsDisabled: true };
+  }
+
+  class LocalHttpTransport {
+    constructor(pin, callbacks) {
+      markNonReactive(this, 'XuntingLocalHttpTransport');
+      this.mode = 'LOCAL';
+      this.pin = pin || '';
+      this.cb = callbacks;
+      this.es = null;
+    }
+
+    connect() {
+      this.disconnect();
+      this.cb.onConnState('connecting', '连接本地局域网服务...', '局域网直连');
+      const es = new EventSource('/api/events');
+      this.es = es;
+
+      es.onopen = () => {
+        this.cb.onConnState('connected', '本地局域网直连', '局域网直连');
+      };
+      es.onerror = () => {
+        this.cb.onConnState('reconnecting', '本地服务重连中...', '局域网直连');
+      };
+      es.addEventListener('online', (e) => {
+        try { this.cb.onOnline(JSON.parse(e.data)); } catch (_) {}
+      });
+      es.addEventListener('status', (e) => {
+        try { this.cb.onStatus(JSON.parse(e.data)); } catch (_) {}
+      });
+      es.addEventListener('schedules', (e) => {
+        try { this.cb.onSchedules(JSON.parse(e.data)); } catch (_) {}
+      });
+    }
+
+    disconnect() {
+      if (this.es) {
+        this.es.close();
+        this.es = null;
+      }
+    }
+
+    async sendCommand(action, payload) {
+      const req = {
+        reqId: genReqId(),
+        pin: this.pin,
+        action,
+        payload: payload || null
+      };
+      const resp = await fetch('/api/cmd', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(req)
+      });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const data = await resp.json();
+      if (!data.ok) throw new Error(data.error || '指令执行失败');
+      return data.data;
+    }
+  }
+
+  class MqttTransport {
+    constructor(cfg, callbacks) {
+      markNonReactive(this, 'XuntingMqttTransport');
+      this.mode = 'MQTT';
+      this.cfg = normalizeConfig(cfg);
+      this.cb = callbacks;
+      this.client = null;
+      this.pending = new Map();
+      this.authFailed = false;
+      this.keyFailed = false;
+      this.closed = false;
+      this.connecting = false;
+      this.connectSeq = 0;
+      this.deviceOnline = false;
+      this.lastOnlineTs = 0;
+      this.lastOnlineReceivedAtMs = 0;
+      this.lastStatusTs = 0;
+      this.activeNodeLabel = '';
+      this.lastDisconnectDetail = '';
+      this.lastConnackCode = null;
+      this.reconnectTimer = null;
+      this.offlineReprobeTimer = null;
+      this.offlineReprobeAttempt = 0;
+      this.retryAttempt = 0;
+      this.probeClients = [];
+      this.boundVisibility = this._onVisibilityOrOnline.bind(this);
+    }
+
+    isConnecting() {
+      return !!this.connecting;
+    }
+
+    isConnected() {
+      return !!(this.client && this.client.connected);
+    }
+
+    connect() {
+      // 防重入：若已有连接正在建立或已连通且未被显式断开，避免重复建连掐断正在进行的 WSS 握手
+      if (!this.closed && (this.connecting || (this.client && this.client.connected))) {
+        console.info('[XuntingMQTT] 忽略重复 connect() 调用（当前已连接或正在握手中）');
+        return;
+      }
+      this.disconnect();
+      this.closed = false;
+      this.authFailed = false;
+      this.keyFailed = false;
+      this.connecting = false;
+      this.deviceOnline = false;
+      this.lastOnlineTs = 0;
+      this.lastOnlineReceivedAtMs = 0;
+      this.lastStatusTs = 0;
+      this.lastDisconnectDetail = '';
+      this.lastConnackCode = null;
+      this.offlineReprobeAttempt = 0;
+      this.retryAttempt = 0;
+      this.connectSeq++;
+
+      if (!root.mqtt) {
+        this.cb.onConnState('error', 'mqtt.min.js 未加载', '');
+        return;
+      }
+      if (!this.cfg.d) {
+        this.cb.onConnState('unconfigured', '请先扫码或配置设备', '');
+        return;
+      }
+      const cryptoApi = getCrypto();
+      if (!cryptoApi || !cryptoApi.isSupported()) {
+        this.cb.onConnState('crypto_unavailable', '请通过 HTTPS 公网地址打开以启用 AES-256 端到端加密', '');
+        return;
+      }
+      if (!cryptoApi.isValidKeyBase64(this.cfg.k)) {
+        this.keyFailed = true;
+        this.cb.onConnState('key_error', KEY_ERROR_MSG, '');
+        return;
+      }
+
+      this._attachResumeListeners();
+
+      if (this.cfg.m === 'private') {
+        if (!this.cfg.wss) {
+          this.cb.onConnState('unconfigured', '缺少私有 EMQX WSS 地址', '');
+          return;
+        }
+        this._connectPrivate(this.connectSeq);
+      } else {
+        this._probeAndConnectPool(this.connectSeq);
+      }
+    }
+
+    _attachResumeListeners() {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', this.boundVisibility);
+        document.addEventListener('visibilitychange', this.boundVisibility);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', this.boundVisibility);
+        window.addEventListener('online', this.boundVisibility);
+      }
+    }
+
+    _detachResumeListeners() {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', this.boundVisibility);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', this.boundVisibility);
+      }
+    }
+
+    _onVisibilityOrOnline() {
+      if (this.closed || this.authFailed || this.keyFailed) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      // 正在握手中绝不打断（避免切回页面时掐断刚完成 101 升级的连接或正在进行的探活）
+      if (this.connecting) {
+        console.info('[XuntingMQTT] 页面恢复前台时连接仍在握手中，保持当前连接不中断');
+        return;
+      }
+      if (this.client && this.client.connected) {
+        // 公共节点池模式下，若当前仍处于「设备离线」（可能播控机已切去备用节点），回前台立即重探一次追查新节点
+        if (this.cfg.m !== 'private' && !this.deviceOnline) {
+          console.info('[XuntingMQTT] 公共池模式回前台且设备离线，触发一次跨节点重探');
+          this._clearOfflineReprobeTimer();
+          this.offlineReprobeAttempt = 0;
+          clearTimeout(this.reconnectTimer);
+          const seq = ++this.connectSeq;
+          this._probeAndConnectPool(seq);
+          return;
+        }
+        // 已连接且设备在线时切回前台主动发一次轻量状态拉取，确保进度/计划瞬时一致
+        this.sendCommand('GET_STATUS', null).then((snap) => {
+          if (snap) this.cb.onStatus(snap);
+        }).catch(() => {});
+        return;
+      }
+      // 断开状态切回前台或网络恢复：立即清退避并秒连
+      this._clearOfflineReprobeTimer();
+      this.offlineReprobeAttempt = 0;
+      clearTimeout(this.reconnectTimer);
+      this.retryAttempt = 0;
+      const seq = ++this.connectSeq;
+      if (this.cfg.m === 'private') {
+        this._connectPrivate(seq);
+      } else {
+        this._probeAndConnectPool(seq);
+      }
+    }
+
+    _clearOfflineReprobeTimer() {
+      if (this.offlineReprobeTimer) {
+        clearTimeout(this.offlineReprobeTimer);
+        this.offlineReprobeTimer = null;
+      }
+    }
+
+    /**
+     * 仅限公共节点池模式：当常开页面收到 online:false（或本轮探活全池均未命中 online:true）时，
+     * 先延迟 6s 确认非瞬断；若持续离线则关闭旧连接并重新探活，连续未命中按 15s -> 30s -> 60s 退避防风暴。
+     */
+    _schedulePoolOfflineReprobe(seq, customDelayMs) {
+      if (this.closed || this.cfg.m === 'private' || seq !== this.connectSeq) return;
+      if (this.offlineReprobeTimer) return;
+      let delayMs;
+      if (typeof customDelayMs === 'number') {
+        delayMs = customDelayMs;
+      } else {
+        const idx = Math.min(this.offlineReprobeAttempt, POOL_OFFLINE_BACKOFF_MS.length - 1);
+        delayMs = POOL_OFFLINE_BACKOFF_MS[idx];
+        this.offlineReprobeAttempt++;
+      }
+      console.info(`[XuntingMQTT] 公共池模式设备离线，计划 ${delayMs / 1000}s 后跨节点重探`);
+      this.offlineReprobeTimer = setTimeout(() => {
+        this.offlineReprobeTimer = null;
+        if (this.closed || this.cfg.m === 'private' || this.deviceOnline || this.connecting) return;
+        if (seq !== this.connectSeq) return;
+        console.info('[XuntingMQTT] 延迟重探到期仍离线，关闭旧连接并重新探活公共节点池');
+        const nextSeq = ++this.connectSeq;
+        this._destroyClientOnly();
+        this._probeAndConnectPool(nextSeq);
+      }, delayMs);
+    }
+
+    _buildPrivateConnectOptions() {
+      const safeDev = String(this.cfg.d || 'dev').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16) || 'dev';
+      const opts = {
+        clientId: `xunting-web-${safeDev}-${Math.random().toString(16).slice(2, 8)}`,
+        clean: true,
+        protocolId: 'MQTT',
+        protocolVersion: 4,
+        reconnectPeriod: 0, // 由本层按 2s->5s->10s->30s 指数退避与鉴权熔断统一接管
+        connectTimeout: PRIVATE_CONNECT_TIMEOUT_MS,
+        keepalive: 45,
+        timerVariant: 'native'
+      };
+      if (typeof this.cfg.u === 'string' && this.cfg.u.length > 0) {
+        opts.username = this.cfg.u;
+      }
+      if (typeof this.cfg.p === 'string' && this.cfg.p.length > 0) {
+        opts.password = this.cfg.p;
+      }
+      return opts;
+    }
+
+    _connectPrivate(seq) {
+      if (this.closed || this.authFailed || seq !== this.connectSeq) return;
+      if (this.connecting && this.client) {
+        console.info('[XuntingMQTT] _connectPrivate 已有在途握手，跳过重入');
+        return;
+      }
+      const wss = this.cfg.wss;
+      const parsed = parsePrivateWssUrl(wss);
+      const label = parsed ? `私有节点 ${parsed.h}` : '私有 EMQX';
+      this.activeNodeLabel = label;
+      this.connecting = true;
+      this.lastConnackCode = null;
+      this.lastDisconnectDetail = '';
+      this.cb.onConnState(this.retryAttempt === 0 ? 'connecting' : 'reconnecting', `连接 ${label}...`, label);
+
+      this._destroyClientOnly();
+      const opts = this._buildPrivateConnectOptions();
+      console.info('[XuntingMQTT] 开始连接私有节点', {
+        url: wss,
+        clientId: opts.clientId,
+        clean: opts.clean,
+        protocolVersion: opts.protocolVersion,
+        connectTimeout: opts.connectTimeout,
+        hasUsername: Boolean(opts.username),
+        hasPassword: Boolean(opts.password)
+      });
+
+      let client;
+      try {
+        client = root.mqtt.connect(wss, opts);
+      } catch (err) {
+        this.connecting = false;
+        const msg = `私有 WSS 地址或参数无效：${err && err.message ? err.message : String(err)}`;
+        console.error('[XuntingMQTT] mqtt.connect 同步抛出异常:', err);
+        this.lastDisconnectDetail = msg;
+        this.cb.onConnState('error', msg, label);
+        return;
+      }
+      this.client = client;
+
+      let hadConnected = false;
+      let reconnectScheduled = false;
+
+      const triggerPrivateReconnect = (reasonText) => {
+        if (this.closed || this.authFailed || seq !== this.connectSeq || this.client !== client) return;
+        if (reconnectScheduled) return;
+        reconnectScheduled = true;
+        this.connecting = false;
+        this._schedulePrivateReconnect(seq, label, reasonText);
+      };
+
+      client.on('packetreceive', (packet) => {
+        if (seq !== this.connectSeq || this.client !== client) return;
+        if (packet && packet.cmd === 'connack') {
+          const code = packet.returnCode !== undefined ? packet.returnCode : packet.reasonCode;
+          this.lastConnackCode = code;
+          const desc = describeConnackCode(code);
+          if (Number(code) === 0) {
+            console.info('[XuntingMQTT] 收到 CONNACK 成功:', { code, sessionPresent: packet.sessionPresent });
+          } else {
+            console.error('[XuntingMQTT] Broker 拒绝连接:', { code, desc, packet });
+            this.lastDisconnectDetail = `Broker 拒绝连接：${desc}`;
+            if (isMqttAuthError({ code })) {
+              this.authFailed = true;
+              this.connecting = false;
+              const authDetail = `${AUTH_ERROR_MSG}（${desc}）`;
+              this.disconnect();
+              this.cb.onConnState('auth_error', authDetail, label);
+            }
+          }
+        }
+      });
+
+      client.on('connect', (connack) => {
+        if (this.closed || seq !== this.connectSeq || this.client !== client) return;
+        hadConnected = true;
+        this.connecting = false;
+        this.retryAttempt = 0;
+        this.lastDisconnectDetail = '';
+        console.info('[XuntingMQTT] 私有节点连接建立成功:', {
+          url: wss,
+          clientId: opts.clientId,
+          returnCode: connack && (connack.returnCode !== undefined ? connack.returnCode : connack.reasonCode)
+        });
+        this._bindActiveClientTopics(client, label);
+      });
+
+      client.on('error', (err) => {
+        if (this.closed || seq !== this.connectSeq || this.client !== client) return;
+        const code = err && (err.code !== undefined ? err.code : err.reasonCode);
+        const rawMsg = err && err.message ? err.message : String(err || '未知错误');
+        const detail = code !== undefined ? `${rawMsg}（${describeConnackCode(code)}）` : rawMsg;
+        console.error('[XuntingMQTT] 私有节点连接错误:', { code, message: rawMsg, err });
+        this.lastDisconnectDetail = detail;
+
+        if (isMqttAuthError(err)) {
+          this.authFailed = true;
+          this.connecting = false;
+          const authDetail = `${AUTH_ERROR_MSG}（${code !== undefined ? describeConnackCode(code) : rawMsg}）`;
+          this.disconnect();
+          this.cb.onConnState('auth_error', authDetail, label);
+          return;
+        }
+        triggerPrivateReconnect(detail);
+      });
+
+      client.on('close', () => {
+        if (this.closed || this.authFailed || seq !== this.connectSeq || this.client !== client) return;
+        const reason = this.lastDisconnectDetail || (
+          this.lastConnackCode !== null && Number(this.lastConnackCode) !== 0
+            ? `Broker 拒绝连接：${describeConnackCode(this.lastConnackCode)}`
+            : (!hadConnected
+              ? 'WebSocket 握手或 MQTT 认证后被服务端关闭（请核对用户名、密码与 /mqtt 路径）'
+              : '连接已断开')
+        );
+        console.warn('[XuntingMQTT] 私有节点连接关闭:', {
+          hadConnected,
+          lastConnackCode: this.lastConnackCode,
+          reason
+        });
+        this.lastDisconnectDetail = reason;
+        triggerPrivateReconnect(reason);
+      });
+    }
+
+    _schedulePrivateReconnect(seq, label, reasonText) {
+      if (this.closed || this.authFailed || seq !== this.connectSeq) return;
+      clearTimeout(this.reconnectTimer);
+      const waitMs = PRIVATE_BACKOFF_MS[Math.min(this.retryAttempt, PRIVATE_BACKOFF_MS.length - 1)];
+      this.retryAttempt++;
+      const reasonSuffix = reasonText ? ` · ${reasonText}` : '';
+      this.cb.onConnState('reconnecting', `公网节点重连中（${label}，${waitMs / 1000}s 后）${reasonSuffix}`, label);
+      this.reconnectTimer = setTimeout(() => {
+        if (!this.closed && !this.authFailed && seq === this.connectSeq) {
+          this._connectPrivate(seq);
+        }
+      }, waitMs);
+    }
+
+    /**
+     * 模式 1 公共节点池并发探活（仅 m === 'pool' 使用，私有模式绝不走此分支）：
+     * - 并发探测全部 2 个主力公共节点（EMQX 国内 / EMQX 国际，单轮 3.5s 超时）；
+     * - 锁定首个收到 online:true Retained 消息的节点并立刻关闭其他连接；
+     * - 若全部节点均无 online:true，保持连接在首个成功连通的节点上并显示「播放端离线」。
+     */
+    async _probeAndConnectPool(seq) {
+      if (this.closed || seq !== this.connectSeq) return;
+      this.connecting = true;
+      this._destroyClientOnly();
+      this._destroyProbes();
+      this.cb.onConnState('connecting', '正在探测公共节点池…', '公共节点池');
+
+      const candidates = PUBLIC_POOL.map((n) => ({
+        url: `wss://${n.host}:${n.wssPort}${n.path}`,
+        label: n.label
+      }));
+      const winner = await this._raceProbeBatch(candidates);
+      if (this.closed || seq !== this.connectSeq) {
+        if (winner && winner.client) try { winner.client.end(true); } catch (_) {}
+        return;
+      }
+
+      if (winner && winner.client) {
+        this._adoptWinner(winner, seq);
+      } else {
+        this.connecting = false;
+        // 全部主力节点暂不可达，按指数退避重试
+        const waitMs = PRIVATE_BACKOFF_MS[Math.min(this.retryAttempt, PRIVATE_BACKOFF_MS.length - 1)];
+        this.retryAttempt++;
+        this.cb.onConnState('reconnecting', `公共节点池暂不可达，${waitMs / 1000}s 后重试…`, '公共节点池');
+        clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = setTimeout(() => {
+          if (!this.closed && seq === this.connectSeq) this._probeAndConnectPool(seq);
+        }, waitMs);
+      }
+    }
+
+    _raceProbeBatch(candidates) {
+      const base = `xunting/${this.cfg.d}`;
+      return new Promise((resolve) => {
+        let settled = false;
+        let graceTimer = null;
+        let remaining = candidates.length;
+        const probes = [];
+
+        const finish = (winner) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(overallTimer);
+          if (graceTimer) { clearTimeout(graceTimer); graceTimer = null; }
+          const picked = winner || pickBestProbeCandidate(probes);
+          for (const item of probes) {
+            if (!picked || item.client !== picked.client) {
+              try { item.client.end(true); } catch (_) {}
+            }
+          }
+          this.probeClients = this.probeClients.filter((c) => picked && c === picked.client);
+          resolve(picked);
+        };
+
+        const checkEarlySettle = () => {
+          if (settled) return;
+          const alive = probes.filter((p) => !p.dead);
+          if (alive.length === 0) {
+            finish(null);
+            return;
+          }
+          // 所有仍在存活探测的节点都已收到 online 状态（或已明确报在线），直接择优结算无需等满宽限期
+          const allReportedOnlineTopic = alive.every((p) => p.onlineReceived);
+          if (allReportedOnlineTopic && alive.some((p) => p.deviceOnline)) {
+            finish(null);
+          }
+        };
+
+        const overallTimer = setTimeout(() => {
+          finish(null);
+        }, PROBE_TIMEOUT_MS);
+
+        candidates.forEach((cand, order) => {
+          const c = root.mqtt.connect(cand.url, {
+            clientId: `xunting-probe-${Math.random().toString(16).slice(2, 10)}`,
+            clean: true,
+            protocolId: 'MQTT',
+            protocolVersion: 4,
+            reconnectPeriod: 0,
+            connectTimeout: PROBE_TIMEOUT_MS - 300,
+            keepalive: 45,
+            timerVariant: 'native'
+          });
+          const entry = {
+            client: c,
+            label: cand.label,
+            order,
+            connected: false,
+            dead: false,
+            onlineReceived: false,
+            deviceOnline: false,
+            onlineTs: 0,
+            buffered: []
+          };
+          probes.push(entry);
+          this.probeClients.push(c);
+
+          const markDead = () => {
+            if (entry.dead || settled) return;
+            entry.dead = true;
+            entry.connected = false;
+            try { c.end(true); } catch (_) {}
+            remaining--;
+            if (remaining <= 0) {
+              finish(null);
+            } else {
+              checkEarlySettle();
+            }
+          };
+
+          c.on('connect', () => {
+            if (settled) {
+              try { c.end(true); } catch (_) {}
+              return;
+            }
+            entry.connected = true;
+            c.subscribe([`${base}/online`, `${base}/status`, `${base}/schedules`, `${base}/resp/+`], { qos: 1 });
+          });
+
+          c.on('message', (topic, buf) => {
+            if (settled) return;
+            const text = buf.toString();
+            entry.buffered.push({ topic, text });
+            if (topic === `${base}/online`) {
+              try {
+                const parsed = JSON.parse(text);
+                entry.onlineReceived = true;
+                entry.onlineTs = Number(parsed && parsed.ts) || 0;
+                entry.deviceOnline = !!(parsed && parsed.online === true);
+                if (entry.deviceOnline && !graceTimer) {
+                  // 首个节点报在线后短等 600ms 让另一节点回报时间戳，避免旧节点残留 Retained 抢跑误锁
+                  graceTimer = setTimeout(() => finish(null), PROBE_SETTLE_GRACE_MS);
+                }
+                checkEarlySettle();
+              } catch (_) {}
+            }
+          });
+
+          c.on('error', markDead);
+          c.on('close', () => {
+            if (!entry.connected) markDead();
+          });
+        });
+      });
+    }
+
+    _adoptWinner(winner, seq) {
+      if (this.closed || seq !== this.connectSeq) {
+        if (winner && winner.client) try { winner.client.end(true); } catch (_) {}
+        return;
+      }
+      this.connecting = false;
+      this.retryAttempt = 0;
+      this._clearOfflineReprobeTimer();
+      const client = winner.client;
+      const label = winner.label;
+      this.client = client;
+      this.activeNodeLabel = label;
+      this.lastOnlineTs = 0;
+      this.lastOnlineReceivedAtMs = 0;
+      this.lastStatusTs = 0;
+      this.deviceOnline = !!winner.deviceOnline;
+      if (winner.deviceOnline) {
+        this.offlineReprobeAttempt = 0;
+        this.lastOnlineTs = Number(winner.onlineTs) || 0;
+        this.lastOnlineReceivedAtMs = Date.now();
+      }
+
+      // 移除探活期旧监听并挂接正式消息与断线重连监听
+      client.removeAllListeners('message');
+      client.removeAllListeners('error');
+      client.removeAllListeners('close');
+
+      this.cb.onConnState('connected', winner.deviceOnline ? `已连接 ${label}` : `公网已连（${label}）· 家里设备离线`, label);
+      if (!winner.deviceOnline) {
+        this.cb.onOnline({ online: false });
+        // 全池探活未命中 online:true 时按 15s -> 30s -> 60s 退避重探，防止设备真关机时死循环风暴
+        this._schedulePoolOfflineReprobe(seq);
+      }
+
+      client.on('message', (topic, buf) => {
+        this._handleMessage(topic, buf.toString());
+      });
+      client.on('error', (err) => {
+        if (this.closed || seq !== this.connectSeq || this.client !== client) return;
+        console.warn('[XuntingMQTT] 公共节点连接异常:', err);
+        this._schedulePoolReconnect(seq, label);
+      });
+      client.on('close', () => {
+        if (this.closed || seq !== this.connectSeq || this.client !== client) return;
+        console.warn('[XuntingMQTT] 公共节点连接关闭:', label);
+        this._schedulePoolReconnect(seq, label);
+      });
+
+      // 重放探活期间已经收到的 Retained 消息（online / status / schedules）
+      for (const msg of winner.buffered || []) {
+        this._handleMessage(msg.topic, msg.text);
+      }
+    }
+
+    _schedulePoolReconnect(seq, label) {
+      if (this.closed || seq !== this.connectSeq) return;
+      this.connecting = false;
+      clearTimeout(this.reconnectTimer);
+      const waitMs = PRIVATE_BACKOFF_MS[Math.min(this.retryAttempt, PRIVATE_BACKOFF_MS.length - 1)];
+      this.retryAttempt++;
+      this.cb.onConnState('reconnecting', `公网节点重连中（${label}，${waitMs / 1000}s 后）…`, label);
+      this.reconnectTimer = setTimeout(() => {
+        if (!this.closed && seq === this.connectSeq) this._probeAndConnectPool(seq);
+      }, waitMs);
+    }
+
+    _bindActiveClientTopics(client, label) {
+      const base = `xunting/${this.cfg.d}`;
+      this.cb.onConnState('connected', `已连接 ${label}`, label);
+      client.subscribe([
+        `${base}/online`,
+        `${base}/status`,
+        `${base}/schedules`,
+        `${base}/resp/+`
+      ], { qos: 1 });
+      client.removeAllListeners('message');
+      client.on('message', (topic, messageBuf) => {
+        this._handleMessage(topic, messageBuf.toString());
+      });
+    }
+
+    async _handleMessage(topic, rawText) {
+      const base = `xunting/${this.cfg.d}`;
+      // 在线状态遗嘱主题保持极简明文，并做时间戳/LWT 防覆写校验
+      if (topic === `${base}/online`) {
+        try {
+          const parsed = JSON.parse(rawText);
+          const decision = evaluateOnlineEvent(
+            {
+              deviceOnline: this.deviceOnline,
+              lastOnlineTs: this.lastOnlineTs,
+              lastOnlineReceivedAtMs: this.lastOnlineReceivedAtMs
+            },
+            parsed,
+            Date.now()
+          );
+          if (!decision.apply) {
+            console.info('[XuntingMQTT] 忽略过期/滞后在线事件:', decision.reason, parsed);
+            return;
+          }
+          this.deviceOnline = decision.online;
+          this.lastOnlineTs = decision.lastOnlineTs;
+          this.lastOnlineReceivedAtMs = decision.lastOnlineReceivedAtMs;
+          if (decision.online) {
+            this._clearOfflineReprobeTimer();
+            this.offlineReprobeAttempt = 0;
+          } else if (this.cfg.m !== 'private' && this.client && this.client.connected) {
+            // 公共池模式收到有效离线事件：延迟 6s 确认非瞬断后再关闭旧连接跨节点重探
+            this._schedulePoolOfflineReprobe(this.connectSeq, POOL_OFFLINE_REPROBE_DELAY_MS);
+          }
+          this.cb.onOnline(parsed);
+        } catch (_) {}
+        return;
+      }
+
+      // 业务通道统一 AES-256-GCM 解密
+      const cryptoApi = getCrypto();
+      let plainText;
+      try {
+        plainText = await cryptoApi.decryptEnvelope(rawText, this.cfg.k);
+      } catch (_) {
+        this.keyFailed = true;
+        this.cb.onConnState('key_error', KEY_ERROR_MSG, this.activeNodeLabel);
+        return;
+      }
+
+      if (this.keyFailed) {
+        this.keyFailed = false;
+        this.cb.onConnState('connected', `已连接 ${this.activeNodeLabel}`, this.activeNodeLabel);
+      }
+
+      let parsed = null;
+      try { parsed = JSON.parse(plainText); } catch (_) { return; }
+
+      if (topic === `${base}/status`) {
+        const statusTs = Number(parsed && parsed.ts) || 0;
+        const nowMs = Date.now();
+        const nowSec = Math.floor(nowMs / 1000);
+        const fresh = canHealOnlineFromStatus(parsed, this.lastStatusTs, nowSec);
+        if (statusTs > this.lastStatusTs) {
+          this.lastStatusTs = statusTs;
+        }
+        if (fresh) {
+          this.lastOnlineTs = Math.max(this.lastOnlineTs, statusTs);
+          this.lastOnlineReceivedAtMs = nowMs;
+          if (!this.deviceOnline) {
+            // 收到有效、新鲜的加密心跳包：自愈恢复在线态，避免因滞后 LWT 卡死在「播放端离线」
+            console.info('[XuntingMQTT] 收到新鲜 status 心跳，自愈恢复在线状态 (ts=' + statusTs + ')');
+            this.deviceOnline = true;
+            this._clearOfflineReprobeTimer();
+            this.offlineReprobeAttempt = 0;
+            this.cb.onOnline({ online: true, ts: statusTs, healedByStatus: true });
+          }
+        }
+        this.cb.onStatus(parsed);
+      } else if (topic === `${base}/schedules`) {
+        this.cb.onSchedules(parsed);
+      } else if (topic.startsWith(`${base}/resp/`)) {
+        const reqId = topic.slice(`${base}/resp/`.length);
+        const waiter = this.pending.get(reqId);
+        if (waiter) {
+          clearTimeout(waiter.timer);
+          this.pending.delete(reqId);
+          if (parsed.ok) waiter.resolve(parsed.data);
+          else waiter.reject(new Error(parsed.error || '设备返回错误'));
+        }
+      }
+    }
+
+    _destroyClientOnly() {
+      if (this.client) {
+        const old = this.client;
+        this.client = null;
+        try {
+          if (typeof old.removeAllListeners === 'function') {
+            old.removeAllListeners();
+            old.on('error', () => {});
+          }
+          old.end(true);
+        } catch (_) {}
+      }
+    }
+
+    _destroyProbes() {
+      const list = this.probeClients.splice(0);
+      for (const c of list) {
+        try {
+          if (typeof c.removeAllListeners === 'function') {
+            c.removeAllListeners();
+            c.on('error', () => {});
+          }
+          c.end(true);
+        } catch (_) {}
+      }
+    }
+
+    disconnect() {
+      this.closed = true;
+      this.connecting = false;
+      this.deviceOnline = false;
+      this.connectSeq++;
+      clearTimeout(this.reconnectTimer);
+      this._clearOfflineReprobeTimer();
+      this._detachResumeListeners();
+      this._destroyProbes();
+      this._destroyClientOnly();
+      for (const [, w] of this.pending.entries()) {
+        clearTimeout(w.timer);
+        w.reject(new Error('连接已断开'));
+      }
+      this.pending.clear();
+    }
+
+    sendCommand(action, payload) {
+      // 用户主动操作时重置公共池离线退避计数
+      if (this.cfg.m !== 'private') {
+        this.offlineReprobeAttempt = 0;
+      }
+      return new Promise(async (resolve, reject) => {
+        if (!this.client || !this.client.connected) {
+          reject(new Error('尚未连接到远程节点'));
+          return;
+        }
+        const cryptoApi = getCrypto();
+        if (!cryptoApi || !cryptoApi.isValidKeyBase64(this.cfg.k)) {
+          reject(new Error(KEY_ERROR_MSG));
+          return;
+        }
+        const reqId = genReqId();
+        const plainBody = JSON.stringify({
+          reqId,
+          pin: this.cfg.pin || '',
+          action,
+          payload: payload || null
+        });
+
+        let encryptedBody;
+        try {
+          encryptedBody = await cryptoApi.encryptEnvelope(plainBody, this.cfg.k);
+        } catch (err) {
+          reject(err);
+          return;
+        }
+
+        const timer = setTimeout(() => {
+          this.pending.delete(reqId);
+          reject(new Error('设备响应超时，请确认熏听机在线'));
+        }, 12000);
+
+        this.pending.set(reqId, { resolve, reject, timer });
+
+        const base = `xunting/${this.cfg.d}`;
+        this.client.publish(`${base}/cmd`, encryptedBody, { qos: 1 }, (err) => {
+          if (err) {
+            clearTimeout(timer);
+            this.pending.delete(reqId);
+            reject(err);
+          }
+        });
+      });
+    }
+  }
+
+  async function detectLocalFallback() {
+    // 公网 HTTPS 页面直接跳过局域网 /api/info 探测，消除首屏 404 并直入外出模式
+    if (typeof window !== 'undefined' && window.location && window.location.protocol === 'https:') {
+      return null;
+    }
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 1500);
+      const res = await fetch('/api/info', { signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!res.ok) return null;
+      const info = await res.json();
+      return info && info.mode === 'LOCAL_FALLBACK' ? info : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /**
+   * 局域网直连模式下通过 PIN 校验换取完整配对链接（用于居家 -> 外出免二次扫码跳转）
+   */
+  async function fetchLocalPairing(pin) {
+    try {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 3000);
+      const res = await fetch('/api/pairing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: String(pin || '').trim() }),
+        signal: ctrl.signal
+      });
+      clearTimeout(timer);
+      let data = null;
+      try { data = await res.json(); } catch (_) {}
+      if (res.ok && data && data.ok && data.pairingUrl) {
+        return {
+          ok: true,
+          pairingUrl: data.pairingUrl,
+          remoteUrl: data.remoteUrl || '',
+          lanUrl: data.lanUrl || ''
+        };
+      }
+      return {
+        ok: false,
+        status: res.status,
+        error: (data && data.error) || (res.status === 401 ? 'PIN_INVALID' : 'PAIRING_FETCH_FAILED')
+      };
+    } catch (_) {
+      return { ok: false, status: 0, error: 'NETWORK_ERROR' };
+    }
+  }
+
+  const api = {
+    PUBLIC_POOL,
+    resolvePoolNodeOrDefault,
+    BRAND_CONFIG,
+    DEFAULT_REMOTE_URL,
+    PRIVATE_CONNECT_TIMEOUT_MS,
+    POOL_OFFLINE_REPROBE_DELAY_MS,
+    POOL_OFFLINE_BACKOFF_MS,
+    describeConnackCode,
+    loadSavedLanUrl,
+    saveLanUrl,
+    loadSavedRemoteUrl,
+    saveRemoteUrl,
+    parseCloudflareTraceIp,
+    fetchClientPublicIp,
+    evaluateLanSwitchCheck,
+    evaluateOnlineEvent,
+    canHealOnlineFromStatus,
+    pickBestProbeCandidate,
+    LWT_STALE_GUARD_MS,
+    STATUS_FRESH_WINDOW_SEC,
+    loadSavedConfig,
+    saveConfig,
+    clearConfig,
+    normalizeConfig,
+    encodePairingHash,
+    parsePairingInput,
+    extractAndClearHashPairing,
+    deriveConnectionUiState,
+    detectLocalFallback,
+    fetchLocalPairing,
+    isMqttAuthError,
+    LocalHttpTransport,
+    MqttTransport
+  };
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = api;
+  }
+  if (root) {
+    root.XuntingTransport = api;
+    root.XUNTING_BRAND_CONFIG = BRAND_CONFIG;
+  }
+})(typeof window !== 'undefined' ? window : globalThis);

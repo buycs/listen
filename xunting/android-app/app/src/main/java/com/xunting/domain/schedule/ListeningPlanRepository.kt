@@ -1,0 +1,217 @@
+package com.xunting.domain.schedule
+
+import androidx.room.withTransaction
+import com.xunting.data.db.ListeningPlanEntity
+import com.xunting.data.db.ScheduleMode
+import com.xunting.data.db.TargetType
+import com.xunting.data.db.XuntingDatabase
+
+/**
+ * 新调度模型的仓库：幂等默认配置、星期互斥写入、计划解绑与孤儿清理（SPEC 1.4 / 7.4）。
+ * 纯判断逻辑放在 ScheduleModeResolver / PlanBinding，这里只做事务与落库。
+ */
+class ListeningPlanRepository(private val db: XuntingDatabase) {
+
+    /** 幂等预置 4 条模式配置（含旧库升级自动补齐的 CUSTOM 空星期）；覆盖安装触发破坏性迁移后也能自动补齐 */
+    suspend fun ensureDefaultConfigs() {
+        val dao = db.modeWeekdayConfigDao()
+        dao.insertIgnore(ScheduleModeResolver.missingDefaults(dao.getAll()))
+    }
+
+    suspend fun loadConfigs(): Map<ScheduleMode, Int> {
+        ensureDefaultConfigs()
+        return db.modeWeekdayConfigDao().getAll().associate { it.mode to it.weekdaysMask }
+    }
+
+    /** 星期互斥写入（事务内先补齐默认配置，避免空表；CUSTOM 同样执行三方互斥） */
+    suspend fun updateWeekdays(mode: ScheduleMode, newMask: Int) = db.withTransaction {
+        ensureDefaultConfigs()
+        val current = db.modeWeekdayConfigDao().getAll().associate { it.mode to it.weekdaysMask }
+        ScheduleModeResolver.applyWeekdayUpdate(mode, newMask, current).forEach { (m, mask) ->
+            db.modeWeekdayConfigDao().updateMask(m, mask)
+        }
+    }
+
+    /** 删除单个步骤；共享计划独立存在，不随步骤删除 */
+    suspend fun deleteStep(stepId: Long) = db.withTransaction {
+        db.scheduleStepDao().deleteById(stepId)
+    }
+
+    /** 删除整个时间槽（步骤级联删除）；共享计划保留 */
+    suspend fun deleteSlot(slotId: Long) = db.withTransaction {
+        db.scheduleSlotDao().deleteById(slotId)
+    }
+
+    /** 删除共享计划：引用它的步骤一并移除（计划模块显式操作） */
+    suspend fun deletePlan(planId: Long) = db.withTransaction {
+        db.scheduleStepDao().deleteByPlan(planId)
+        db.listeningPlanDao().deleteById(planId)
+    }
+
+    /**
+     * 复制单个时间槽到目标模式：
+     * - 复用原 planId，不复制计划本体
+     * - 目标模式已有同一分钟时，overwrite=false 抛错，true 则覆盖旧槽与步骤
+     */
+    suspend fun copySlot(
+        slotId: Long,
+        targetMode: ScheduleMode,
+        overwrite: Boolean
+    ): Long = db.withTransaction {
+        val slotDao = db.scheduleSlotDao()
+        val stepDao = db.scheduleStepDao()
+        val source = slotDao.getById(slotId) ?: error("时间槽不存在")
+        require(source.mode != targetMode) { "不能复制到当前模式" }
+        val existing = slotDao.find(targetMode, source.startTime)
+        if (!ScheduleCopyPlanner.canOverwrite(existing, overwrite)) {
+            error("目标模式已有 ${source.startTime} 时段")
+        }
+        if (existing != null) stepDao.deleteBySlot(existing.id)
+        val plan = ScheduleCopyPlanner.copySlot(
+            source = source,
+            sourceSteps = stepDao.getBySlot(source.id),
+            targetMode = targetMode,
+            existingTarget = existing
+        )
+        val targetId = if (existing != null) {
+            slotDao.update(plan.targetSlot)
+            existing.id
+        } else {
+            slotDao.insert(plan.targetSlot)
+        }
+        stepDao.insertAll(plan.steps.map { it.copy(slotId = targetId) })
+        targetId
+    }
+
+    /**
+     * 复制整套模式：事务内清空目标模式旧槽与步骤，再完整深拷贝源模式全部时间槽与步骤。
+     * - 时间槽保留：enabled / label / startTime / speakerVolOverride / headsetVolOverride
+     * - 步骤保留：planId / stopType / repeatCount / durationLimitMin / maxDurationMin /
+     *   speed / enabled / modeParamsJson / roleIdsJson，全部生成全新主键 ID
+     * - 星期配置 mode_weekday_configs 不在本方法内改动
+     */
+    suspend fun copyMode(sourceMode: ScheduleMode, targetMode: ScheduleMode): List<Long> =
+        db.withTransaction {
+            require(sourceMode != targetMode) { "源模式与目标模式不能相同" }
+            val slotDao = db.scheduleSlotDao()
+            val stepDao = db.scheduleStepDao()
+            slotDao.getByMode(targetMode).forEach { slot ->
+                stepDao.deleteBySlot(slot.id)
+                slotDao.deleteById(slot.id)
+            }
+            val sourceSlots = slotDao.getByMode(sourceMode)
+            val stepsBySlot = sourceSlots.associate { it.id to stepDao.getBySlot(it.id) }
+            val plans = ScheduleCopyPlanner.copyMode(sourceSlots, stepsBySlot, targetMode)
+            plans.map { plan ->
+                val targetId = slotDao.insert(plan.targetSlot.copy(id = 0))
+                stepDao.insertAll(plan.steps.map { it.copy(slotId = targetId) })
+                targetId
+            }
+        }
+
+    /**
+     * 更换步骤的音频目录：
+     * - 计划被多条步骤共用 → 新建独立计划并重指当前步骤（进度归零）
+     * - 仅当前步骤独享 → 原地更新并重置进度
+     * 返回最终生效的 planId。
+     */
+    suspend fun changeStepSource(stepId: Long, newSourceUri: String): Long? = db.withTransaction {
+        val step = db.scheduleStepDao().getById(stepId) ?: return@withTransaction null
+        val plan = db.listeningPlanDao().getById(step.planId) ?: return@withTransaction null
+        val refCount = db.listeningPlanDao().countReferences(plan.id)
+        val change = PlanBinding.sourceChange(plan, refCount, newSourceUri)
+        when (change.action) {
+            SourceChangeAction.REBIND_NEW_PLAN -> {
+                val newId = db.listeningPlanDao().insert(change.newPlan!!)
+                db.scheduleStepDao().update(step.copy(planId = newId))
+                newId
+            }
+
+            SourceChangeAction.UPDATE_IN_PLACE -> {
+                db.listeningPlanDao().update(change.updatedPlan!!)
+                plan.id
+            }
+        }
+    }
+
+    /** 计划编辑落库（精准 Diff，避免误清进度），返回实际落库后的计划 */
+    suspend fun savePlanEdit(edited: ListeningPlanEntity): ListeningPlanEntity? = db.withTransaction {
+        val old = db.listeningPlanDao().getById(edited.id) ?: return@withTransaction null
+        val applied = PlanBinding.applyPlanEdit(old, edited)
+        db.listeningPlanDao().update(applied)
+        val contentChanged = old.playMode != applied.playMode ||
+            old.cursorIndex != applied.cursorIndex ||
+            old.sourceUri != applied.sourceUri ||
+            old.targetType != applied.targetType ||
+            old.rangeStart != applied.rangeStart ||
+            old.rangeEnd != applied.rangeEnd ||
+            old.trackIdsJson != applied.trackIdsJson
+        val slidingRoundsResetNeeded = contentChanged ||
+            old.windowAdvance != applied.windowAdvance ||
+            old.windowSize != applied.windowSize ||
+            old.stepSize != applied.stepSize ||
+            old.oldTrackRepeat != applied.oldTrackRepeat ||
+            old.newTrackRepeat != applied.newTrackRepeat
+        val continueDailyEligible = com.xunting.domain.compiler.ContinueDailyPolicy.eligible(
+            applied.continueDaily, applied.playMode, applied.windowAdvance
+        )
+        if (!continueDailyEligible || contentChanged) {
+            db.continueDailySnapshotDao().deleteByPlan(applied.id)
+        }
+        // 修改学习日、窗口结构、推进方式、游标或内容范围时，清空策略运行态（含艾宾浩斯历史与 BY_ROUNDS 遍数状态）
+        if (old.ebbinghausDayIndex != applied.ebbinghausDayIndex || slidingRoundsResetNeeded) {
+            db.strategyStateDao().deleteByItemId(applied.id)
+            db.continueDailySnapshotDao().deleteByPlan(applied.id)
+        }
+        applied
+    }
+
+    /** 重置艾宾浩斯学习进度：清零学习日、游标、断点与策略历史 */
+    suspend fun resetEbbinghausProgress(planId: Long): ListeningPlanEntity? = db.withTransaction {
+        val plan = db.listeningPlanDao().getById(planId) ?: return@withTransaction null
+        val updated = plan.copy(
+            ebbinghausDayIndex = 0,
+            cursorIndex = 0,
+            positionMs = 0L,
+            lastPlayedDate = null,
+            updatedAt = System.currentTimeMillis()
+        )
+        db.listeningPlanDao().update(updated)
+        db.strategyStateDao().deleteByItemId(planId)
+        db.continueDailySnapshotDao().deleteByPlan(planId)
+        updated
+    }
+
+    /** 更换计划目录：内容选择与进度全部重置，返回更新后的计划 */
+    suspend fun changePlanSource(planId: Long, sourceUri: String): ListeningPlanEntity? =
+        db.withTransaction {
+            val plan = db.listeningPlanDao().getById(planId) ?: return@withTransaction null
+            val updated = plan.copy(
+                sourceUri = sourceUri.trim('/'),
+                targetType = TargetType.FOLDER,
+                rangeStart = null,
+                rangeEnd = null,
+                trackIdsJson = null,
+                cursorIndex = 0,
+                positionMs = 0L,
+                ebbinghausDayIndex = 0,
+                lastPlayedDate = null,
+                updatedAt = System.currentTimeMillis()
+            )
+            db.listeningPlanDao().update(updated)
+            db.strategyStateDao().deleteByItemId(updated.id)
+            db.continueDailySnapshotDao().deleteByPlan(updated.id)
+            updated
+        }
+
+    /** 手动推进/修改起始集数后清空打卡日期与策略运行态，防止下一场被跨日逻辑多推一步或残留旧窗口遍数 */
+    suspend fun markManualProgressChange(planId: Long, newCursorIndex: Int, newPositionMs: Long = 0L) =
+        db.withTransaction {
+            val plan = db.listeningPlanDao().getById(planId) ?: return@withTransaction
+            db.listeningPlanDao().update(
+                PlanBinding.afterManualProgress(plan, newCursorIndex, newPositionMs)
+            )
+            db.strategyStateDao().deleteByItemId(planId)
+            db.continueDailySnapshotDao().deleteByPlan(planId)
+        }
+}

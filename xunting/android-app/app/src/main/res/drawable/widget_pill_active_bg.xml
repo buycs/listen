@@ -1,0 +1,9 @@
+<shape xmlns:android="http://schemas.android.com/apk/res/android"
+    android:shape="rectangle">
+    <!-- 浅绿底 + 绿色细边框，把唯一实心深绿视觉中心留给中间播放/暂停按钮 -->
+    <solid android:color="#FFE3F2E4" />
+    <stroke
+        android:width="1.2dp"
+        android:color="#FF2E7D32" />
+    <corners android:radius="999dp" />
+</shape>

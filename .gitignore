@@ -1,0 +1,55 @@
+# Android 构建产物与本地缓存（不入库）
+xunting/android-app/build/
+xunting/android-app/app/build/
+xunting/android-app/.gradle/
+xunting/android-app/.kotlin/
+xunting/android-app/local.properties
+xunting/android-app/captures/
+xunting/android-app/.externalNativeBuild/
+xunting/android-app/.cxx/
+
+# 签名密钥、本地配置与敏感凭据（严禁入库）
+xunting/android-app/keystore/
+*.jks
+*.keystore
+*.p12
+*.pem
+keystore.properties
+!xunting/android-app/keystore.properties.example
+.env
+.env.*
+
+# 第三方超大二进制（超过 GitHub 100MB 限制，构建前按 README 自行放置）
+xunting/android-app/app/src/main/jniLibs/**/libopenlist.so
+
+# IDE
+.idea/
+*.iml
+*.hprof
+
+# 安装包
+*.apk
+*.aab
+
+# 系统杂项
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# 内部草稿与通用混淆映射（不入库）
+spec.md
+SPEC_SCHEDULE_WINDOW.md
+*.mapping
+mapping.txt
+
+# 本地 SDK 与工具目录兜底（任意层级，不入库）
+local.properties
+.claude/
+.opencode/
+.zcode/
+
+# 日志与运行产物
+*.log
+
+# 原生二进制兜底（jniLibs 下所有 .so 均不入库）
+**/jniLibs/**/*.so

@@ -1,0 +1,251 @@
+package com.xunting.data.db
+
+import android.content.Context
+import android.util.Log
+import androidx.room.Database
+import androidx.room.Room
+import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.room.withTransaction
+import androidx.sqlite.db.SupportSQLiteDatabase
+import com.xunting.data.prefs.XuntingPreferences
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+@Database(
+    entities = [
+        FolderEntity::class,
+        TrackEntity::class,
+        StrategyStateEntity::class,
+        CloudSourceEntity::class,
+        DownloadTaskEntity::class,
+        PlayLogEntity::class,
+        // 三模式调度与共享进度模型
+        ModeWeekdayConfigEntity::class,
+        ListeningPlanEntity::class,
+        ScheduleSlotEntity::class,
+        ScheduleStepEntity::class,
+        ContinueDailySnapshotEntity::class
+    ],
+    version = 14,
+    exportSchema = true
+)
+abstract class XuntingDatabase : RoomDatabase() {
+    abstract fun folderDao(): FolderDao
+    abstract fun trackDao(): TrackDao
+    abstract fun strategyStateDao(): StrategyStateDao
+    abstract fun cloudSourceDao(): CloudSourceDao
+    abstract fun downloadTaskDao(): DownloadTaskDao
+    abstract fun playLogDao(): PlayLogDao
+
+    // 新调度模型
+    abstract fun modeWeekdayConfigDao(): ModeWeekdayConfigDao
+    abstract fun listeningPlanDao(): ListeningPlanDao
+    abstract fun scheduleSlotDao(): ScheduleSlotDao
+    abstract fun scheduleStepDao(): ScheduleStepDao
+    abstract fun continueDailySnapshotDao(): ContinueDailySnapshotDao
+
+    companion object {
+        private const val DB_NAME = "xunting.db"
+        private const val TAG = "XuntingDatabase"
+
+        @Volatile
+        private var INSTANCE: XuntingDatabase? = null
+
+        fun getInstance(context: Context): XuntingDatabase {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: buildDatabase(context.applicationContext).also { INSTANCE = it }
+            }
+        }
+
+        private val seedMutex = Mutex()
+
+        /** 多孩角色标签：schedule_steps 与 play_logs 新增 role_ids_json，旧数据默认回退 "[]" */
+        val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE schedule_steps ADD COLUMN role_ids_json TEXT NOT NULL DEFAULT '[]'"
+                )
+                db.execSQL(
+                    "ALTER TABLE play_logs ADD COLUMN role_ids_json TEXT NOT NULL DEFAULT '[]'"
+                )
+            }
+        }
+
+        /** 账本按单次收听合并更新：新增 ended_at 与 completed（历史日志已入账并累加过 play_count，迁移为已完成） */
+        private val MIGRATION_12_13 = object : Migration(12, 13) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE play_logs ADD COLUMN ended_at INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE play_logs ADD COLUMN completed INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE play_logs SET completed = 1")
+            }
+        }
+
+        /** 步骤倍速改为可空：null 表示跟随目录默认，旧数据中的 1.0 按“未覆写”迁移为 NULL */
+        private val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS schedule_steps_new (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        slot_id INTEGER NOT NULL,
+                        order_index INTEGER NOT NULL,
+                        plan_id INTEGER NOT NULL,
+                        stop_type TEXT NOT NULL,
+                        repeat_count INTEGER NOT NULL,
+                        duration_limit_min INTEGER NOT NULL,
+                        max_duration_min INTEGER,
+                        speed REAL,
+                        enabled INTEGER NOT NULL,
+                        mode_params_json TEXT,
+                        FOREIGN KEY(slot_id) REFERENCES schedule_slots(id)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO schedule_steps_new (
+                        id, slot_id, order_index, plan_id, stop_type, repeat_count,
+                        duration_limit_min, max_duration_min, speed, enabled, mode_params_json
+                    )
+                    SELECT id, slot_id, order_index, plan_id, stop_type, repeat_count,
+                           duration_limit_min, max_duration_min,
+                           CASE WHEN speed IS NULL OR ABS(speed - 1.0) < 0.001 THEN NULL ELSE speed END,
+                           enabled, mode_params_json
+                    FROM schedule_steps
+                    """
+                )
+                db.execSQL("DROP TABLE schedule_steps")
+                db.execSQL("ALTER TABLE schedule_steps_new RENAME TO schedule_steps")
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_schedule_steps_slot_id ON schedule_steps(slot_id)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS index_schedule_steps_plan_id ON schedule_steps(plan_id)"
+                )
+            }
+        }
+
+        /** 当日接力快照与步骤级精听参数 */
+        private val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE listening_plans ADD COLUMN continue_daily INTEGER NOT NULL DEFAULT 0"
+                )
+                db.execSQL("ALTER TABLE schedule_steps ADD COLUMN mode_params_json TEXT")
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS continue_daily_snapshots (
+                        plan_id INTEGER NOT NULL PRIMARY KEY,
+                        snapshot_date TEXT NOT NULL,
+                        units_json TEXT NOT NULL,
+                        updated_at INTEGER NOT NULL DEFAULT 0
+                    )
+                    """
+                )
+            }
+        }
+
+        /** 滑动窗口每 N 天推进 */
+        private val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE listening_plans ADD COLUMN advance_every_n_days INTEGER NOT NULL DEFAULT 1"
+                )
+                db.execSQL(
+                    "ALTER TABLE listening_plans ADD COLUMN window_played_days INTEGER NOT NULL DEFAULT 0"
+                )
+            }
+        }
+
+        /** 步骤安全兜底时长 */
+        private val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE schedule_steps ADD COLUMN max_duration_min INTEGER")
+            }
+        }
+
+        /** 时间槽音量覆盖 */
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE schedule_slots ADD COLUMN speaker_vol_override INTEGER")
+                db.execSQL("ALTER TABLE schedule_slots ADD COLUMN headset_vol_override INTEGER")
+            }
+        }
+
+        /** 计划内容选择：整目录 / 按序号 / 勾选音频 */
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE listening_plans ADD COLUMN target_type TEXT NOT NULL DEFAULT 'FOLDER'"
+                )
+                db.execSQL("ALTER TABLE listening_plans ADD COLUMN range_start INTEGER")
+                db.execSQL("ALTER TABLE listening_plans ADD COLUMN range_end INTEGER")
+                db.execSQL("ALTER TABLE listening_plans ADD COLUMN track_ids_json TEXT")
+            }
+        }
+
+        /** 步骤结束条件拆分：旧数据有按分钟的归为按时长，否则归为整体轮数 */
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE schedule_steps ADD COLUMN stop_type TEXT NOT NULL DEFAULT 'BY_DURATION'"
+                )
+                db.execSQL(
+                    "UPDATE schedule_steps SET stop_type = 'BY_ROUNDS' WHERE duration_limit_min <= 0"
+                )
+            }
+        }
+
+        /**
+         * 一次性修正：旧版把任何播放错误（包括与音频文件无关的瞬时运行时错误）都标记为「疑似损坏」，
+         * 历史标记不可信，升级后全部清零；确有问题的文件会在下次播放失败时被重新标记
+         */
+        suspend fun clearCorruptedFlagsOnce(database: XuntingDatabase, prefs: XuntingPreferences) {
+            if (prefs.isCorruptedFlagResetDone()) return
+            runCatching {
+                val cleared = database.withTransaction { database.trackDao().clearAllCorruptedFlags() }
+                prefs.markCorruptedFlagResetDone()
+                Log.i(TAG, "已清零 $cleared 个「疑似损坏」标记")
+            }.onFailure { Log.w(TAG, "清零「疑似损坏」标记失败", it) }
+        }
+
+        private fun buildDatabase(appContext: Context): XuntingDatabase {
+            return Room.databaseBuilder(appContext, XuntingDatabase::class.java, DB_NAME)
+                .addMigrations(
+                    MIGRATION_5_6,
+                    MIGRATION_6_7,
+                    MIGRATION_7_8,
+                    MIGRATION_8_9,
+                    MIGRATION_9_10,
+                    MIGRATION_10_11,
+                    MIGRATION_11_12,
+                    MIGRATION_12_13,
+                    MIGRATION_13_14
+                )
+                .build()
+        }
+
+        /**
+         * 首次启动时串行幂等预置默认本机 OpenList WebDAV 源
+         */
+        suspend fun seedDefaults(database: XuntingDatabase) = seedMutex.withLock {
+            database.withTransaction {
+                val cloudSourceDao = database.cloudSourceDao()
+                if (cloudSourceDao.getAll().isEmpty()) {
+                    cloudSourceDao.insert(
+                        CloudSourceEntity(
+                            type = "WEBDAV",
+                            name = "本机 OpenList",
+                            baseUrl = "http://127.0.0.1:5244/dav",
+                            username = "",
+                            password = "",
+                            enabled = 1
+                        )
+                    )
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 仅对已知公网敏感认证/探测域强制 HTTPS；保持 base-config 允许明文，确保 127.0.0.1（OpenList）及任意局域网 IP / 家庭 NAS WebDAV 100% 畅通 -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">pan.quark.cn</domain>
+        <domain includeSubdomains="true">drive-pc.quark.cn</domain>
+        <domain includeSubdomains="true">api.oplist.org</domain>
+        <domain includeSubdomains="false">1.1.1.1</domain>
+    </domain-config>
+</network-security-config>

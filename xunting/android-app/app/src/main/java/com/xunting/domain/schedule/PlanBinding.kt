@@ -1,0 +1,143 @@
+package com.xunting.domain.schedule
+
+import com.xunting.data.db.ListeningPlanEntity
+import com.xunting.data.db.ScheduleSlotEntity
+import com.xunting.data.db.ScheduleStepEntity
+
+/** 更换音频目录时的处理方式 */
+enum class SourceChangeAction {
+    /** 原计划被多条步骤共用：为当前步骤新建独立计划，不污染其他时段 */
+    REBIND_NEW_PLAN,
+
+    /** 原计划只被当前步骤引用：原地更新并重置进度 */
+    UPDATE_IN_PLACE
+}
+
+/** 更换目录的纯计算结果 */
+data class SourceChangeResult(
+    val action: SourceChangeAction,
+    /** 原地更新时写回的计划 */
+    val updatedPlan: ListeningPlanEntity? = null,
+    /** 共享计划拆分时新建的计划（id = 0 待插入） */
+    val newPlan: ListeningPlanEntity? = null
+)
+
+/**
+ * 共享计划的解绑、孤儿清理与精准 Diff（SPEC 1.4 / 7.2 / 7.4）。
+ */
+object PlanBinding {
+
+    fun decideSourceChange(sharedRefCount: Int): SourceChangeAction =
+        if (sharedRefCount > 1) SourceChangeAction.REBIND_NEW_PLAN else SourceChangeAction.UPDATE_IN_PLACE
+
+    /**
+     * 步骤换目录：
+     * - 共享计划：克隆副本并重置进度，原计划完全不动
+     * - 独享计划：原地更新 sourceUri 并重置进度
+     */
+    fun sourceChange(
+        plan: ListeningPlanEntity,
+        sharedRefCount: Int,
+        newSourceUri: String
+    ): SourceChangeResult {
+        val action = decideSourceChange(sharedRefCount)
+        val trimmed = newSourceUri.trim('/')
+        return when (action) {
+            SourceChangeAction.REBIND_NEW_PLAN -> SourceChangeResult(
+                action = action,
+                newPlan = resetProgress(
+                    plan.copy(
+                        id = 0,
+                        name = trimmed.trimEnd('/').substringAfterLast('/').ifBlank { plan.name },
+                        sourceUri = trimmed,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            )
+
+            SourceChangeAction.UPDATE_IN_PLACE -> SourceChangeResult(
+                action = action,
+                updatedPlan = resetProgress(
+                    plan.copy(sourceUri = trimmed, updatedAt = System.currentTimeMillis())
+                )
+            )
+        }
+    }
+
+    /** 全量计划中，已无步骤引用的孤儿计划 */
+    fun plansToDelete(allPlanIds: Collection<Long>, referencedPlanIds: Set<Long>): List<Long> =
+        allPlanIds.filter { it !in referencedPlanIds }
+
+    /** 换目录或手动重置时的进度归零 */
+    fun resetProgress(plan: ListeningPlanEntity): ListeningPlanEntity = plan.copy(
+        cursorIndex = 0,
+        positionMs = 0L,
+        ebbinghausDayIndex = 0,
+        lastPlayedDate = null
+    )
+
+    /**
+     * 精准 Diff 落库：
+     * - 仅当 cursorIndex / ebbinghausDayIndex 实际变化时才清空 lastPlayedDate
+     * - 仅当 cursorIndex / playMode / sourceUri 实际变化时才归零 positionMs
+     * - 只改名称、窗口大小、步进、新旧曲遍数时不得误清进度与打卡日期
+     */
+    fun applyPlanEdit(old: ListeningPlanEntity, edited: ListeningPlanEntity): ListeningPlanEntity {
+        val selectionChanged = edited.targetType != old.targetType ||
+            edited.rangeStart != old.rangeStart ||
+            edited.rangeEnd != old.rangeEnd ||
+            edited.trackIdsJson != old.trackIdsJson
+        val progressChanged = edited.cursorIndex != old.cursorIndex ||
+            edited.ebbinghausDayIndex != old.ebbinghausDayIndex
+        val involvesByRounds = old.windowAdvance == com.xunting.data.db.WindowAdvance.BY_ROUNDS ||
+            edited.windowAdvance == com.xunting.data.db.WindowAdvance.BY_ROUNDS
+        val windowStructureChanged = edited.windowSize != old.windowSize ||
+            edited.stepSize != old.stepSize ||
+            edited.oldTrackRepeat != old.oldTrackRepeat ||
+            edited.newTrackRepeat != old.newTrackRepeat ||
+            edited.windowAdvance != old.windowAdvance
+        val positionShouldReset = edited.cursorIndex != old.cursorIndex ||
+            edited.playMode != old.playMode ||
+            edited.sourceUri != old.sourceUri ||
+            selectionChanged ||
+            (involvesByRounds && windowStructureChanged)
+        val resetWindowDays = positionShouldReset || edited.cursorIndex != old.cursorIndex
+        return edited.copy(
+            cursorIndex = if (selectionChanged) 0 else edited.cursorIndex,
+            ebbinghausDayIndex = if (selectionChanged) 0 else edited.ebbinghausDayIndex,
+            windowPlayedDays = if (resetWindowDays) 0 else edited.windowPlayedDays,
+            lastPlayedDate = if (progressChanged || selectionChanged) null else old.lastPlayedDate,
+            positionMs = if (positionShouldReset) 0L else old.positionMs,
+            updatedAt = System.currentTimeMillis()
+        )
+    }
+
+    /** 槽内追加步骤时的顺序号 */
+    fun nextOrderIndex(existing: List<ScheduleStepEntity>): Int =
+        (existing.maxOfOrNull { it.orderIndex } ?: -1) + 1
+
+    /**
+     * 手动修改起始集数或点击「推下一步」后：清空打卡日期，确保下一场直接播调整后的结果，
+     * 不被次日跨日逻辑多推一步。
+     */
+    fun afterManualProgress(
+        plan: ListeningPlanEntity,
+        newCursorIndex: Int,
+        newPositionMs: Long = 0L
+    ): ListeningPlanEntity = plan.copy(
+        cursorIndex = newCursorIndex.coerceAtLeast(0),
+        positionMs = newPositionMs.coerceAtLeast(0L),
+        windowPlayedDays = 0,
+        lastPlayedDate = null,
+        updatedAt = System.currentTimeMillis()
+    )
+
+    /** 复制时间槽：目标模式已有同一分钟则合并追加，否则新建 */
+    fun resolveSlotCopyTarget(
+        targetSlots: List<ScheduleSlotEntity>,
+        startTime: String
+    ): SlotCopyTarget {
+        val existing = targetSlots.firstOrNull { it.startTime == startTime }
+        return if (existing != null) SlotCopyTarget.Existing(existing.id) else SlotCopyTarget.NewSlot
+    }
+}

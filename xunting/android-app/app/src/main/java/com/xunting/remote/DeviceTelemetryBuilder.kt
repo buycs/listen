@@ -1,0 +1,401 @@
+package com.xunting.remote
+
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
+import android.os.BatteryManager
+import android.os.Environment
+import android.os.StatFs
+import com.xunting.data.db.DownloadStatus
+import com.xunting.data.db.TargetType
+import com.xunting.data.db.XuntingDatabase
+import com.xunting.data.prefs.XuntingPreferences
+import com.xunting.domain.scheduler.SlotScheduler
+import com.xunting.media.PlaybackHub
+import com.xunting.sync.CacheLruEvictor
+import com.xunting.sync.OpenListProcessManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.Json
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import kotlin.math.roundToInt
+
+data class BatteryInfo(val percent: Int, val charging: Boolean, val tempC: Double)
+
+/**
+ * 设备体检遥测与 status 快照构建器
+ */
+class DeviceTelemetryBuilder(
+    private val context: Context,
+    private val db: XuntingDatabase,
+    private val prefs: XuntingPreferences,
+    private val slotScheduler: SlotScheduler,
+    private val openListProcessManager: OpenListProcessManager,
+    private val cacheLruEvictor: CacheLruEvictor? = null,
+    private val publicIpResolver: PublicIpResolver? = null,
+    private val deviceEnvironmentDetector: DeviceEnvironmentDetector? = null,
+    /** 已失效网盘授权告警提供器（默认空列表，保持既有调用方向后兼容） */
+    private val expiredCloudProvidersProvider: () -> List<CloudAuthAlertDto> = { emptyList() }
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    suspend fun buildStatusSnapshot(): StatusSnapshot = withContext(Dispatchers.IO) {
+        val settings = prefs.getSettings()
+        val pb = PlaybackHub.state.value
+        val nextSlot = slotScheduler.nextTrigger.value ?: slotScheduler.scheduleNext()
+
+        val nextTriggerDto = nextSlot?.let { trigger ->
+            val steps = db.scheduleStepDao().getBySlot(trigger.slot.id).filter { it.enabled }
+            var cached = 0
+            var total = 0
+            steps.forEach { step ->
+                val plan = db.listeningPlanDao().getById(step.planId) ?: return@forEach
+                val folder = db.folderDao().getByRelativePath(plan.sourceUri.trim('/')) ?: return@forEach
+                val tracks = db.trackDao().getByFolder(folder.id)
+                total += tracks.size
+                cached += tracks.count { it.isCached == 1 }
+            }
+            NextTriggerDto(
+                scheduleId = trigger.slot.id,
+                scheduleName = trigger.slot.label.ifBlank { "时间槽 ${trigger.slot.startTime}" },
+                label = com.xunting.domain.schedule.ScheduleModeResolver.displayName(
+                    trigger.slot.mode,
+                    settings.customModeName
+                ),
+                epochSec = trigger.triggerAt
+                    .atZone(java.time.ZoneId.systemDefault())
+                    .toInstant()
+                    .toEpochMilli() / 1000L,
+                cachedReady = "$cached/$total"
+            )
+        }
+
+        val tasks = db.downloadTaskDao().getAll()
+        val activeTask = tasks.firstOrNull { it.status == DownloadStatus.DOWNLOADING }
+        val pendingCount = tasks.count { it.status == DownloadStatus.PENDING }
+        val failedCount = tasks.count { it.status == DownloadStatus.FAILED }
+        val dlPercent = if (activeTask != null && activeTask.expectedSize > 0L) {
+            ((activeTask.downloadedBytes * 100.0) / activeTask.expectedSize).roundToInt().coerceIn(0, 100)
+        } else {
+            0
+        }
+
+        val battery = readBatteryTelemetry()
+        val freeGb = readFreeStorageGb()
+        val openListAlive = openListProcessManager.isAliveNow()
+        val wifiConnected = isWifiConnected()
+        val localIp = if (settings.localWebEnabled && wifiConnected) getLocalWifiIpv4() else null
+        val lanUrl = if (settings.localWebEnabled && wifiConnected && !localIp.isNullOrBlank()) {
+            "http://$localIp:${LocalFallbackServer.DEFAULT_PORT}"
+        } else {
+            ""
+        }
+        val publicIp = publicIpResolver?.currentPublicIp().orEmpty()
+        val environment = deviceEnvironmentDetector?.snapshot?.value ?: DeviceEnvironmentSnapshot()
+        val audioChannel = PlaybackHub.audioOutputChannel.value
+
+        val cacheUsedMb = runCatching { cacheLruEvictor?.inspectStats()?.usedMb ?: 0 }.getOrDefault(0)
+
+        // 今日各角色已听分钟数：按今日所有有效账本独立累加每个角色
+        val todayDate = java.time.LocalDate.now()
+        val zone = java.time.ZoneId.systemDefault()
+        val todayStartMs = todayDate.atStartOfDay(zone).toInstant().toEpochMilli()
+        val tomorrowStartMs = todayDate.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val todayLogs = db.playLogDao().getBetween(todayStartMs, tomorrowStartMs)
+        val todayRoleMinutes = StatsAggregator.computeTodayRoleMinutes(
+            logs = todayLogs,
+            roles = settings.childRoles,
+            startMs = todayStartMs,
+            endMs = tomorrowStartMs
+        )
+
+        StatusSnapshot(
+            ts = System.currentTimeMillis() / 1000L,
+            playing = pb.playing,
+            track = pb.activeTrack?.let {
+                TrackStatusDto(
+                    id = it.id,
+                    title = it.title,
+                    folder = it.folderPath,
+                    posMs = it.positionMs,
+                    durMs = it.durationMs
+                )
+            },
+            speed = pb.speed,
+            abLoop = AbLoopDto(pb.abLoop.active, pb.abLoop.aMs, pb.abLoop.bMs),
+            volume = VolumeDto(
+                current = pb.audioOutput.currentVolumePercent,
+                outputType = pb.audioOutput.outputType.name,
+                deviceName = pb.audioOutput.deviceName,
+                loudnessNorm = settings.loudnessNormEnabled
+            ),
+            globalPausedUntil = settings.globalPausedUntilEpochSec,
+            activeScheduleName = pb.activeScheduleName,
+            queueIndex = pb.queueIndex,
+            queueTotal = pb.queueTotal,
+            queue = pb.queue.map {
+                QueueItemDto(
+                    trackId = it.trackId,
+                    title = it.title,
+                    speed = it.speed,
+                    stepOrder = it.stepOrder,
+                    durationMs = it.durationMs
+                )
+            },
+            sleepTimerEndAtMs = pb.sleepTimerEndAtMs,
+            sleepTimerStopAfterTrack = pb.sleepTimerStopAfterTrack,
+            softStopPendingFinish = pb.softStopPendingFinish,
+            lastAlert = pb.lastAlertMessage,
+            nextTrigger = nextTriggerDto,
+            download = DownloadStatusDto(
+                active = activeTask != null,
+                fileName = activeTask?.localTargetPath?.substringAfterLast('/') ?: "",
+                percent = dlPercent,
+                pendingCount = pendingCount,
+                failedCount = failedCount
+            ),
+            health = HealthTelemetryDto(
+                batteryPct = battery.percent,
+                charging = battery.charging,
+                batteryTempC = battery.tempC,
+                freeStorageGb = freeGb,
+                openListAlive = openListAlive,
+                localWebEnabled = settings.localWebEnabled,
+                localWebUrl = lanUrl,
+                lanUrl = lanUrl,
+                publicIp = publicIp,
+                expiredCloudProviders = runCatching { expiredCloudProvidersProvider() }
+                    .getOrDefault(emptyList())
+            ),
+            settings = SettingsSummaryDto(
+                headsetMaxVol = settings.headsetMaxVolPercent,
+                speakerDefaultVol = settings.speakerDefaultVolPercent,
+                scheduleHeadsetVol = settings.scheduleHeadsetVolPercent,
+                softStopMaxOvertimeMin = settings.softStopMaxOvertimeMin,
+                loudnessNorm = settings.loudnessNormEnabled,
+                btSpeakerKeepAlive = settings.btSpeakerKeepAliveEnabled,
+                rootDirPath = settings.rootDirPath,
+                cacheLimitMb = settings.cacheLimitMb,
+                cacheUsedMb = cacheUsedMb,
+                dailyTargetMinutes = settings.dailyTargetMinutes,
+                globalDailyTargetMinutes = settings.dailyTargetMinutes
+            ),
+            customModeName = settings.customModeName,
+            roles = settings.childRoles,
+            todayRoleMinutes = todayRoleMinutes,
+            deviceEnv = environment.env.name,
+            deviceNetworkLabel = environment.label,
+            currentWifiSsid = environment.currentWifiSsid,
+            currentSubnet = environment.currentSubnet,
+            isHomeNetworkConfigured = environment.isHomeNetworkConfigured,
+            audioOutputType = audioChannel.type.name,
+            audioOutputLabel = audioChannel.label,
+            audioOutputDeviceName = audioChannel.deviceName,
+            tempPauseUntilMs = pb.tempPauseResumeAtMs,
+            tempPauseMinutes = pb.tempPauseMinutes.takeIf {
+                pb.tempPauseResumeAtMs != null && it > 0
+            }
+        )
+    }
+
+    /** 新调度模型快照：Web 排课页读写用 */
+    suspend fun buildScheduleState(): ScheduleStateDto = withContext(Dispatchers.IO) {
+        val controlRepo = com.xunting.domain.schedule.ScheduleControlRepository(prefs)
+        val planRepo = com.xunting.domain.schedule.ListeningPlanRepository(db)
+        planRepo.ensureDefaultConfigs()
+        val control = controlRepo.read()
+        val configs = planRepo.loadConfigs()
+        val customModeName = prefs.getSettings().customModeName
+
+        val slots = db.scheduleSlotDao().getAll()
+        val stepsBySlot = db.scheduleStepDao().getAll().groupBy { it.slotId }
+        val strategyStatesByPlan = db.strategyStateDao().getAll().associateBy { it.scheduleItemId }
+        val plans = db.listeningPlanDao().getAll().map { plan ->
+            val folder = db.folderDao().getByRelativePath(plan.sourceUri.trim('/'))
+            val folderTracks = folder?.let { f -> db.trackDao().getByFolder(f.id) } ?: emptyList()
+            val totalTrackCount = com.xunting.domain.compiler.PlanTrackSelection.playable(folderTracks).size
+            val selectedTracks = folder?.let {
+                com.xunting.domain.compiler.PlanTrackSelection.apply(plan, folderTracks)
+            } ?: emptyList()
+            val parsedParams = com.xunting.domain.compiler.PlanModeParams.parse(plan.modeParamsJson)
+            val roundsRuntime = com.xunting.domain.schedule.SlidingRoundsCodec.decode(
+                strategyStatesByPlan[plan.id]?.dailyQueueSnapshotJson
+            )
+            ListeningPlanDto(
+                id = plan.id,
+                name = plan.name,
+                sourceUri = plan.sourceUri,
+                targetType = plan.targetType,
+                rangeStart = plan.rangeStart,
+                rangeEnd = plan.rangeEnd,
+                trackIds = com.xunting.domain.compiler.PlanTrackSelection.parseIds(plan.trackIdsJson),
+                totalTrackCount = totalTrackCount,
+                playMode = plan.playMode,
+                windowSize = plan.windowSize,
+                stepSize = plan.stepSize,
+                windowAdvance = plan.windowAdvance,
+                advanceEveryNDays = plan.advanceEveryNDays,
+                windowPlayedDays = plan.windowPlayedDays,
+                continueDaily = plan.continueDaily,
+                oldTrackRepeat = plan.oldTrackRepeat,
+                newTrackRepeat = plan.newTrackRepeat,
+                cursorIndex = plan.cursorIndex,
+                positionMs = plan.positionMs,
+                ebbinghausDayIndex = plan.ebbinghausDayIndex,
+                lastPlayedDate = plan.lastPlayedDate,
+                trackCount = selectedTracks.size,
+                modeParamsJson = plan.modeParamsJson,
+                targetRounds = parsedParams.targetRounds,
+                currentRound = roundsRuntime.currentRound,
+                trackIndexInWindow = roundsRuntime.trackIndexInWindow,
+                resumeRewindSec = parsedParams.resumeRewindSec
+            )
+        }
+
+        val activeSlots = slots.filter { it.enabled }.groupBy { it.mode }.mapValues { (_, list) ->
+            list.filter { slot -> stepsBySlot[slot.id].orEmpty().any { it.enabled } }
+        }
+        val next = com.xunting.domain.schedule.ScheduleModeResolver.findNextTrigger(
+            now = java.time.LocalDateTime.now(),
+            control = control,
+            configs = configs,
+            slotsProvider = { mode -> activeSlots[mode].orEmpty() }
+        )
+        val activeMode = com.xunting.domain.schedule.ScheduleModeResolver.resolveModeForDay(
+            control = control,
+            configs = configs,
+            dayOfWeekBit = com.xunting.domain.schedule.ScheduleModeResolver.dayOfWeekBit(java.time.LocalDate.now())
+        )
+
+        val allFolders = db.folderDao().getAllFolders()
+        val localFolderIds = db.trackDao().getFolderIdsWithLocalFiles().toSet()
+        val playableAlbumIds = allFolders
+            .filter { it.isAlbum == 1 && it.id in localFolderIds }
+            .map { it.id }
+            .toSet()
+        val visibleFolderIds = com.xunting.domain.library.visibleLocalFolderIds(allFolders, localFolderIds)
+
+        ScheduleStateDto(
+            control = ScheduleControlDto(
+                isPaused = control.isPaused,
+                pausedUntilEpochSec = control.pausedUntilEpochSec,
+                isLongHoliday = control.isLongHoliday,
+                lastFiredTriggerAt = control.lastFiredTriggerAt
+            ),
+            weekdays = configs.mapKeys { it.key.name },
+            slots = slots.map { slot ->
+                ScheduleSlotDto(
+                    id = slot.id,
+                    mode = slot.mode.name,
+                    startTime = slot.startTime,
+                    label = slot.label,
+                    enabled = slot.enabled,
+                    speakerVolOverride = slot.speakerVolOverride,
+                    headsetVolOverride = slot.headsetVolOverride,
+                    steps = stepsBySlot[slot.id].orEmpty()
+                        .sortedBy { it.orderIndex }
+                        .map { step ->
+                            ScheduleStepDto(
+                                id = step.id,
+                                planId = step.planId,
+                                orderIndex = step.orderIndex,
+                                stopType = step.stopType,
+                                repeatCount = step.repeatCount,
+                                durationLimitMin = step.durationLimitMin,
+                                maxDurationMin = step.maxDurationMin,
+                                speed = step.speed,
+                                enabled = step.enabled,
+                                modeParamsJson = step.modeParamsJson,
+                                roleIds = com.xunting.data.model.ChildRolePolicy.parseRoleIds(step.roleIdsJson)
+                            )
+                        }
+                )
+            },
+            plans = plans,
+            folders = allFolders.filter { it.id in visibleFolderIds }.map { folder ->
+                PlanFolderDto(
+                    id = folder.id,
+                    parentId = folder.parentId,
+                    name = folder.name,
+                    path = folder.relativePath,
+                    isAlbum = folder.isAlbum == 1,
+                    playable = folder.id in playableAlbumIds
+                )
+            },
+            activeModeToday = activeMode?.name,
+            nextAlarmAt = next?.triggerAt?.toString(),
+            customModeName = customModeName
+        )
+    }
+
+    private fun readBatteryTelemetry(): BatteryInfo {
+        val intent = runCatching {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        }.getOrNull()
+        if (intent == null) return BatteryInfo(100, false, 25.0)
+        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+        val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        val pct = if (level >= 0) ((level * 100.0) / scale).roundToInt().coerceIn(0, 100) else 100
+        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+        val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+            status == BatteryManager.BATTERY_STATUS_FULL
+        val tempTenths = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 250)
+        val tempC = (tempTenths / 10.0 * 10).roundToInt() / 10.0
+        return BatteryInfo(pct, charging, tempC)
+    }
+
+    fun readFreeStorageGb(): Double {
+        return runCatching {
+            val stat = StatFs(Environment.getExternalStorageDirectory().path)
+            val freeBytes = stat.availableBytes
+            ((freeBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)) * 10.0).roundToInt() / 10.0
+        }.getOrDefault(0.0)
+    }
+
+    /** 判断播放端当前是否已连接 Wi-Fi（若系统未提供网络能力信息则回退检查 wlan 网卡） */
+    fun isWifiConnected(): Boolean {
+        val cm = runCatching {
+            context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        }.getOrNull()
+        if (cm != null) {
+            val active = runCatching { cm.activeNetwork }.getOrNull()
+            val activeCaps = active?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
+            if (activeCaps != null && activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+                return true
+            }
+            @Suppress("DEPRECATION")
+            val allNetworks = runCatching { cm.allNetworks }.getOrNull().orEmpty()
+            if (allNetworks.any { net ->
+                val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull()
+                caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+            }) {
+                return true
+            }
+            return false
+        }
+        return !getLocalWifiIpv4().isNullOrBlank()
+    }
+
+    fun getLocalWifiIpv4(): String? {
+        return runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
+            // 优先匹配 wlan 接口
+            val ordered = interfaces.sortedByDescending { it.name.startsWith("wlan") }
+            for (nif in ordered) {
+                if (!nif.isUp || nif.isLoopback) continue
+                for (addr in nif.inetAddresses.toList()) {
+                    if (!addr.isLoopbackAddress && addr is Inet4Address) {
+                        val ip = addr.hostAddress
+                        if (!ip.isNullOrBlank() && !ip.startsWith("169.254.")) {
+                            return ip
+                        }
+                    }
+                }
+            }
+            null
+        }.getOrNull()
+    }
+}

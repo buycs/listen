@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.Xunting" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:statusBarColor">#FF1B5E20</item>
+        <item name="android:navigationBarColor">#FFF8FAF8</item>
+    </style>
+</resources>

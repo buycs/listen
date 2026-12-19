@@ -1,0 +1,5387 @@
+/**
+ * 家庭熏听机 4 大标签页 PWA 控制台主状态机（Alpine.js）
+ */
+function xuntingApp() {
+  return {
+    tab: (() => {
+      try {
+        const saved = sessionStorage.getItem('xunting_active_tab');
+        return ['player', 'schedules', 'library', 'stats'].includes(saved) ? saved : 'player';
+      } catch (_) {
+        return 'player';
+      }
+    })(), // player | schedules | library | stats（刷新保留，绝不占用 location.hash）
+    connPhase: 'connecting',
+    connText: '检测通道中...',
+    activeNodeLabel: '',
+    transportMode: 'MQTT', // LOCAL | MQTT
+    deviceOnline: false,
+    transport: null,
+    _initialized: false,
+    // 首屏缓存秒渲染 / 模式切换过渡遮罩 / 启动兜底状态
+    appBooting: true,
+    cacheHydrated: false,
+    switchingHandshake: false,
+    modeSwitchingMask: false,
+    modeSwitchingLeaving: false,
+    modeSwitchingText: '',
+    modeSwitchTarget: '', // remote | local（跨页切换目标模式，绝不按切换前 currentMode 反向推断）
+    wheelHint: '',
+
+    // 实时快照
+    status: {
+      playing: false,
+      track: null,
+      speed: 1.0,
+      abLoop: { active: false, aMs: 0, bMs: 0 },
+      volume: { current: 50, outputType: 'SPEAKER', deviceName: '手机外放', loudnessNorm: true },
+      globalPausedUntil: 0,
+      tempPauseUntilMs: null,
+      tempPauseMinutes: null,
+      activeScheduleName: null,
+      queueIndex: 0,
+      queueTotal: 0,
+      softStopPendingFinish: false,
+      lastAlert: null,
+      nextTrigger: null,
+      download: { active: false, fileName: '', percent: 0, pendingCount: 0, failedCount: 0 },
+      health: { batteryPct: 0, charging: false, batteryTempC: 0, freeStorageGb: 0, openListAlive: false, localWebEnabled: false, localWebUrl: '', expiredCloudProviders: [] },
+      deviceEnv: '',
+      deviceNetworkLabel: '',
+      currentWifiSsid: '',
+      currentSubnet: '',
+      isHomeNetworkConfigured: false,
+      audioOutputType: '',
+      audioOutputLabel: '',
+      audioOutputDeviceName: '',
+      settings: { headsetMaxVol: 45, softStopMaxOvertimeMin: 10, loudnessNorm: true, btSpeakerKeepAlive: false, rootDirPath: '/sdcard/Xunting', cacheLimitMb: 5120, cacheUsedMb: 0, dailyTargetMinutes: 60 },
+      roles: [],
+      todayRoleMinutes: {}
+    },
+    speedMarks: [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0],
+
+    // 课表与专辑快照
+    profiles: [],
+    schedules: [],
+    albums: [],
+    // 本次编辑临时加入的云端目录（「选网盘」选中的、或已有步骤引用的纯云端目录）
+    extraAlbums: [],
+    // 全部目录（含中间层级），供计划编辑器的目录选择器逐级浏览
+    folders: [],
+    // 排课（4 模式：上学日 / 休息日 / 自定义 / 长假期 + 时间槽）
+    scheduleState: { control: {}, weekdays: {}, slots: [], plans: [], activeModeToday: null, nextAlarmAt: null, customModeName: '自定义' },
+    customModeName: '自定义',
+    schedMode: 'SCHOOL_DAY',
+    schedModeInitialized: false,
+    customRenameOpen: false,
+    customRenameDraft: '',
+    newSlotTime: '16:25',
+    newSlotLabel: '',
+    stepPlanPick: {},
+    stepEditOpen: false,
+    stepEditDraft: { id: 0, slotId: 0, planId: 0, stopType: 'BY_DURATION', rounds: '1', perTrack: '1', totalPlays: '10', softMinutes: '20', hardMinutes: '20', maxDuration: '', followFolderSpeed: true, speed: 1, enabled: true, stepSpeedsText: '', gapMsText: '', roleIds: [], roleIdsTouched: false },
+    stopTypeOptions: [
+      { v: 'BY_ROUNDS', l: '整体轮数' },
+      { v: 'BY_PER_TRACK', l: '每首遍数' },
+      { v: 'BY_TOTAL_PLAYS', l: '累计首数' },
+      { v: 'BY_DURATION', l: '到点播完' },
+      { v: 'BY_DURATION_HARD', l: '到点即停' }
+    ],
+    stepPreview: null,
+    stepPreviewLoading: false,
+    stepPreviewTimer: null,
+    planTrackPickerOpen: false,
+    planTrackPickerPlanId: 0,
+    planTracks: [],
+    planTrackSelected: new Set(),
+    planTrackLoading: false,
+    planFolders: [],
+    planFolderPickerOpen: false,
+    planFolderParentId: null,
+    planSourceChangePlanId: 0,
+    planSourceChangeStepId: 0,
+    addStepForSlotId: 0,
+    copyModeOpen: false,
+    copyModeSource: '',
+    copyModeTarget: '',
+    copyModePickRole: 'target', // target = 已固定源模式选择目标；source = 已固定目标模式选择源
+    copyModeStep: 'pick', // pick | confirm
+    modeLongPressTimer: null,
+    modeLongPressTriggered: false,
+    _modeLongPressPointerId: null,
+    planCloudMode: false,
+    planCloudPath: '/',
+    planCloudEntries: [],
+    planCloudLoading: false,
+    planCloudError: '',
+    focusPlanId: null,
+    hourOptions: Array.from({ length: 24 }, (_, i) => i),
+    minuteOptions: Array.from({ length: 12 }, (_, i) => i * 5),
+    copySlotTarget: null,
+    // 计划编辑器目录选择器状态
+    localPicker: { open: false, step: null, currentId: null },
+
+    // 资源库浏览状态
+    libSource: 'local', // local | cloud
+    currentParentId: null,
+    currentParentFolder: null,
+    dirFolders: [],
+    dirTracks: [],
+    cloudSource: null,
+    cloudConfigOpen: false,
+    cloudForm: { id: 0, baseUrl: 'http://127.0.0.1:5244/dav', username: '', password: '' },
+    cloudPath: '/',
+    cloudEntries: [],
+    cloudLoading: false,
+    cloudError: '',
+
+    // 计划编辑器弹窗状态
+    editorPreview: { units: [], totalUnits: 0, totalMinutes: 0 },
+    windowPreviewsBySchedule: {},
+
+    // 上下滑动轮盘选择器状态（单列）
+    wheelOpen: false,
+    wheelTitle: '',
+    wheelOptions: [],
+    wheelSelectedIdx: 0,
+    wheelOnConfirm: null,
+
+    // 双列时间滚轮状态（时 : 分）
+    timeWheelOpen: false,
+    timeWheelHour: 7,
+    timeWheelMinute: 30,
+    timeWheelOnConfirm: null,
+    slotEditOpen: false,
+    slotEditDraft: { id: 0, mode: 'SCHOOL_DAY', startTime: '', label: '', speakerVol: '', headsetVol: '' },
+    timeWheelTargetTrigger: null,
+
+    // 计划编辑器内直选网盘目录弹窗状态
+    cloudPickerOpen: false,
+    cloudPickerTargetStep: null,
+    cloudPickerPath: '/',
+    cloudPickerEntries: [],
+    cloudPickerLoading: false,
+    cloudPickerSyncing: false,
+    cloudPickerError: '',
+
+    // 下载任务（仅资源库顶部进度条使用；不再提供缓存清理页）
+    downloadTasks: [],
+
+    // 账本与配对配置
+    stats: {
+      todayMinutes: 0, weekMinutes: 0, totalMinutes: 0,
+      todayBySubject: [], weekBySubject: [], topTracks: [],
+      daily: [], monthly: [],
+      todayStats: null, todayAlbums: [], todayRecords: [], scheduleHealth: null,
+      weekStats: null, monthStats: null, allStats: null, albums: []
+    },
+    statsPeriod: 'today',
+    statsRoleFilter: 'ALL',
+    statsRankMode: 'album',
+    statsDailyGoalMin: 60, // 全局每日目标别名（始终只存全局值，角色筛选目标由 activeStatsDailyTarget() 计算）
+    globalDailyTargetMinutes: 60,
+    statsDailyGoalDraft: 60,
+    statsGoalEditOpen: false,
+    statsGoalEditValue: 60,
+    statsGoalEditScope: 'global', // global | role
+    statsGoalEditRoleId: '',
+    statsSelectedDate: null,
+    statsSelectedMonth: null,
+    statsTodayExpanded: false,
+    dayLogsLoading: false,
+    dayLogsError: '',
+    dayLogsRecords: [],
+    // 多孩角色管理与账本记录改标状态
+    rolePresetColors: ['#4E8A6E', '#5B7FA6', '#C2845A', '#8A6DA8', '#B86B77', '#6B8E9B'],
+    roleManageOpen: false,
+    roleFormOpen: false,
+    roleFormError: '',
+    roleForm: { id: '', name: '', colorHex: '#4E8A6E', dailyTargetMinutes: 60 },
+    roleDeleteConfirmId: '',
+    roleTagPickerOpen: false,
+    roleTagTarget: null,
+    roleTagDraft: [],
+    deletePlayLogOpen: false,
+    deletePlayLogTarget: null,
+    deletePlayLogDate: null,
+    backupCardOpen: false,
+    pairForm: { v: 2, m: 'pool', d: '', k: '', lan: '', pub: '', wss: '', u: '', p: '', pin: '' },
+    pairPasteText: '',
+    qrScanning: false,
+    qrDecoding: false,
+    qrStream: null,
+    qrRafId: null,
+    pairingOpen: false,
+    pairingFormExpanded: false,
+    checkingPairing: false,
+    pairingCheckError: '',
+
+    // 交互状态：指令 loading / 计划草稿 / 菜单 / 安全删除
+    pending: {},
+    lastCmdError: null,
+    speedDraft: null,
+    volumeDraft: null,
+    pauseSheetOpen: false,
+    actionMenuOpen: false,
+    actionMenuTitle: '',
+    actionMenuItems: [],
+    planEditOpen: false,
+    planEditPlanId: 0,
+    planEditStepId: 0,
+    planEditDraft: null,
+    localDeleteOpen: false,
+    localDeleteIsFolder: false,
+    localDeleteTarget: null,
+    localDeleteTargetName: '',
+    localDeleteLines: [],
+    localDeleteAffected: [],
+
+    // 轻提示与双向切换 / 断外网 4 秒超时监视状态
+    toastText: '',
+    toastTimer: null,
+    savedLanUrl: '',
+    savedRemoteUrl: '',
+    remoteTimeoutBanner: false,
+    _remoteTimeoutTimer: null,
+    lanSwitchChecking: false,
+    lanSwitchConfirm: { open: false, kind: '', targetUrl: '' },
+    remotePinPrompt: { open: false, pin: '', error: '', busy: false, remoteBase: '' },
+
+    registerServiceWorker() {
+      if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+      const proto = window.location && window.location.protocol;
+      const host = window.location && window.location.hostname;
+      const eligible = proto === 'https:' || host === 'localhost' || host === '127.0.0.1';
+      if (!eligible) return;
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    },
+
+    // ==================== 标签页恢复 / 首屏缓存 / 顶栏高度 / 模式切换过渡 ====================
+
+    persistActiveTab() {
+      try {
+        sessionStorage.setItem('xunting_active_tab', this.tab || 'player');
+      } catch (_) {}
+    },
+
+    restoreActiveTab() {
+      try {
+        const saved = sessionStorage.getItem('xunting_active_tab');
+        if (['player', 'schedules', 'library', 'stats'].includes(saved)) this.tab = saved;
+      } catch (_) {}
+    },
+
+    _loadCurrentTabData() {
+      if (this.tab === 'library') {
+        this.loadLocalDir(this.currentParentId);
+        this.refreshDownloads();
+      } else if (this.tab === 'stats') {
+        this.refreshStats();
+      } else if (this.tab === 'schedules') {
+        this.loadScheduleState();
+      }
+    },
+
+    _readJsonStorage(key) {
+      try {
+        if (typeof localStorage === 'undefined') return null;
+        const raw = localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : null;
+      } catch (_) {
+        return null;
+      }
+    },
+
+    _cachedStatusPayload() {
+      const s = this.status || {};
+      const keys = [
+        'playing', 'track', 'speed', 'abLoop', 'volume', 'globalPausedUntil',
+        'tempPauseUntilMs', 'tempPauseMinutes',
+        'activeScheduleName', 'queueIndex', 'queueTotal', 'softStopPendingFinish',
+        'lastAlert', 'nextTrigger', 'download', 'health', 'deviceEnv',
+        'deviceNetworkLabel', 'currentWifiSsid', 'currentSubnet',
+        'isHomeNetworkConfigured', 'audioOutputType', 'audioOutputLabel',
+        'audioOutputDeviceName', 'settings', 'roles', 'todayRoleMinutes', 'customModeName'
+      ];
+      const out = {};
+      keys.forEach((k) => {
+        if (s[k] !== undefined) out[k] = s[k];
+      });
+      return out;
+    },
+
+    saveStatusCacheThrottled() {
+      if (this._statusCacheTimer) return;
+      this._statusCacheTimer = setTimeout(() => {
+        this._statusCacheTimer = null;
+        try {
+          if (typeof localStorage === 'undefined') return;
+          localStorage.setItem('xunting_cached_status_v1', JSON.stringify(this._cachedStatusPayload()));
+        } catch (_) {}
+      }, 400);
+    },
+
+    saveScheduleCacheThrottled() {
+      if (this._scheduleCacheTimer) return;
+      this._scheduleCacheTimer = setTimeout(() => {
+        this._scheduleCacheTimer = null;
+        try {
+          if (typeof localStorage === 'undefined') return;
+          const d = this.scheduleState || {};
+          const summary = {
+            control: d.control || {},
+            weekdays: d.weekdays || {},
+            slots: d.slots || [],
+            plans: d.plans || [],
+            folders: d.folders || [],
+            activeModeToday: d.activeModeToday || null,
+            nextAlarmAt: d.nextAlarmAt || null,
+            customModeName: d.customModeName || this.customModeName || '自定义'
+          };
+          localStorage.setItem('xunting_cached_schedules_v1', JSON.stringify(summary));
+        } catch (_) {}
+      }, 400);
+    },
+
+    restoreCachedSnapshots() {
+      const cachedStatus = this._readJsonStorage('xunting_cached_status_v1');
+      if (cachedStatus && typeof cachedStatus === 'object' && !Array.isArray(cachedStatus)) {
+        const baseStatus = this.status || {};
+        this.status = Object.assign({}, baseStatus, cachedStatus);
+        this.status.volume = Object.assign({}, baseStatus.volume || {}, cachedStatus.volume || {});
+        this.status.health = Object.assign({}, baseStatus.health || {}, cachedStatus.health || {});
+        this.status.settings = Object.assign({}, baseStatus.settings || {}, cachedStatus.settings || {});
+        if (!Array.isArray(this.status.roles)) this.status.roles = [];
+        if (!this.status.todayRoleMinutes || typeof this.status.todayRoleMinutes !== 'object' || Array.isArray(this.status.todayRoleMinutes)) {
+          this.status.todayRoleMinutes = {};
+        }
+        if (typeof cachedStatus.customModeName === 'string') {
+          this.customModeName = cachedStatus.customModeName.trim().slice(0, 8) || '自定义';
+        }
+        const cachedSettings = this.status.settings || {};
+        const cachedTarget = Number(
+          cachedSettings.globalDailyTargetMinutes != null
+            ? cachedSettings.globalDailyTargetMinutes
+            : cachedSettings.dailyTargetMinutes
+        );
+        if (Number.isFinite(cachedTarget) && cachedTarget >= 5 && cachedTarget <= 600) {
+          this.globalDailyTargetMinutes = Math.round(cachedTarget);
+          this.statsDailyGoalMin = this.globalDailyTargetMinutes;
+          this.statsDailyGoalDraft = this.globalDailyTargetMinutes;
+        }
+        this.cacheHydrated = true;
+      }
+      const cachedSchedules = this._readJsonStorage('xunting_cached_schedules_v1');
+      if (cachedSchedules && typeof cachedSchedules === 'object' && !Array.isArray(cachedSchedules)) {
+        try {
+          this.applyScheduleSnapshot(cachedSchedules, false);
+          // 允许首次实时快照按当天重新校准模式标签，避免缓存沿用昨日模式
+          this.schedModeInitialized = false;
+          this.cacheHydrated = true;
+        } catch (_) {}
+      }
+      if (this.cacheHydrated) this.ensureStatsRoleFilterValid();
+    },
+
+    measureHeaderHeight() {
+      try {
+        const bar = document.querySelector('.topbar');
+        if (!bar) return;
+        const h = Math.ceil(bar.getBoundingClientRect().height || 0);
+        if (h > 0) document.documentElement.style.setProperty('--header-height', h + 'px');
+      } catch (_) {}
+    },
+
+    initHeaderHeight() {
+      this.measureHeaderHeight();
+      window.addEventListener('resize', () => this.measureHeaderHeight());
+      const bar = document.querySelector('.topbar');
+      if (window.ResizeObserver && bar) {
+        try {
+          this._headerResizeObserver = new ResizeObserver(() => this.measureHeaderHeight());
+          this._headerResizeObserver.observe(bar);
+        } catch (_) {}
+      }
+      if (this.$nextTick) this.$nextTick(() => this.measureHeaderHeight());
+    },
+
+    startBootWatchdog() {
+      if (this._bootTimer) clearTimeout(this._bootTimer);
+      this._bootTimer = setTimeout(() => {
+        this._bootTimer = null;
+        this.appBooting = false;
+      }, 1500);
+    },
+
+    finishBoot() {
+      if (this._bootTimer) {
+        clearTimeout(this._bootTimer);
+        this._bootTimer = null;
+      }
+      if (this.appBooting) this.appBooting = false;
+    },
+
+    // ==================== 模式切换目标语义与文案（target=remote | local） ====================
+
+    normalizeModeTarget(raw) {
+      const s = String(raw == null ? '' : raw).trim().toLowerCase();
+      if (s === 'local' || s === 'lan' || s === 'home') return 'local';
+      if (s === 'remote' || s === 'mqtt' || s === 'away') return 'remote';
+      return '';
+    },
+
+    modeSwitchMaskText(targetMode) {
+      return this.normalizeModeTarget(targetMode) === 'local'
+        ? '正在切换至居家模式 · 连接局域网…'
+        : '正在切换至外出模式 · 连接远程节点…';
+    },
+
+    modeSwitchTopbarText(targetMode) {
+      return this.normalizeModeTarget(targetMode) === 'local'
+        ? '正在连接居家局域网…'
+        : '正在连接远程节点…';
+    },
+
+    _readTargetModeFromLocation() {
+      try {
+        if (typeof window === 'undefined' || !window.location) return '';
+        const params = new URLSearchParams(window.location.search || '');
+        return this.normalizeModeTarget(params.get('target'));
+      } catch (_) {
+        return '';
+      }
+    },
+
+    _clearTargetModeFromLocation() {
+      try {
+        if (typeof window === 'undefined' || !window.location) return;
+        const url = new URL(window.location.href);
+        if (!url.searchParams.has('target')) return;
+        url.searchParams.delete('target');
+        if (window.history && window.history.replaceState) {
+          window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+        }
+      } catch (_) {}
+    },
+
+    withModeTargetQuery(rawUrl, targetMode) {
+      const target = this.normalizeModeTarget(targetMode);
+      const raw = String(rawUrl || '').trim();
+      if (!raw || !target) return raw;
+      const hashIdx = raw.indexOf('#');
+      const base = hashIdx >= 0 ? raw.slice(0, hashIdx) : raw;
+      const hash = hashIdx >= 0 ? raw.slice(hashIdx) : '';
+      try {
+        const origin = (typeof window !== 'undefined' && window.location && window.location.href) || 'http://localhost/';
+        const u = new URL(base, origin);
+        u.searchParams.set('target', target);
+        return u.toString() + hash;
+      } catch (_) {
+        const sep = base.includes('?') ? '&' : '?';
+        return base + sep + 'target=' + encodeURIComponent(target) + hash;
+      }
+    },
+
+    restoreModeSwitchHandshake() {
+      try {
+        const urlTarget = this._readTargetModeFromLocation();
+        if (urlTarget) this._clearTargetModeFromLocation();
+        const raw = sessionStorage.getItem('xunting_mode_switch');
+        let data = null;
+        if (raw) {
+          try { data = JSON.parse(raw); } catch (_) { data = null; }
+        }
+        const ts = Number(data && data.ts) || 0;
+        const age = Date.now() - ts;
+        const fresh = !!(data && ts > 0 && age >= 0 && age <= 15000);
+        const storedTarget = fresh ? this.normalizeModeTarget(data.targetMode || data.target) : '';
+        if (!fresh && raw) {
+          sessionStorage.removeItem('xunting_mode_switch');
+        }
+        const targetMode = urlTarget || storedTarget;
+        if (!targetMode) {
+          if (raw) {
+            try { sessionStorage.removeItem('xunting_mode_switch'); } catch (_) {}
+          }
+          return;
+        }
+        // 立即按目标模式校准传输层展示态，避免目标页首帧顶栏按默认 MQTT 反向闪烁
+        this.transportMode = targetMode === 'local' ? 'LOCAL' : 'MQTT';
+        this.switchingHandshake = true;
+        this._modeHandshakeFromRestore = true;
+        this.modeSwitchTarget = targetMode;
+        this.modeSwitchingText = this.modeSwitchMaskText(targetMode);
+        this.modeSwitchingLeaving = false;
+        this.modeSwitchingMask = true;
+        // 1.5s 兜底超时：防止异常卡死在过渡遮罩上
+        clearTimeout(this._modeMaskFallbackTimer);
+        this._modeMaskFallbackTimer = setTimeout(() => this.finishModeSwitching(), 1500);
+      } catch (_) {}
+    },
+
+    beginModeSwitch(targetMode, text) {
+      const target = this.normalizeModeTarget(targetMode) || 'remote';
+      const label = text || this.modeSwitchMaskText(target);
+      try {
+        sessionStorage.setItem('xunting_mode_switch', JSON.stringify({
+          targetMode: target,
+          ts: Date.now(),
+          text: label
+        }));
+      } catch (_) {}
+      this.modeSwitchTarget = target;
+      this.switchingHandshake = true;
+      this._modeHandshakeFromRestore = false;
+      this.modeSwitchingText = label;
+      this.modeSwitchingLeaving = false;
+      this.modeSwitchingMask = true;
+      clearTimeout(this._modeMaskFallbackTimer);
+      // 发起页兜底：覆盖 2s 同网 IP 检测与跳转，避免跳转前遮罩提前消失；保留带时间戳标记供目标页延续
+      this._modeMaskFallbackTimer = setTimeout(() => {
+        this._modeMaskFallbackTimer = null;
+        this.switchingHandshake = false;
+        if (!this.modeSwitchingMask) return;
+        this.modeSwitchingLeaving = true;
+        clearTimeout(this._modeMaskTimer);
+        this._modeMaskTimer = setTimeout(() => {
+          this._modeMaskTimer = null;
+          this.modeSwitchingMask = false;
+          this.modeSwitchingLeaving = false;
+          this.modeSwitchTarget = '';
+        }, 240);
+      }, 3000);
+    },
+
+    _finishModeSwitchingIfRestored() {
+      if (this._modeHandshakeFromRestore) this.finishModeSwitching();
+    },
+
+    finishModeSwitching() {
+      if (this._modeMaskFallbackTimer) {
+        clearTimeout(this._modeMaskFallbackTimer);
+        this._modeMaskFallbackTimer = null;
+      }
+      this._modeHandshakeFromRestore = false;
+      this.switchingHandshake = false;
+      try {
+        sessionStorage.removeItem('xunting_mode_switch');
+      } catch (_) {}
+      if (!this.modeSwitchingMask) return;
+      this.modeSwitchingLeaving = true;
+      clearTimeout(this._modeMaskTimer);
+      this._modeMaskTimer = setTimeout(() => {
+        this._modeMaskTimer = null;
+        this.modeSwitchingMask = false;
+        this.modeSwitchingLeaving = false;
+        this.modeSwitchTarget = '';
+      }, 240);
+    },
+
+    topbarDetailText() {
+      if (this.switchingHandshake) {
+        const target = this.modeSwitchTarget || (this.transportMode === 'LOCAL' ? 'local' : 'remote');
+        return this.modeSwitchTopbarText(target);
+      }
+      return this.connUiState().detail;
+    },
+
+    syncHintVisible() {
+      return !!(this.appBooting && this.cacheHydrated && !this.switchingHandshake && this.connUiState().level === 'ok');
+    },
+
+    _clearRemoteTimeoutWatch() {
+      if (this._remoteTimeoutTimer) {
+        clearTimeout(this._remoteTimeoutTimer);
+        this._remoteTimeoutTimer = null;
+      }
+      const hadBanner = this.remoteTimeoutBanner;
+      this.remoteTimeoutBanner = false;
+      if (hadBanner && this.$nextTick) this.$nextTick(() => this.measureHeaderHeight());
+    },
+
+    _updateRemoteTimeoutWatch() {
+      if (this.transportMode !== 'MQTT' || !this.isPaired()) {
+        this._clearRemoteTimeoutWatch();
+        return;
+      }
+      if (this.connPhase === 'connected') {
+        this._clearRemoteTimeoutWatch();
+        return;
+      }
+      if (this.remoteTimeoutBanner || this._remoteTimeoutTimer) return;
+      this._remoteTimeoutTimer = setTimeout(() => {
+        this._remoteTimeoutTimer = null;
+        if (this.transportMode === 'MQTT' && this.connPhase !== 'connected') {
+          this.remoteTimeoutBanner = true;
+          if (this.$nextTick) this.$nextTick(() => this.measureHeaderHeight());
+        }
+      }, 4000);
+    },
+
+    async init() {
+      // 幂等防重入：避免 Alpine 自动 init() 与其他入口并发调用两次导致掐断首次 WSS 握手
+      if (this._initialized) return;
+      this._initialized = true;
+
+      // 同步恢复（任何 await 之前）：标签页、切换遮罩、首屏缓存、顶栏高度与启动兜底
+      this.restoreActiveTab();
+      this.restoreModeSwitchHandshake();
+      this.restoreCachedSnapshots();
+      this.initHeaderHeight();
+      this.startBootWatchdog();
+
+      // 仅在 https: 或 localhost 注册离线 Service Worker，局域网 HTTP 跳过避免报错
+      this.registerServiceWorker();
+      // 定时停止 / 临时暂停倒计时用的本地时钟（仅本地走秒，不额外发请求）
+      setInterval(() => {
+        this.nowMs = Date.now();
+        this._resyncTempPauseExpiryOnce();
+      }, 1000);
+
+      // 手机浏览器 vh 含地址栏，实时把真实可视高度写入 --app-vh，供弹层计算最大高度
+      const setAppVh = () => {
+        const h = (window.visualViewport && window.visualViewport.height) || window.innerHeight;
+        document.documentElement.style.setProperty('--app-vh', (h / 100) + 'px');
+      };
+      setAppVh();
+      window.addEventListener('resize', setAppVh);
+      if (window.visualViewport) window.visualViewport.addEventListener('resize', setAppVh);
+
+      // 读取持久化的最新局域网地址与远程控制地址
+      this.savedLanUrl = window.XuntingTransport.loadSavedLanUrl();
+      this.savedRemoteUrl = window.XuntingTransport.loadSavedRemoteUrl();
+
+      // 优先解析地址栏 #cfg= 配对链接并立刻擦除地址栏密钥
+      const fromHash = window.XuntingTransport.extractAndClearHashPairing();
+      if (fromHash && fromHash._parseError) {
+        this.toast('配对链接无效：' + fromHash._parseError);
+      }
+
+      const saved = (fromHash && !fromHash._parseError) ? fromHash : window.XuntingTransport.loadSavedConfig();
+      if (saved) {
+        this.pairForm = window.XuntingTransport.normalizeConfig(saved);
+        if (this.pairForm.lan) this.savedLanUrl = window.XuntingTransport.saveLanUrl(this.pairForm.lan);
+        if (this.pairForm.pub) this.savedRemoteUrl = window.XuntingTransport.saveRemoteUrl(this.pairForm.pub);
+      }
+
+      // 云端 HTTPS 入口打开时自动记忆当前站点作为远程控制地址
+      if (window.location && window.location.protocol === 'https:' && window.location.origin) {
+        this.savedRemoteUrl = window.XuntingTransport.saveRemoteUrl(window.location.origin) || this.savedRemoteUrl;
+        if (!this.pairForm.pub) this.pairForm.pub = this.savedRemoteUrl;
+      }
+
+      // 按当前打开页面协议自动选择传输层：https: 走远程控制，http: 探测同源局域网直连服务
+      const localInfo = await window.XuntingTransport.detectLocalFallback();
+      if (localInfo) {
+        this.transportMode = 'LOCAL';
+        const remoteFromServer = localInfo.remoteUrl || localInfo.publicWebUrl || '';
+        const lanFromServer = localInfo.lanUrl || window.location.origin || '';
+        // /api/info 仅返回非敏感基础信息；同步设备 ID、局域网与公网地址，配对密钥改由切换外出时经 PIN 鉴权按需换取
+        this.pairForm.d = localInfo.deviceId || this.pairForm.d;
+        this.pairForm.lan = lanFromServer;
+        if (remoteFromServer) this.pairForm.pub = remoteFromServer;
+        if (this.pairForm.lan) this.savedLanUrl = window.XuntingTransport.saveLanUrl(this.pairForm.lan);
+        if (this.pairForm.pub) this.savedRemoteUrl = window.XuntingTransport.saveRemoteUrl(this.pairForm.pub);
+        this.startTransport();
+      } else if (this.pairForm.d && this.pairForm.k && (this.pairForm.m === 'pool' || this.pairForm.wss)) {
+        this.transportMode = 'MQTT';
+        if (fromHash && !fromHash._parseError) {
+          this.toast('扫码配对成功，正在建立加密连接…');
+        }
+        this.startTransport();
+      } else {
+        this.transportMode = 'MQTT';
+        this.connPhase = 'offline';
+        this.connText = '未配对播放端';
+        this.tab = 'player';
+        this.persistActiveTab();
+        // 仅确认确实缺少必要凭证且不在切换握手过渡中，才自动弹出配对弹窗
+        if (!this.isPaired() && !this.switchingHandshake) {
+          this.pairingOpen = true;
+          this.pairingFormExpanded = true;
+        } else if (this.switchingHandshake) {
+          this.connText = this.modeSwitchTopbarText(this.modeSwitchTarget || 'remote');
+        }
+      }
+      // 页面初始化完成显式置顶，避免浏览器滚动偏移带回刷新前位置
+      try { window.scrollTo(0, 0); } catch (_) {}
+      if (this.$nextTick) this.$nextTick(() => { try { window.scrollTo(0, 0); } catch (_) {} });
+      // 按需加载刷新后恢复标签页对应的数据
+      setTimeout(() => this._loadCurrentTabData(), 1500);
+    },
+
+    startTransport() {
+      if (this.transport) this.transport.disconnect();
+      this._clearRemoteTimeoutWatch();
+      const callbacks = {
+        onConnState: (phase, text, nodeLabel) => {
+          this.connPhase = phase;
+          this.connText = text;
+          if (nodeLabel !== undefined) this.activeNodeLabel = nodeLabel;
+          if (phase === 'connected' && this.transportMode === 'LOCAL') {
+            this.deviceOnline = true;
+          }
+          if (phase === 'connected' || phase === 'error' || phase === 'auth_error' || phase === 'key_error' || phase === 'crypto_unavailable' || phase === 'offline' || phase === 'unconfigured') {
+            this.pending.pairSave = false;
+          }
+          if (phase === 'connected') {
+            this.pairingCheckError = '';
+            setTimeout(() => {
+              this.refreshStats();
+              if (this.tab === 'library') {
+                this.loadLocalDir(this.currentParentId);
+                this.refreshDownloads();
+              } else if (this.tab === 'schedules') {
+                this.loadScheduleState();
+              }
+            }, 500);
+          }
+          if (phase === 'auth_error' || phase === 'key_error') {
+            this.deviceOnline = false;
+            this.pairingCheckError = text || '认证或密钥校验失败，请重新配对';
+            // 切换握手过渡中不误弹配对配置弹窗，仅在顶栏/遮罩展示过渡提示
+            if (!this.switchingHandshake) {
+              this.pairingOpen = true;
+              this.pairingFormExpanded = true;
+            }
+            this.toast(this.pairingCheckError);
+          } else if (phase === 'error' || (phase === 'reconnecting' && text && text.includes('·'))) {
+            this.pairingCheckError = text;
+          }
+          this._updateRemoteTimeoutWatch();
+        },
+        onOnline: (payload) => {
+          this.deviceOnline = !!(payload && payload.online);
+        },
+        onStatus: (snapshot) => {
+          if (snapshot) {
+            this.status = Object.assign({}, this.status, snapshot);
+            if (!Array.isArray(this.status.roles)) this.status.roles = [];
+            if (!this.status.todayRoleMinutes || typeof this.status.todayRoleMinutes !== 'object' || Array.isArray(this.status.todayRoleMinutes)) {
+              this.status.todayRoleMinutes = {};
+            }
+            this.ensureStatsRoleFilterValid();
+            if (typeof snapshot.customModeName === 'string') {
+              this.customModeName = snapshot.customModeName.trim().slice(0, 8) || '自定义';
+              if (this.scheduleState) this.scheduleState.customModeName = this.customModeName;
+            }
+            // 自动记忆播放端上报的最新局域网直连地址（路由器重分配 IP 后自动更新）
+            const reportedLan = snapshot.health && (snapshot.health.lanUrl || snapshot.health.localWebUrl);
+            if (reportedLan && String(reportedLan).trim()) {
+              const savedLan = window.XuntingTransport.saveLanUrl(reportedLan);
+              if (savedLan) {
+                this.savedLanUrl = savedLan;
+                this.pairForm.lan = savedLan;
+              }
+            }
+            // 仅更新全局每日目标；绝不覆盖当前角色筛选态下的角色目标分母
+            const settingsSnap = snapshot.settings || {};
+            const rawGlobal = settingsSnap.globalDailyTargetMinutes != null
+              ? settingsSnap.globalDailyTargetMinutes
+              : settingsSnap.dailyTargetMinutes;
+            const serverGlobalTarget = Number(rawGlobal);
+            if (Number.isFinite(serverGlobalTarget) && serverGlobalTarget >= 5 && serverGlobalTarget <= 600 && !this.pending.saveGoal) {
+              this.setGlobalDailyTarget(Math.round(serverGlobalTarget));
+            }
+            if (!this.deviceOnline && this.transportMode === 'LOCAL') {
+              this.deviceOnline = true;
+            }
+            this.saveStatusCacheThrottled();
+            this.finishBoot();
+            this._finishModeSwitchingIfRestored();
+          }
+        },
+        onSchedules: (snapshot) => {
+          this.applyScheduleSnapshot(snapshot, true);
+          this.finishBoot();
+          this._finishModeSwitchingIfRestored();
+        }
+      };
+
+      if (this.transportMode === 'LOCAL') {
+        this.transport = new window.XuntingTransport.LocalHttpTransport(this.pairForm.pin, callbacks);
+      } else {
+        this.transport = new window.XuntingTransport.MqttTransport(this.pairForm, callbacks);
+        this._updateRemoteTimeoutWatch();
+      }
+      this.transport.connect();
+      setTimeout(() => this.loadScheduleState(), 1500);
+    },
+
+    toast(msg) {
+      this.toastText = msg;
+      clearTimeout(this.toastTimer);
+      this.toastTimer = setTimeout(() => { this.toastText = ''; }, 2600);
+    },
+
+    async cmd(action, payload, silent) {
+      this.lastCmdError = null;
+      if (!this.transport) {
+        this.lastCmdError = new Error('尚未配对设备');
+        if (!silent) this.toast('请先点击顶部「配对状态」完成设备配对');
+        return null;
+      }
+      try {
+        return await this.transport.sendCommand(action, payload);
+      } catch (e) {
+        this.lastCmdError = e;
+        if (!silent) {
+          if (String(e.message).includes('PIN_INVALID')) {
+            this.toast('PIN 码不匹配，请在配对抽屉中核对 PIN 码');
+          } else {
+            this.toast('操作失败：' + (e.message || '网络异常'));
+          }
+        }
+        return null;
+      }
+    },
+
+    isPending(key) {
+      return !!this.pending[key];
+    },
+
+    async runCmd(key, action, payload, opts) {
+      const options = opts || {};
+      if (this.pending[key]) return null;
+      this.pending[key] = true;
+      try {
+        this.lastCmdError = null;
+        const res = await this.cmd(action, payload, options.silent);
+        if (!this.lastCmdError && options.success) this.toast(options.success);
+        return res;
+      } finally {
+        this.pending[key] = false;
+      }
+    },
+
+    switchTab(nextTab) {
+      const valid = ['player', 'schedules', 'library', 'stats'];
+      this.tab = valid.includes(nextTab) ? nextTab : 'player';
+      this.persistActiveTab();
+      try { window.scrollTo(0, 0); } catch (_) {}
+      this._loadCurrentTabData();
+    },
+
+    // ==================== 多孩角色辅助（门禁：roles.length >= 2） ====================
+
+    childRoles() {
+      const list = this.status && this.status.roles;
+      return Array.isArray(list) ? list : [];
+    },
+
+    isMultiRoleEnabled() {
+      return this.childRoles().length >= 2;
+    },
+
+    roleById(id) {
+      const clean = String(id == null ? '' : id);
+      if (!clean) return null;
+      return this.childRoles().find((r) => r && String(r.id) === clean) || null;
+    },
+
+    normalizeRoleIds(ids) {
+      if (!Array.isArray(ids)) return [];
+      const out = [];
+      ids.forEach((raw) => {
+        const s = String(raw == null ? '' : raw).trim();
+        if (s && !out.includes(s)) out.push(s);
+      });
+      return out;
+    },
+
+    validRolesForIds(ids) {
+      return this.normalizeRoleIds(ids).map((id) => this.roleById(id)).filter(Boolean);
+    },
+
+    todayRoleMinutesOf(role) {
+      const map = (this.status && this.status.todayRoleMinutes) || {};
+      const key = role && role.id != null ? String(role.id) : '';
+      const value = key ? Number(map[key]) : 0;
+      return Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+    },
+
+    roleDailyTargetMinutes(role) {
+      const n = Math.round(Number(role && role.dailyTargetMinutes) || 0);
+      if (n >= 5 && n <= 600) return n;
+      if (n > 0) return n;
+      return Math.max(5, Number(this.globalDailyTargetMinutes) || Number(this.statsDailyGoalMin) || 60);
+    },
+
+    roleTodayProgressPercent(role) {
+      const target = Math.max(1, this.roleDailyTargetMinutes(role));
+      const minutes = this.todayRoleMinutesOf(role);
+      return Math.min(100, Math.round((minutes / target) * 100));
+    },
+
+    openRoleTodayStats(role) {
+      if (!role) return;
+      const id = String(role.id == null ? '' : role.id).trim();
+      this.switchTab('stats');
+      if (id) this.selectStatsRoleFilter(id);
+    },
+
+    stepRoleBadges(step) {
+      return this.validRolesForIds(step && step.roleIds);
+    },
+
+    stepRoleBarColors(step) {
+      if (!this.isMultiRoleEnabled()) return [];
+      const roles = this.stepRoleBadges(step);
+      if (!roles.length) return [];
+      const toColor = (r) => (r && r.colorHex) || '#6B8E9B';
+      if (roles.length <= 4) return roles.map(toColor);
+      return roles.slice(0, 3).map(toColor).concat('#9AA5B1');
+    },
+
+    showStepRoleTip(step) {
+      const roles = this.stepRoleBadges(step);
+      if (!roles.length) return;
+      const names = roles.map((r) => (r && r.name) || '未命名');
+      this.toast('听众角色：' + names.join('、'));
+    },
+
+    recordValidRoles(rec) {
+      return this.validRolesForIds(rec && rec.roleIds);
+    },
+
+    roleFilterOptions() {
+      const opts = [{ id: 'ALL', label: '全部', colorHex: '' }];
+      this.childRoles().forEach((r) => {
+        if (r && r.id) opts.push({ id: String(r.id), label: r.name || '未命名', colorHex: r.colorHex || '#6B8E9B' });
+      });
+      return opts;
+    },
+
+    ensureStatsRoleFilterValid() {
+      const filter = String(this.statsRoleFilter || 'ALL');
+      if (filter === 'ALL') {
+        this.statsRoleFilter = 'ALL';
+        return;
+      }
+      if (!this.isMultiRoleEnabled()) {
+        this.statsRoleFilter = 'ALL';
+        return;
+      }
+      if (!this.childRoles().some((r) => r && String(r.id) === filter)) {
+        this.statsRoleFilter = 'ALL';
+      }
+    },
+
+    activeStatsRoleId() {
+      const filter = String(this.statsRoleFilter || 'ALL');
+      if (filter === 'ALL' || !this.isMultiRoleEnabled()) return '';
+      return this.roleById(filter) ? filter : '';
+    },
+
+    activeStatsRole() {
+      const id = this.activeStatsRoleId();
+      return id ? this.roleById(id) : null;
+    },
+
+    setGlobalDailyTarget(value) {
+      const n = Math.round(Number(value));
+      if (!Number.isFinite(n) || n < 5 || n > 600) return;
+      this.globalDailyTargetMinutes = n;
+      this.statsDailyGoalMin = n;
+      this.statsDailyGoalDraft = n;
+      if (this.status && this.status.settings) {
+        this.status.settings.dailyTargetMinutes = n;
+        this.status.settings.globalDailyTargetMinutes = n;
+      }
+    },
+
+    activeStatsDailyTarget() {
+      const role = this.activeStatsRole();
+      if (role) {
+        const roleId = String(role.id);
+        const direct = Math.round(Number(role.dailyTargetMinutes) || 0);
+        if (direct >= 5 && direct <= 600) return direct;
+        const cache = this._statsTargetCache && this._statsTargetCache[roleId];
+        if (Number.isFinite(cache) && cache >= 5 && cache <= 600) return Math.round(cache);
+        const fromStats = this._statsAppliedFilter === roleId
+          ? Math.round(Number(this.stats && this.stats.dailyTargetMinutes) || 0)
+          : 0;
+        if (fromStats >= 5 && fromStats <= 600) return fromStats;
+        if (direct > 0) return direct;
+      }
+      const globalCandidates = [
+        this.globalDailyTargetMinutes,
+        this.stats && this.stats.globalDailyTargetMinutes,
+        this.statsDailyGoalMin,
+        this.status && this.status.settings && this.status.settings.globalDailyTargetMinutes,
+        this.status && this.status.settings && this.status.settings.dailyTargetMinutes
+      ];
+      for (const raw of globalCandidates) {
+        const n = Math.round(Number(raw) || 0);
+        if (n >= 5 && n <= 600) return n;
+      }
+      return 60;
+    },
+
+    statsTodayTargetLabel() {
+      const role = this.activeStatsRole();
+      return role ? ((role.name || '角色') + '每日目标') : '全局每日目标';
+    },
+
+    statsRoleRequestPayload() {
+      const filter = this.statsRoleFilter;
+      return filter && filter !== 'ALL' ? { roleId: filter } : {};
+    },
+
+    // ==================== 网盘凭证失效主动告警 ====================
+
+    expiredCloudProviders() {
+      const health = this.status && this.status.health;
+      return health && Array.isArray(health.expiredCloudProviders) ? health.expiredCloudProviders : [];
+    },
+
+    hasExpiredCloudProvider() {
+      return this.expiredCloudProviders().length > 0;
+    },
+
+    expiredCloudAlertText() {
+      const names = this.expiredCloudProviders()
+        .map((p) => String((p && (p.label || p.provider)) || '').trim())
+        .filter(Boolean);
+      const who = names.length ? names.join('、') : '网盘';
+      return who + '凭证失效，请在旧手机端重新扫码登录';
+    },
+
+    expiredCloudReasonText() {
+      return this.expiredCloudProviders()
+        .filter((p) => p && p.reason)
+        .map((p) => {
+          const name = String(p.label || p.provider || '网盘').trim() || '网盘';
+          return name + '：' + String(p.reason).trim();
+        })
+        .join('；');
+    },
+
+    cloudServiceLabel() {
+      if (this.hasExpiredCloudProvider()) return '凭证失效';
+      return this.status && this.status.health && this.status.health.openListAlive ? '运行中' : '未启动';
+    },
+
+    cloudServiceStyle() {
+      if (this.hasExpiredCloudProvider()) return 'color:var(--danger)';
+      return this.status && this.status.health && this.status.health.openListAlive ? 'color:var(--primary)' : 'color:var(--muted)';
+    },
+
+    // ==================== 配对状态、双向一键跳转与同网防呆软警告 ====================
+
+    isPaired() {
+      return this.transportMode === 'LOCAL' || !!(this.pairForm.d && this.pairForm.k);
+    },
+
+    connUiState() {
+      return window.XuntingTransport.deriveConnectionUiState(
+        this.transportMode,
+        this.connPhase,
+        this.deviceOnline,
+        this.activeNodeLabel,
+        this.isPaired()
+      );
+    },
+
+    isControlsDisabled() {
+      return this.connUiState().controlsDisabled;
+    },
+
+    pairingStateClass() {
+      if (this.switchingHandshake) return 'warn';
+      const lv = this.connUiState().level;
+      if (lv === 'ok') return 'online';
+      if (lv === 'warn') return 'warn';
+      if (lv === 'error') return 'error';
+      return 'offline';
+    },
+
+    pairingLabel() {
+      if (this.switchingHandshake) return '切换中…';
+      return this.connUiState().label;
+    },
+
+    maskedAesKey() {
+      const k = this.pairForm.k || '';
+      if (!k) return '未配置';
+      if (k.length < 10) return '已填写';
+      return k.slice(0, 4) + '••••' + k.slice(-4) + ' (AES-256)';
+    },
+
+    pairingNodeText() {
+      if (this.transportMode === 'LOCAL') {
+        return this.activeNodeLabel || '局域网直连';
+      }
+      const node = String(this.activeNodeLabel || '').trim();
+      if (node) return node;
+      const text = String(this.connText || '').trim();
+      return text.replace(/^已连接\s*/, '') || '未连接';
+    },
+
+    // ==================== 播放端环境与声音输出（顶栏单行紧凑展示 + 配对弹窗详情） ====================
+
+    _deviceEnvCode() {
+      const raw = String((this.status && this.status.deviceEnv) || '').trim().toUpperCase();
+      return ['HOME_WIFI', 'OUTSIDE_WIFI', 'CELLULAR', 'WIFI_UNSET', 'OFFLINE'].includes(raw) ? raw : '';
+    },
+
+    isDeviceOutside() {
+      const env = this._deviceEnvCode();
+      return env === 'CELLULAR' || env === 'OUTSIDE_WIFI';
+    },
+
+    deviceEnvShort() {
+      switch (this._deviceEnvCode()) {
+        case 'HOME_WIFI': return '在家(WIFI)';
+        case 'CELLULAR': return '外出(流量)';
+        case 'OUTSIDE_WIFI': return '外出(Wi-Fi)';
+        case 'WIFI_UNSET': return 'Wi-Fi(未设家)';
+        default: return '';
+      }
+    },
+
+    _truncateDeviceName(name, limit) {
+      const text = String(name || '').trim();
+      if (!text) return '';
+      const max = Number(limit) > 0 ? Number(limit) : 6;
+      return text.length > max ? text.slice(0, max) + '…' : text;
+    },
+
+    audioOutputShort() {
+      const type = String((this.status && this.status.audioOutputType) || '').trim().toUpperCase();
+      const shortName = this._truncateDeviceName(this.status && this.status.audioOutputDeviceName, 6);
+      const withName = (base) => (shortName ? `${base}(${shortName})` : base);
+      switch (type) {
+        case 'BLUETOOTH_SPEAKER': return withName('蓝牙音箱');
+        case 'BLUETOOTH_HEADPHONES': return withName('蓝牙耳机');
+        case 'WIRED_HEADSET': return '有线耳机';
+        case 'PHONE_SPEAKER': return '手机外放';
+        default: return '';
+      }
+    },
+
+    topbarNodeShort() {
+      if (this.transportMode === 'LOCAL') return '局域网';
+      const label = String(this.activeNodeLabel || '').trim();
+      if (!label) return '';
+      if (label.includes('国际')) return 'EMQX国际';
+      if (label.startsWith('私有')) return '私有EMQX';
+      if (label.includes('EMQX') || label.includes('节点') || label.includes('公共池')) return 'EMQX';
+      return label;
+    },
+
+    topbarSummaryTail() {
+      return [this.audioOutputShort(), this.topbarNodeShort()].filter(Boolean).join(' · ');
+    },
+
+    hasDeviceSummary() {
+      if (this.switchingHandshake) return false;
+      const ui = this.connUiState();
+      if (ui.level !== 'ok' || ui.controlsDisabled) return false;
+      return !!(this.deviceEnvShort() || this.audioOutputShort());
+    },
+
+    deviceEnvDetailText() {
+      const env = this._deviceEnvCode();
+      const parts = [];
+      const ssid = String((this.status && this.status.currentWifiSsid) || '').trim();
+      const subnet = String((this.status && this.status.currentSubnet) || '').trim();
+      if (ssid) parts.push(ssid);
+      if (subnet) parts.push(subnet);
+      const detail = parts.length ? ` (${parts.join(' / ')})` : '';
+      switch (env) {
+        case 'HOME_WIFI': return '在家 · 居家Wi-Fi' + detail;
+        case 'OUTSIDE_WIFI': return '外出 · 外部Wi-Fi' + detail;
+        case 'CELLULAR': return '外出 · 移动网络';
+        case 'WIFI_UNSET': return 'Wi-Fi · 未设居家' + detail;
+        case 'OFFLINE': return '未联网';
+        default: return '未上报';
+      }
+    },
+
+    audioOutputDetailText() {
+      const type = String((this.status && this.status.audioOutputType) || '').trim().toUpperCase();
+      const deviceName = String((this.status && this.status.audioOutputDeviceName) || '').trim();
+      const withName = (base) => (deviceName ? `${base} · ${deviceName}` : base);
+      switch (type) {
+        case 'BLUETOOTH_SPEAKER': return withName('蓝牙音箱');
+        case 'BLUETOOTH_HEADPHONES': return withName('蓝牙耳机');
+        case 'WIRED_HEADSET': return '有线耳机';
+        case 'PHONE_SPEAKER': return '手机外放';
+        default: {
+          const label = String((this.status && this.status.audioOutputLabel) || '').trim();
+          if (label) return deviceName ? `${label} · ${deviceName}` : label;
+          return '未上报';
+        }
+      }
+    },
+
+    canSetCurrentNetworkAsHome() {
+      const env = this._deviceEnvCode();
+      if (!['HOME_WIFI', 'OUTSIDE_WIFI', 'WIFI_UNSET'].includes(env)) return false;
+      const ui = this.connUiState();
+      return ui.level === 'ok' && !ui.controlsDisabled && !!this.transport;
+    },
+
+    async setCurrentNetworkAsHome() {
+      if (this.pending.setHomeNet) return null;
+      if (!this.canSetCurrentNetworkAsHome()) {
+        this.toast('播放端当前未连接 Wi-Fi，无法设为居家网络');
+        return null;
+      }
+      this.pending.setHomeNet = true;
+      try {
+        this.lastCmdError = null;
+        const wasConfigured = !!this.status.isHomeNetworkConfigured;
+        const data = await this.cmd('SET_CURRENT_NETWORK_AS_HOME', {}, true);
+        if (!data || this.lastCmdError) {
+          const msg = (this.lastCmdError && this.lastCmdError.message) || '设为居家网络失败';
+          this.toast(msg);
+          return null;
+        }
+        const patch = Object.assign({}, data);
+        if (typeof patch.isHomeNetworkConfigured !== 'boolean') patch.isHomeNetworkConfigured = true;
+        this.status = Object.assign({}, this.status, patch);
+        this.toast(wasConfigured ? '已更新居家网络' : '已将当前 Wi-Fi 设为居家网络');
+        // 后台静默拉取一次最新快照，失败不影响已合并结果
+        if (this.transport && typeof this.transport.sendCommand === 'function') {
+          this.transport.sendCommand('GET_STATUS', null)
+            .then((snap) => { if (snap) this.status = Object.assign({}, this.status, snap); })
+            .catch(() => {});
+        }
+        return patch;
+      } finally {
+        this.pending.setHomeNet = false;
+      }
+    },
+
+    /** 顶部「外出模式 / 居家模式」胶囊点击入口：已激活一侧不重复跳转，共用同一套安全切换逻辑 */
+    async switchTopMode(target) {
+      if (target === 'away') {
+        if (this.transportMode === 'MQTT') return;
+        await this.switchBackToRemote();
+        return;
+      }
+      if (target === 'home') {
+        if (this.transportMode === 'LOCAL') return;
+        await this.requestSwitchToLan();
+      }
+    },
+
+    /** 远程控制 -> 局域网直连：仅请求同源 /cdn-cgi/trace 核对公网出口 IP，绝不拦截 */
+    async requestSwitchToLan() {
+      if (this.lanSwitchChecking) return;
+      const targetUrl = String(this.savedLanUrl || this.pairForm.lan || '').trim();
+      if (!targetUrl) {
+        this.toast('尚未获取到播放端局域网地址，请确认播放端已开启局域网服务并连接过一次远程');
+        if (!this.pairingOpen && !this.isPaired()) this.openPairing();
+        return;
+      }
+      // 点击/触发后立即按目标模式展示轻量过渡遮罩并写入切换标记
+      this.beginModeSwitch('local');
+      this.lanSwitchChecking = true;
+      try {
+        const clientIp = await window.XuntingTransport.fetchClientPublicIp(2000);
+        const devicePublicIp = (this.status && this.status.health && this.status.health.publicIp) || '';
+        const verdict = window.XuntingTransport.evaluateLanSwitchCheck(clientIp, devicePublicIp);
+        if (verdict === 'MATCH') {
+          this.beginModeSwitch('local');
+          window.location.href = this.withModeTargetQuery(targetUrl, 'local');
+          return;
+        }
+        // 需要用户确认时先收起过渡遮罩，交给确认弹窗（确认后再进入切换遮罩）
+        this.finishModeSwitching();
+        this.lanSwitchConfirm = {
+          open: true,
+          kind: verdict,
+          targetUrl
+        };
+      } finally {
+        this.lanSwitchChecking = false;
+      }
+    },
+
+    cancelLanSwitchConfirm() {
+      this.lanSwitchConfirm = { open: false, kind: '', targetUrl: '' };
+      if (this.modeSwitchingMask && !this.switchingHandshake) {
+        this.finishModeSwitching();
+      }
+    },
+
+    confirmLanSwitch() {
+      const targetUrl = this.lanSwitchConfirm && this.lanSwitchConfirm.targetUrl;
+      this.lanSwitchConfirm = { open: false, kind: '', targetUrl: '' };
+      if (targetUrl) {
+        this.beginModeSwitch('local');
+        window.location.href = this.withModeTargetQuery(targetUrl, 'local');
+      }
+    },
+
+    /** 局域网直连 -> 切回远程控制：已有密钥直接带 #cfg= 跳转；缺密钥时经 POST /api/pairing 校验 PIN 换取 */
+    async switchBackToRemote() {
+      const remoteBase = String(
+        this.savedRemoteUrl || this.pairForm.pub || window.XuntingTransport.DEFAULT_REMOTE_URL
+      ).trim().replace(/\/+$/, '');
+      if (!remoteBase) {
+        this.toast('尚未配置公网控制页地址，请先在播放端「远程控制」填写公网地址，或通过公网地址扫码一次后自动记忆');
+        this.openPairing();
+        this.pairingFormExpanded = true;
+        return;
+      }
+      if (this.pairForm.d && this.pairForm.k) {
+        this._navigateToRemoteWithConfig(remoteBase, this.pairForm);
+        return;
+      }
+      // 本地尚无公网配对密钥时：若已有保存的 PIN，先尝试静默通过 POST /api/pairing 换取最新配对信息
+      const storedPin = String(this.pairForm.pin || '').trim();
+      if (storedPin) {
+        const applied = await this._tryFetchAndApplyLocalPairing(storedPin, remoteBase);
+        if (applied.ok) {
+          this._navigateToRemoteWithConfig(applied.remoteBase || remoteBase, this.pairForm);
+          return;
+        }
+      }
+      // 未存 PIN 或旧 PIN 已失效：弹窗提示输入 PIN 校验通过后再放行
+      this.remotePinPrompt = {
+        open: true,
+        pin: storedPin,
+        error: '',
+        busy: false,
+        remoteBase
+      };
+    },
+
+    cancelRemotePinPrompt() {
+      this.remotePinPrompt = { open: false, pin: '', error: '', busy: false, remoteBase: '' };
+    },
+
+    skipRemotePinAndOpen() {
+      const remoteBase = (this.remotePinPrompt && this.remotePinPrompt.remoteBase)
+        || String(this.savedRemoteUrl || this.pairForm.pub || window.XuntingTransport.DEFAULT_REMOTE_URL).trim().replace(/\/+$/, '');
+      this.cancelRemotePinPrompt();
+      if (!remoteBase) {
+        this.toast('尚未配置公网控制页地址，请先在播放端「远程控制」填写公网地址，或通过公网地址扫码一次后自动记忆');
+        this.openPairing();
+        this.pairingFormExpanded = true;
+        return;
+      }
+      this.beginModeSwitch('remote');
+      window.location.href = this.withModeTargetQuery(remoteBase + '/', 'remote');
+    },
+
+    async submitRemotePinPrompt() {
+      if (!this.remotePinPrompt || this.remotePinPrompt.busy) return;
+      const pin = String(this.remotePinPrompt.pin || '').trim();
+      if (!pin) {
+        this.remotePinPrompt.error = '请输入远程控制 PIN 码';
+        return;
+      }
+      this.remotePinPrompt.busy = true;
+      this.remotePinPrompt.error = '';
+      try {
+        const res = await this._tryFetchAndApplyLocalPairing(pin, this.remotePinPrompt.remoteBase);
+        if (!res.ok) {
+          this.remotePinPrompt.error = res.error === 'PIN_INVALID'
+            ? 'PIN 码不正确，请在播放端「系统设置 → 远程控制」查看'
+            : '无法从播放端获取配对信息，请稍后重试';
+          return;
+        }
+        const targetBase = res.remoteBase || this.remotePinPrompt.remoteBase;
+        this.cancelRemotePinPrompt();
+        this._navigateToRemoteWithConfig(targetBase, this.pairForm);
+      } finally {
+        if (this.remotePinPrompt) this.remotePinPrompt.busy = false;
+      }
+    },
+
+    async _tryFetchAndApplyLocalPairing(pin, fallbackRemoteBase) {
+      const res = await window.XuntingTransport.fetchLocalPairing(pin);
+      if (!res || !res.ok || !res.pairingUrl) {
+        return { ok: false, error: (res && res.error) || 'PAIRING_FETCH_FAILED' };
+      }
+      try {
+        const parsed = window.XuntingTransport.parsePairingInput(res.pairingUrl);
+        const lanFromServer = res.lanUrl || this.savedLanUrl || window.location.origin || '';
+        const remoteFromServer = String(res.remoteUrl || parsed.pub || fallbackRemoteBase || '').trim().replace(/\/+$/, '');
+        this.pairForm = window.XuntingTransport.normalizeConfig({
+          ...this.pairForm,
+          ...parsed,
+          pin: pin || parsed.pin,
+          lan: lanFromServer || parsed.lan,
+          pub: remoteFromServer || this.pairForm.pub
+        });
+        window.XuntingTransport.saveConfig(this.pairForm);
+        if (this.pairForm.lan) this.savedLanUrl = window.XuntingTransport.saveLanUrl(this.pairForm.lan);
+        if (this.pairForm.pub) this.savedRemoteUrl = window.XuntingTransport.saveRemoteUrl(this.pairForm.pub);
+        return { ok: true, remoteBase: remoteFromServer || fallbackRemoteBase };
+      } catch (_) {
+        return { ok: false, error: 'PAIRING_PARSE_FAILED' };
+      }
+    },
+
+    _navigateToRemoteWithConfig(remoteBase, cfg) {
+      const cleanBase = String(remoteBase || '').trim().replace(/\/+$/, '');
+      if (!cleanBase) return;
+      this.beginModeSwitch('remote');
+      const remoteUrl = cleanBase + '/';
+      if (cfg && cfg.d && cfg.k) {
+        const cfgWithAddresses = {
+          ...cfg,
+          lan: this.savedLanUrl || cfg.lan || window.location.origin,
+          pub: cleanBase
+        };
+        const hash = window.XuntingTransport.encodePairingHash(cfgWithAddresses);
+        if (hash) {
+          window.location.href = this.withModeTargetQuery(remoteUrl + hash, 'remote');
+          return;
+        }
+      }
+      window.location.href = this.withModeTargetQuery(remoteUrl, 'remote');
+    },
+
+    openPairing() {
+      this.pairingOpen = true;
+      if (this.connPhase === 'auth_error' || this.connPhase === 'key_error' || this.connPhase === 'crypto_unavailable' || this.connPhase === 'error') {
+        this.pairingCheckError = this.connText;
+      } else if (this.connPhase === 'connected') {
+        this.pairingCheckError = '';
+      } else if (this.transport && this.transport.lastDisconnectDetail) {
+        this.pairingCheckError = this.transport.lastDisconnectDetail;
+      }
+      const lv = this.connUiState().level;
+      if (!this.isPaired() || lv === 'error' || lv === 'offline') this.pairingFormExpanded = true;
+    },
+
+    closePairing() {
+      this.stopQrScan();
+      this.pairingOpen = false;
+      this.pairingFormExpanded = false;
+    },
+
+    async checkPairingConnection() {
+      if (this.checkingPairing) return;
+      if (!this.transport) {
+        this.pairingCheckError = '尚未配对，请先扫码或填写连接参数';
+        this.toast(this.pairingCheckError);
+        return;
+      }
+      if (typeof this.transport.isConnecting === 'function' && this.transport.isConnecting()) {
+        this.pairingCheckError = '节点正在握手连接中，请等待连接完成（不中断当前握手）';
+        this.toast(this.pairingCheckError);
+        return;
+      }
+      if (typeof this.transport.isConnected === 'function' && !this.transport.isConnected()) {
+        this.pairingCheckError = this.transport.lastDisconnectDetail || this.connText || '尚未连接到远程节点';
+        this.toast('尚未连通：' + this.pairingCheckError);
+        return;
+      }
+      this.checkingPairing = true;
+      this.pairingCheckError = '';
+      let timer = null;
+      try {
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('检测超时（8 秒无响应）')), 8000);
+        });
+        const probe = this.transport.sendCommand('GET_SCHEDULE_STATE', {});
+        probe.catch(() => {});
+        const res = await Promise.race([probe, timeout]);
+        this.applyScheduleSnapshot(res, false);
+        this.toast('连接正常：设备已响应');
+      } catch (e) {
+        this.pairingCheckError = e.message || '检测失败';
+        this.toast('连接检测失败：' + this.pairingCheckError);
+      } finally {
+        if (timer) clearTimeout(timer);
+        this.checkingPairing = false;
+      }
+    },
+
+    // ==================== Tab 2: 排课（三模式） ====================
+
+    async loadScheduleState() {
+      const d = await this.cmd('GET_SCHEDULE_STATE', {}, true);
+      if (d) this.applyScheduleSnapshot(d, false);
+    },
+
+    /**
+     * 应用统一排课快照（GET_SCHEDULE_STATE 与 SSE/MQTT schedules 同构）。
+     * 推送更新只做只读渲染，绝不回发写指令。
+     */
+    applyScheduleSnapshot(d, fromPush) {
+      if (!d) return;
+      d.plans = d.plans || [];
+      d.slots = d.slots || [];
+      d.folders = d.folders || [];
+      if (typeof d.customModeName === 'string') {
+        this.customModeName = d.customModeName.trim().slice(0, 8) || '自定义';
+      }
+      d.customModeName = this.customModeName;
+      if (this.status) this.status.customModeName = this.customModeName;
+      const rawWeekdays = d.weekdays || {};
+      d.weekdays = Object.assign({}, rawWeekdays, {
+        SCHOOL_DAY: (Number(rawWeekdays.SCHOOL_DAY) || 0) & 127,
+        REST_DAY: (Number(rawWeekdays.REST_DAY) || 0) & 127,
+        CUSTOM: (Number(rawWeekdays.CUSTOM) || 0) & 127,
+        LONG_HOLIDAY: rawWeekdays.LONG_HOLIDAY == null ? 127 : (Number(rawWeekdays.LONG_HOLIDAY) || 0) & 127
+      });
+      // 服务端步骤嵌套在时间槽里返回，补上父级 slotId 供保存/更新使用；roleIds 缺省回退 []
+      d.slots.forEach((slot) => {
+        if (Array.isArray(slot.steps)) {
+          slot.steps.forEach((step) => {
+            step.slotId = Number(slot.id);
+            step.roleIds = this.normalizeRoleIds(step.roleIds);
+          });
+        }
+      });
+
+      if (!this.schedModeInitialized) {
+        let mode = d.activeModeToday;
+        if (!['SCHOOL_DAY', 'REST_DAY', 'CUSTOM', 'LONG_HOLIDAY'].includes(mode)) {
+          const dayBit = 1 << ((new Date().getDay() + 6) % 7);
+          if (d.control && d.control.isLongHoliday) mode = 'LONG_HOLIDAY';
+          else if (((d.weekdays.SCHOOL_DAY || 0) & dayBit) !== 0) mode = 'SCHOOL_DAY';
+          else if (((d.weekdays.REST_DAY || 0) & dayBit) !== 0) mode = 'REST_DAY';
+          else if (((d.weekdays.CUSTOM || 0) & dayBit) !== 0) mode = 'CUSTOM';
+          else mode = 'SCHOOL_DAY';
+        }
+        this.schedMode = mode;
+        this.schedModeInitialized = true;
+      }
+
+      if (fromPush) {
+        const hasStep = (id) => d.slots.some((s) =>
+          (s.steps || []).some((st) => Number(st.id) === Number(id)));
+        const hasSlot = (id) => d.slots.some((s) => Number(s.id) === Number(id));
+        if (this.stepEditOpen && !hasStep(this.stepEditDraft.id)) {
+          this.stepEditOpen = false;
+          this.stepPreview = null;
+          this.toast('该步骤已被远程删除');
+        }
+        if (this.slotEditOpen && !hasSlot(this.slotEditDraft.id)) {
+          this.slotEditOpen = false;
+          this.toast('该时间槽已被远程删除');
+        }
+        if (this.planEditOpen && !d.plans.some((p) => Number(p.id) === Number(this.planEditPlanId))) {
+          this.planEditOpen = false;
+          this.planEditDraft = null;
+          this.planEditPlanId = 0;
+          this.planEditStepId = 0;
+          this.toast('该计划已被远程删除');
+        }
+        if (this.copySlotTarget && !hasSlot(this.copySlotTarget.id)) {
+          this.copySlotTarget = null;
+        }
+        if (this.planTrackPickerOpen && !d.plans.some((p) => Number(p.id) === Number(this.planTrackPickerPlanId))) {
+          this.planTrackPickerOpen = false;
+          this.toast('该计划已被远程删除');
+        }
+        if (this.planFolderPickerOpen && this.planSourceChangePlanId &&
+            !d.plans.some((p) => Number(p.id) === Number(this.planSourceChangePlanId))) {
+          this.closePlanFolderPicker();
+          this.toast('该计划已被远程删除');
+        }
+        if (this.addStepForSlotId && !hasSlot(this.addStepForSlotId)) {
+          this.addStepForSlotId = 0;
+        }
+      }
+
+      const active = document.activeElement;
+      const activeTag = active && active.tagName ? active.tagName : '';
+      const isEditingInput = activeTag === 'INPUT' || activeTag === 'TEXTAREA' ||
+        activeTag === 'SELECT' || !!(active && active.isContentEditable);
+      const activeCard = isEditingInput && active.closest ? active.closest('[id^="plan_card_"]') : null;
+      const activePlanId = activeCard ? Number(String(activeCard.id).replace('plan_card_', '')) : 0;
+      const oldPlans = new Map((this.scheduleState.plans || []).map((p) => [Number(p.id), p]));
+
+      d.plans.forEach((p) => {
+        p.cursorInput = (p.cursorIndex || 0) + 1;
+        p.dayInput = (p.ebbinghausDayIndex || 0) + 1;
+        p.targetType = p.targetType || 'FOLDER';
+        p.rangeStartInput = Math.max(1, Number(p.rangeStart) || 1);
+        p.rangeEndInput = Math.max(1, Number(p.rangeEnd) || Number(p.totalTrackCount) || 1);
+        p.selectedCount = (p.trackIds || []).length;
+        const mp = this.planModeParams(p);
+        p.ebDailyNewInput = String(mp.dailyNew);
+        p.ebIntervalsInput = (mp.intervals || []).join(', ');
+        p.ebReviewRepeatInput = String(mp.reviewRepeat);
+        p.ebNewRepeatInput = String(mp.newRepeat == null ? 1 : mp.newRepeat);
+        // 正在输入的当前计划：保留未提交的输入草稿，仅更新底层其他字段
+        const old = oldPlans.get(Number(p.id));
+        if (Number(p.id) === activePlanId && old) {
+          p.cursorInput = old.cursorInput;
+          p.dayInput = old.dayInput;
+          p.ebDailyNewInput = old.ebDailyNewInput;
+          p.ebIntervalsInput = old.ebIntervalsInput;
+          p.ebReviewRepeatInput = old.ebReviewRepeatInput;
+          p.ebNewRepeatInput = old.ebNewRepeatInput;
+          if (old.windowSize !== undefined) p.windowSize = old.windowSize;
+          if (old.stepSize !== undefined) p.stepSize = old.stepSize;
+          if (old.advanceEveryNDays !== undefined) p.advanceEveryNDays = old.advanceEveryNDays;
+          if (old.oldTrackRepeat !== undefined) p.oldTrackRepeat = old.oldTrackRepeat;
+          if (old.newTrackRepeat !== undefined) p.newTrackRepeat = old.newTrackRepeat;
+        }
+      });
+
+      this.scheduleState = d;
+      this.folders = d.folders;
+      this.albums = [];
+      this.profiles = [];
+      this.schedules = [];
+      this.saveScheduleCacheThrottled();
+    },
+
+    parsePlanModeRaw(raw) {
+      if (!raw) return {};
+      try {
+        const obj = JSON.parse(raw);
+        return obj && typeof obj === 'object' ? obj : {};
+      } catch (e) {
+        return {};
+      }
+    },
+
+    planModeParams(p) {
+      const obj = this.parsePlanModeRaw(p && p.modeParamsJson);
+      const clamp = (v, fallback) => Math.max(1, Number(v) || fallback || 1);
+      const intervals = Array.isArray(obj.intervals)
+        ? obj.intervals.map((v) => Number(v)).filter((v) => Number.isFinite(v) && v > 0)
+        : [];
+      return {
+        dailyNew: clamp(obj.dailyNew, 1),
+        intervals: intervals.length ? Array.from(new Set(intervals)).sort((a, b) => a - b) : [1, 2, 4, 7, 15],
+        reviewRepeat: clamp(obj.reviewRepeat, 1),
+        newRepeat: obj.newRepeat == null ? 1 : clamp(obj.newRepeat, 1),
+        targetRounds: Math.min(99, Math.max(1, Number(obj.targetRounds) || 1)),
+        resumeRewindSec: Math.min(600, Math.max(3, Number(obj.resumeRewindSec) || 3))
+      };
+    },
+
+    parseIntervalsInput(raw) {
+      const values = String(raw == null ? '' : raw)
+        .split(/[,，\s]+/)
+        .map((v) => Number(v))
+        .filter((v) => Number.isFinite(v) && v > 0);
+      const unique = Array.from(new Set(values)).sort((a, b) => a - b);
+      return unique.length ? unique : [1, 2, 4, 7, 15];
+    },
+
+    async saveEbbinghausParams(p) {
+      const base = this.parsePlanModeRaw(p.modeParamsJson);
+      base.dailyNew = Math.max(1, Number(p.ebDailyNewInput) || 1);
+      base.intervals = this.parseIntervalsInput(p.ebIntervalsInput);
+      base.reviewRepeat = Math.max(1, Number(p.ebReviewRepeatInput) || 1);
+      base.newRepeat = Math.max(1, Number(p.ebNewRepeatInput) || 1);
+      await this.cmd('UPSERT_PLAN', { id: p.id, modeParamsJson: JSON.stringify(base) });
+      await this.loadScheduleState();
+    },
+
+    isSchedulePaused() { return !!this.scheduleState.control.isPaused; },
+
+    scheduleBadge() {
+      const c = this.scheduleState.control || {};
+      if (c.isPaused) return c.pausedUntilEpochSec ? '已暂停排课（到点自动恢复）' : '已暂停排课';
+      if (c.isLongHoliday) return '长假期接管中';
+      const m = this.scheduleState.activeModeToday;
+      if (m === 'SCHOOL_DAY' || m === 'REST_DAY' || m === 'CUSTOM') {
+        return '自动运行 · 今日' + this.modeLabel(m);
+      }
+      if (m === 'LONG_HOLIDAY') return '长假期接管中';
+      return '今日无排课';
+    },
+
+    scheduleNextLabel() {
+      const next = this.scheduleState && this.scheduleState.nextAlarmAt;
+      return next ? ('下一场：' + this.formatDateTime(next)) : '下一场：暂无';
+    },
+
+    async setSchedulePaused(paused, seconds) {
+      if (this.pending.schedulePause) return;
+      this.pending.schedulePause = true;
+      try {
+        const until = paused && Number(seconds) > 0 ? Math.floor(Date.now() / 1000) + Number(seconds) : null;
+        await this.cmd('SET_SCHEDULE_PAUSED', { isPaused: paused, pausedUntilEpochSec: until });
+        if (this.lastCmdError) return;
+        await this.loadScheduleState();
+        this.toast(paused ? '已暂停排课' : '已恢复排课');
+      } finally {
+        this.pending.schedulePause = false;
+      }
+    },
+
+    nextOccurrenceEpoch(hour, minute) {
+      const now = new Date();
+      const target = new Date(now.getFullYear(), now.getMonth(), now.getDate(), hour, minute, 0, 0);
+      if (target.getTime() <= now.getTime()) target.setDate(target.getDate() + 1);
+      return Math.floor(target.getTime() / 1000);
+    },
+
+    openPauseTimeWheel() {
+      const now = new Date();
+      this.timeWheelHour = now.getHours();
+      this.timeWheelMinute = Math.ceil(now.getMinutes() / 5) * 5 % 60;
+      this.timeWheelOnConfirm = (value) => {
+        const parts = String(value).split(':').map(Number);
+        const target = this.nextOccurrenceEpoch(parts[0], parts[1]);
+        this.setSchedulePaused(true, Math.max(60, target - Math.floor(Date.now() / 1000)));
+      };
+      this.timeWheelOpen = true;
+      this.$nextTick(() => {
+        if (this.$refs.hourScroller) this.$refs.hourScroller.scrollTop = this.timeWheelHour * 44;
+        if (this.$refs.minuteScroller) this.$refs.minuteScroller.scrollTop = (this.timeWheelMinute / 5) * 44;
+      });
+    },
+
+    openPauseDurationWheel(kind) {
+      const isDays = kind === 'days';
+      const options = [];
+      if (isDays) {
+        for (let d = 1; d <= 7; d++) options.push({ value: d * 86400, label: d + ' 天' });
+      } else {
+        for (let h = 1; h <= 23; h++) options.push({ value: h * 3600, label: h + ' 小时' });
+      }
+      this.wheelTitle = isDays ? '暂停几天' : '暂停几小时';
+      this.wheelHint = '';
+      this.wheelOptions = options;
+      this.wheelSelectedIdx = 0;
+      this.wheelOnConfirm = (value) => this.setSchedulePaused(true, Number(value));
+      this.wheelOpen = true;
+      this.$nextTick(() => {
+        if (this.$refs.wheelScroller) this.$refs.wheelScroller.scrollTop = 0;
+      });
+    },
+
+    openPauseSheet() {
+      this.pauseSheetOpen = true;
+    },
+
+    pauseForever() {
+      this.pauseSheetOpen = false;
+      this.setSchedulePaused(true, 0);
+    },
+
+    pauseToTime() {
+      this.pauseSheetOpen = false;
+      this.openPauseTimeWheel();
+    },
+
+    pauseHours() {
+      this.pauseSheetOpen = false;
+      this.openPauseDurationWheel('hours');
+    },
+
+    pauseDays() {
+      this.pauseSheetOpen = false;
+      this.openPauseDurationWheel('days');
+    },
+
+    openScheduleVolWheel(kind) {
+      const isHeadset = kind === 'headset';
+      const settings = (this.status && this.status.settings) || {};
+      const max = isHeadset
+        ? Math.min(100, Math.max(10, Number(settings.headsetMaxVol) || 45))
+        : 100;
+      const current = isHeadset
+        ? Number(settings.scheduleHeadsetVol == null ? 60 : settings.scheduleHeadsetVol)
+        : Number(settings.speakerDefaultVol == null ? 50 : settings.speakerDefaultVol);
+      const options = [];
+      for (let v = 0; v <= max; v += 1) options.push({ value: v, label: v + '%' });
+      let idx = options.findIndex((o) => o.value === Math.round(current));
+      if (idx < 0) idx = 0;
+      this.wheelTitle = isHeadset ? '耳机音量上限' : '外放音量上限';
+      // 耳机安全上限提示收进耳机调节弹窗内部
+      this.wheelHint = isHeadset ? '耳机不超过系统设置里的安全上限。' : '';
+      this.wheelOptions = options;
+      this.wheelSelectedIdx = idx;
+      this.wheelOnConfirm = (v) => {
+        if (isHeadset) this.updateScheduleHeadsetVol(Number(v));
+        else this.updateScheduleSpeakerVol(Number(v));
+      };
+      this.wheelOpen = true;
+      this.$nextTick(() => {
+        if (this.$refs.wheelScroller) this.$refs.wheelScroller.scrollTop = idx * 44;
+      });
+    },
+
+    async updateScheduleSpeakerVol(vol) {
+      this.status.settings.speakerDefaultVol = vol;
+      await this.cmd('UPDATE_SETTINGS', { speakerDefaultVol: vol });
+      this.toast('排课外放音量已设为 ' + vol + '%');
+    },
+
+    async updateScheduleHeadsetVol(vol) {
+      this.status.settings.scheduleHeadsetVol = vol;
+      await this.cmd('UPDATE_SETTINGS', { scheduleHeadsetVol: vol });
+      this.toast('排课耳机音量已设为 ' + vol + '%');
+    },
+
+    async toggleLongHoliday() {
+      if (this.pending.longHoliday) return;
+      this.pending.longHoliday = true;
+      try {
+        const next = !this.scheduleState.control.isLongHoliday;
+        await this.cmd('SET_LONG_HOLIDAY', { enabled: next });
+        if (this.lastCmdError) return;
+        await this.loadScheduleState();
+        this.toast(next ? '已开启长假期模式' : '已关闭长假期模式');
+      } finally {
+        this.pending.longHoliday = false;
+      }
+    },
+
+    modeLabel(m) {
+      if (!m) return '无排课';
+      if (m === 'SCHOOL_DAY') return '上学日';
+      if (m === 'REST_DAY') return '休息日';
+      if (m === 'CUSTOM') return String(this.customModeName || '').trim() || '自定义';
+      if (m === 'LONG_HOLIDAY') return '长假期';
+      return m;
+    },
+
+    isWeeklyMode(m) {
+      return m === 'SCHOOL_DAY' || m === 'REST_DAY' || m === 'CUSTOM';
+    },
+
+    weekdayActive(i) {
+      return (((this.scheduleState.weekdays || {})[this.schedMode] || 0) & (1 << i)) !== 0;
+    },
+
+    unassignedWeekdaysText() {
+      const wd = this.scheduleState.weekdays || {};
+      if (!('SCHOOL_DAY' in wd) && !('REST_DAY' in wd) && !('CUSTOM' in wd)) return '';
+      const combined = (wd.SCHOOL_DAY || 0) | (wd.REST_DAY || 0) | (wd.CUSTOM || 0);
+      const names = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+      const missing = names.filter((_, i) => (combined & (1 << i)) === 0);
+      return missing.length ? ('未分配星期：' + missing.join('、') + '（当天无排课）') : '';
+    },
+
+    async toggleWeekday(i) {
+      if (!this.isWeeklyMode(this.schedMode)) return;
+      const mode = this.schedMode;
+      const bit = 1 << i;
+      const wd = this.scheduleState.weekdays || (this.scheduleState.weekdays = {});
+      const wasActive = ((wd[mode] || 0) & bit) !== 0;
+      // 乐观更新：勾选当前模式该天，并同步清除另外两个每周模式的冲突位
+      if (!wasActive) {
+        ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM'].forEach((other) => {
+          if (other !== mode) wd[other] = (wd[other] || 0) & ~bit;
+        });
+      }
+      wd[mode] = (wasActive ? ((wd[mode] || 0) & ~bit) : ((wd[mode] || 0) | bit)) & 127;
+      const mask = wd[mode];
+      await this.cmd('SET_WEEKDAYS', { mode, mask });
+      if (this.lastCmdError) {
+        await this.loadScheduleState();
+        return;
+      }
+      await this.loadScheduleState();
+    },
+
+    openCustomRename() {
+      this.customRenameDraft = this.customModeName || '自定义';
+      this.customRenameOpen = true;
+    },
+
+    closeCustomRename() {
+      this.customRenameOpen = false;
+    },
+
+    async saveCustomRename() {
+      if (this.pending.saveCustomName) return;
+      const name = String(this.customRenameDraft == null ? '' : this.customRenameDraft).trim().slice(0, 8) || '自定义';
+      this.pending.saveCustomName = true;
+      try {
+        const res = await this.cmd('SET_CUSTOM_MODE_NAME', { name });
+        if (this.lastCmdError) return;
+        const saved = (res && typeof res.name === 'string' ? res.name.trim().slice(0, 8) : '') || name;
+        this.customModeName = saved;
+        if (this.scheduleState) this.scheduleState.customModeName = saved;
+        if (this.status) this.status.customModeName = saved;
+        this.customRenameOpen = false;
+        this.toast('已重命名为 ' + saved);
+        await this.loadScheduleState();
+      } finally {
+        this.pending.saveCustomName = false;
+      }
+    },
+
+    modeSlots() {
+      return (this.scheduleState.slots || [])
+        .filter((s) => s.mode === this.schedMode)
+        .sort((a, b) => a.startTime.localeCompare(b.startTime));
+    },
+
+    planById(id) {
+      return (this.scheduleState.plans || []).find((p) => Number(p.id) === Number(id)) || null;
+    },
+
+    planName(id) {
+      const p = this.planById(id);
+      return p ? p.name : '（计划已删除）';
+    },
+
+    planModeLabel(m) {
+      return {
+        ALL: '顺序全播',
+        SEQ_RESUME: '顺序续播',
+        SHUFFLE: '随机抽取',
+        SLIDING_WINDOW: '滑动窗口',
+        EBBINGHAUS: '艾宾浩斯'
+      }[m] || m;
+    },
+
+    stepSummary(step) {
+      const plan = this.planById(step.planId);
+      const mode = plan ? this.planModeLabel(plan.playMode) : '';
+      return mode + ' · ' + this.stepStopText(step);
+    },
+
+    stepStopText(step) {
+      if (step.stopType === 'BY_ROUNDS') return '整体 ' + Math.max(1, Number(step.repeatCount) || 1) + ' 轮';
+      if (step.stopType === 'BY_PER_TRACK') return '每首 ' + Math.max(1, Number(step.repeatCount) || 1) + ' 遍';
+      if (step.stopType === 'BY_TOTAL_PLAYS') return '累计 ' + Math.max(1, Number(step.repeatCount) || 1) + ' 首';
+      if (step.stopType === 'BY_DURATION_HARD') return '到点即停（' + Math.max(1, Number(step.durationLimitMin) || 1) + ' 分钟）';
+      return '到点播完（' + Math.max(1, Number(step.durationLimitMin) || 1) + ' 分钟）';
+    },
+
+    isDurationStop(type) {
+      return type === 'BY_DURATION' || type === 'BY_DURATION_HARD';
+    },
+
+    stepStopValue(step) {
+      return this.isDurationStop(step.stopType)
+        ? Math.max(1, Number(step.durationLimitMin) || 1)
+        : Math.max(1, Number(step.repeatCount) || 1);
+    },
+
+    stepStopUnit(type) {
+      if (type === 'BY_ROUNDS') return '轮';
+      if (type === 'BY_PER_TRACK') return '遍/首';
+      if (type === 'BY_TOTAL_PLAYS') return '首';
+      return '分钟';
+    },
+
+    setStepStopValue(step, value) {
+      const n = Math.max(1, Number(value) || 1);
+      if (this.isDurationStop(step.stopType)) step.durationLimitMin = n;
+      else step.repeatCount = n;
+      this.updateStep(step);
+    },
+
+    formatMinutes(ms) {
+      return Math.max(1, Math.round(Number(ms || 0) / 60000));
+    },
+
+    stepEditIsSeq() {
+      const p = this.planById(this.stepEditDraft.planId);
+      return !!p && p.playMode === 'SEQ_RESUME';
+    },
+
+    toggleStepEditRole(roleId) {
+      const id = String(roleId == null ? '' : roleId).trim();
+      if (!id) return;
+      const d = this.stepEditDraft;
+      const current = this.normalizeRoleIds(d.roleIds);
+      const idx = current.indexOf(id);
+      if (idx >= 0) current.splice(idx, 1);
+      else current.push(id);
+      d.roleIds = current;
+      d.roleIdsTouched = true;
+    },
+
+    isStepEditRoleSelected(roleId) {
+      const current = this.normalizeRoleIds(this.stepEditDraft && this.stepEditDraft.roleIds);
+      return current.includes(String(roleId == null ? '' : roleId).trim());
+    },
+
+    stepEditSpeed() {
+      const d = this.stepEditDraft;
+      return d.followFolderSpeed
+        ? null
+        : Math.min(2, Math.max(0.5, Number(d.speed) || 1));
+    },
+
+    setStepSpeed(step, value) {
+      const raw = String(value == null ? '' : value).trim();
+      step.speed = raw === ''
+        ? null
+        : Math.min(2, Math.max(0.5, Number(raw) || 1));
+      this.updateStep(step);
+    },
+
+    stepEditValueLabel() {
+      if (this.stepEditDraft.stopType === 'BY_ROUNDS') return '播放轮数';
+      if (this.stepEditDraft.stopType === 'BY_PER_TRACK') return '每首遍数';
+      if (this.stepEditDraft.stopType === 'BY_TOTAL_PLAYS') return '累计首数';
+      return '目标播放时长（分钟）';
+    },
+
+    stepEditStopValue() {
+      const d = this.stepEditDraft;
+      if (d.stopType === 'BY_ROUNDS') return d.rounds;
+      if (d.stopType === 'BY_PER_TRACK') return d.perTrack;
+      if (d.stopType === 'BY_TOTAL_PLAYS') return d.totalPlays;
+      if (d.stopType === 'BY_DURATION_HARD') return d.hardMinutes;
+      return d.softMinutes;
+    },
+
+    setStepEditStopValue(value) {
+      const d = this.stepEditDraft;
+      // 允许暂时为空，保存/预览时按 1 处理，避免清空即变 0 后输入变成几十
+      const digits = String(value == null ? '' : value).replace(/\D/g, '').slice(0, 3);
+      if (d.stopType === 'BY_ROUNDS') d.rounds = digits;
+      else if (d.stopType === 'BY_PER_TRACK') d.perTrack = digits;
+      else if (d.stopType === 'BY_TOTAL_PLAYS') d.totalPlays = digits;
+      else if (d.stopType === 'BY_DURATION_HARD') d.hardMinutes = digits;
+      else d.softMinutes = digits;
+    },
+
+    parseModeParams(raw) {
+      if (!raw) return { stepSpeeds: [], gapMs: 0 };
+      try {
+        const obj = JSON.parse(raw) || {};
+        const speeds = Array.isArray(obj.stepSpeeds)
+          ? obj.stepSpeeds
+            .map((v) => Number(v))
+            .filter((v) => Number.isFinite(v) && v >= 0.5 && v <= 2)
+          : [];
+        return { stepSpeeds: speeds, gapMs: Math.max(0, Number(obj.gapMs) || 0) };
+      } catch (e) {
+        return { stepSpeeds: [], gapMs: 0 };
+      }
+    },
+
+    buildModeParamsJson(speedsText, gapSecText) {
+      const speeds = String(speedsText || '')
+        .split(/[,，\s]+/)
+        .map((v) => Number(v))
+        .filter((v) => Number.isFinite(v) && v >= 0.5 && v <= 2)
+        .slice(0, 20)
+        .map((v) => Math.round(v * 100) / 100);
+      const gapMs = Math.max(0, Math.min(600, Math.round(Number(gapSecText) || 0))) * 1000;
+      if (speeds.length === 0 && gapMs === 0) return null;
+      const obj = {};
+      if (speeds.length) obj.stepSpeeds = speeds;
+      if (gapMs > 0) obj.gapMs = gapMs;
+      return JSON.stringify(obj);
+    },
+
+    todayIso() {
+      const d = new Date();
+      const m = String(d.getMonth() + 1).padStart(2, '0');
+      const day = String(d.getDate()).padStart(2, '0');
+      return d.getFullYear() + '-' + m + '-' + day;
+    },
+
+    planCrossDay(p) {
+      const today = this.todayIso();
+      const last = p.lastPlayedDate || '';
+      if (p.playMode === 'SLIDING_WINDOW' && p.windowAdvance === 'DAILY' && last && last < today) {
+        const played = Math.max(1, Number(p.windowPlayedDays) || 0);
+        const everyN = Math.max(1, Number(p.advanceEveryNDays) || 1);
+        if (played >= everyN) {
+          const total = Math.max(1, Number(p.totalTrackCount) || Number(p.trackCount) || 1);
+          const step = Math.max(1, Number(p.stepSize) || 1);
+          const cursor = Math.min(total - 1, Math.max(0, Number(p.cursorIndex) || 0) + step);
+          return { pending: true, cursor: cursor, day: 0 };
+        }
+      }
+      if (p.playMode === 'EBBINGHAUS' && last && last < today) {
+        return { pending: true, cursor: Math.max(0, Number(p.cursorIndex) || 0), day: (Number(p.ebbinghausDayIndex) || 0) + 1 };
+      }
+      return { pending: false, cursor: Math.max(0, Number(p.cursorIndex) || 0), day: Number(p.ebbinghausDayIndex) || 0 };
+    },
+
+    slidingWindowPreview(p) {
+      const total = Number(p.totalTrackCount) || 0;
+      if (!total) return '';
+      const w = Math.max(1, Number(p.windowSize) || 1);
+      const s = Math.max(1, Number(p.stepSize) || 1);
+      const cross = this.planCrossDay(p);
+      const c = cross.pending
+        ? cross.cursor
+        : Math.min(total - 1, Math.max(0, (Number(p.cursorInput) || 1) - 1));
+      const endEx = Math.min(c + w, total);
+      const count = Math.max(0, endEx - c);
+      let oldCount = 0;
+      let newCount = count;
+      if (c > 0 && s < w) {
+        const prevEnd = Math.max(0, c - s) + w;
+        oldCount = 0;
+        for (let i = c; i < endEx; i++) {
+          if (i < prevEnd) oldCount++;
+        }
+        newCount = count - oldCount;
+      }
+      const oldRep = Math.max(1, Number(p.oldTrackRepeat) || 1);
+      const newRep = Math.max(1, Number(p.newTrackRepeat) || 1);
+      return '本次窗口：旧曲 ' + oldCount + ' 首、新曲 ' + newCount + ' 首，共 ' + (oldCount * oldRep + newCount * newRep) + ' 首';
+    },
+
+    planPreview(p) {
+      const cross = this.planCrossDay(p);
+      if (p.playMode === 'SLIDING_WINDOW') {
+        const total = Number(p.trackCount) || 0;
+        const start = cross.pending
+          ? cross.cursor + 1
+          : Math.max(1, Number(p.cursorInput) || 1);
+        const w = Math.max(1, Number(p.windowSize) || 3);
+        const step = Math.max(1, Number(p.stepSize) || 1);
+        const end = total > 0 ? Math.min(start + w - 1, total) : start + w - 1;
+        const atEnd = total > 0 && start + w - 1 >= total;
+        const next = atEnd ? ('停留在第 ' + start + '~' + end + ' 集（已到末尾）')
+          : ('下次推进：第 ' + Math.min(start + step, total || start + step) + ' 集起');
+        const roundSuffix = p.windowAdvance === 'BY_ROUNDS'
+          ? ('｜第 ' + Math.min(Math.max(1, Number(p.targetRounds) || 1), (Number(p.currentRound) || 0) + 1) + '/' + Math.max(1, Number(p.targetRounds) || 1) + ' 遍')
+          : '';
+        return '共 ' + total + ' 集｜本次第 ' + start + '~' + end + ' 集' + roundSuffix + '｜' + next +
+          (cross.pending ? '｜跨日待推进' : '');
+      }
+      if (p.playMode === 'EBBINGHAUS') {
+        const day = cross.pending ? cross.day + 1 : (Number(p.ebbinghausDayIndex) || 0) + 1;
+        return '当前学习日：第 ' + day + ' 天' + (cross.pending ? '｜跨日待推进' : '');
+      }
+      if (p.playMode === 'SEQ_RESUME') return '当前进度：第 ' + (Math.max(1, Number(p.cursorInput) || 1)) + ' 集';
+      return '从头播放';
+    },
+
+    planCardMeta(p) {
+      const mode = this.planModeLabel(p.playMode);
+      const count = Number(p.trackCount) || 0;
+      let extra = '';
+      if (p.playMode === 'SEQ_RESUME') extra = ' · 第 ' + ((Number(p.cursorIndex) || 0) + 1) + ' 集';
+      else if (p.playMode === 'SLIDING_WINDOW') {
+        extra = ' · 起始第 ' + ((Number(p.cursorIndex) || 0) + 1) + ' 集';
+        if (p.windowAdvance === 'BY_ROUNDS') {
+          const mp = this.planModeParams(p);
+          const target = Math.max(1, Number(p.targetRounds) || mp.targetRounds || 1);
+          const cur = Math.min(target, (Number(p.currentRound) || 0) + 1);
+          extra += ' · 第 ' + cur + '/' + target + ' 遍';
+        }
+      }
+      else if (p.playMode === 'EBBINGHAUS') extra = ' · 学习日 ' + ((Number(p.ebbinghausDayIndex) || 0) + 1);
+      const refs = this.planUsageCount(p.id);
+      return mode + ' · ' + count + ' 集' + extra + (refs ? ' · 引用 ' + refs + ' 处' : '');
+    },
+
+    openPlanEditor(p, stepId) {
+      if (!p) return;
+      const mp = this.planModeParams(p);
+      const savedAdvance = p.windowAdvance || 'DAILY';
+      const savedTargetRounds = Math.min(99, Math.max(1, Number(p.targetRounds) || mp.targetRounds || 1));
+      const savedRewindSec = Math.min(600, Math.max(3, Number(p.resumeRewindSec) || mp.resumeRewindSec || 3));
+      this.planEditPlanId = Number(p.id);
+      this.planEditStepId = Number(stepId) || 0;
+      this.planEditDraft = {
+        id: Number(p.id),
+        name: p.name || '',
+        sourceUri: p.sourceUri || '',
+        targetType: p.targetType || 'FOLDER',
+        rangeStart: Math.max(1, Number(p.rangeStart) || 1),
+        rangeEnd: Math.max(1, Number(p.rangeEnd) || Number(p.totalTrackCount) || 1),
+        trackIds: Array.isArray(p.trackIds) ? p.trackIds.map(Number) : [],
+        selectedCount: Array.isArray(p.trackIds) ? p.trackIds.length : 0,
+        playMode: p.playMode || 'ALL',
+        windowSize: Math.max(1, Number(p.windowSize) || 3),
+        stepSize: Math.max(1, Number(p.stepSize) || 1),
+        cursorInput: (Number(p.cursorIndex) || 0) + 1,
+        dayInput: (Number(p.ebbinghausDayIndex) || 0) + 1,
+        windowAdvance: savedAdvance,
+        originalWindowAdvance: savedAdvance,
+        advanceEveryNDays: Math.max(1, Number(p.advanceEveryNDays) || 1),
+        targetRounds: savedAdvance === 'BY_ROUNDS' ? savedTargetRounds : (savedTargetRounds > 1 ? savedTargetRounds : 3),
+        currentRound: Number(p.currentRound) || 0,
+        resumeRewindSec: savedRewindSec,
+        rawModeParamsJson: p.modeParamsJson || '',
+        oldTrackRepeat: Math.max(1, Number(p.oldTrackRepeat) || 1),
+        newTrackRepeat: Math.max(1, Number(p.newTrackRepeat) || 1),
+        continueDaily: !!p.continueDaily,
+        ebDailyNewInput: String(mp.dailyNew),
+        ebIntervalsInput: (mp.intervals || []).join(', '),
+        ebReviewRepeatInput: String(mp.reviewRepeat),
+        ebNewRepeatInput: String(mp.newRepeat == null ? 1 : mp.newRepeat),
+        // 供 planPreview / slidingWindowPreview 复用
+        cursorIndex: Number(p.cursorIndex) || 0,
+        ebbinghausDayIndex: Number(p.ebbinghausDayIndex) || 0,
+        lastPlayedDate: p.lastPlayedDate || '',
+        windowPlayedDays: Number(p.windowPlayedDays) || 0,
+        trackCount: Number(p.trackCount) || 0,
+        totalTrackCount: Number(p.totalTrackCount) || Number(p.trackCount) || 0
+      };
+      this.planEditOpen = true;
+    },
+
+    selectPlanWindowAdvance(adv) {
+      if (!this.planEditDraft) return;
+      this.planEditDraft.windowAdvance = adv;
+      if (adv === 'BY_ROUNDS' && this.planEditDraft.originalWindowAdvance !== 'BY_ROUNDS' && (Number(this.planEditDraft.targetRounds) || 0) <= 1) {
+        this.planEditDraft.targetRounds = 3;
+      }
+      if (adv !== 'DAILY') {
+        this.planEditDraft.continueDaily = false;
+      }
+    },
+
+    stepPlanTargetRounds(delta) {
+      if (!this.planEditDraft) return;
+      const cur = Number(this.planEditDraft.targetRounds) || 3;
+      this.planEditDraft.targetRounds = Math.min(99, Math.max(1, cur + delta));
+    },
+
+    closePlanEditor() {
+      this.planEditOpen = false;
+      this.planEditDraft = null;
+      this.planEditPlanId = 0;
+      this.planEditStepId = 0;
+    },
+
+    selectPlanTarget(type) {
+      if (!this.planEditDraft) return;
+      this.planEditDraft.targetType = type;
+      if (type === 'SPECIFIC_TRACKS' && (this.planEditDraft.selectedCount || 0) === 0) {
+        this.openPlanTrackPickerFromEditor();
+      }
+    },
+
+    changePlanSourceFromEditor() {
+      const p = this.planById(this.planEditPlanId);
+      if (!p) return;
+      const stepId = this.planEditStepId;
+      this.closePlanEditor();
+      this.openPlanSourcePicker(p, stepId);
+    },
+
+    openPlanTrackPickerFromEditor() {
+      const p = this.planById(this.planEditPlanId);
+      if (!p || !this.planEditDraft) return;
+      this.openTrackPicker(p, this.planEditDraft.trackIds);
+    },
+
+    async resetEbbinghausProgressDraft() {
+      const p = this.planById(this.planEditPlanId);
+      if (!p) return;
+      await this.resetEbbinghausProgress(p);
+      if (this.planEditDraft) {
+        this.planEditDraft.dayInput = 1;
+        this.planEditDraft.ebbinghausDayIndex = 0;
+      }
+    },
+
+    async savePlanEditor() {
+      const d = this.planEditDraft;
+      if (!d) return;
+      const effectiveContinueDaily = d.playMode === 'SLIDING_WINDOW' && d.windowAdvance === 'DAILY' && !!d.continueDaily;
+      const mergedParams = this.parsePlanModeRaw(d.rawModeParamsJson);
+      const safeRewind = Math.min(600, Math.max(3, Number(d.resumeRewindSec) || 3));
+      mergedParams.resumeRewindSec = safeRewind;
+      const payload = {
+        id: d.id,
+        name: String(d.name || '').trim(),
+        playMode: d.playMode,
+        continueDaily: effectiveContinueDaily,
+        resumeRewindSec: safeRewind
+      };
+      if (d.targetType === 'TRACK_RANGE') {
+        payload.targetType = 'TRACK_RANGE';
+        payload.rangeStart = Math.max(1, Number(d.rangeStart) || 1);
+        payload.rangeEnd = Math.max(1, Number(d.rangeEnd) || Number(d.totalTrackCount) || 1);
+      } else if (d.targetType === 'SPECIFIC_TRACKS') {
+        payload.targetType = 'SPECIFIC_TRACKS';
+        payload.trackIds = (d.trackIds || []).map(Number);
+      } else {
+        payload.targetType = 'FOLDER';
+      }
+      if (d.playMode === 'SLIDING_WINDOW' || d.playMode === 'SEQ_RESUME') {
+        payload.cursorIndex = Math.max(0, (Number(d.cursorInput) || 1) - 1);
+      }
+      if (d.playMode === 'SLIDING_WINDOW') {
+        payload.windowSize = Math.max(1, Number(d.windowSize) || 1);
+        payload.stepSize = Math.max(1, Number(d.stepSize) || 1);
+        payload.windowAdvance = d.windowAdvance || 'DAILY';
+        payload.advanceEveryNDays = Math.max(1, Number(d.advanceEveryNDays) || 1);
+        payload.oldTrackRepeat = Math.min(10, Math.max(1, Number(d.oldTrackRepeat) || 1));
+        payload.newTrackRepeat = Math.min(10, Math.max(1, Number(d.newTrackRepeat) || 1));
+        if (payload.windowAdvance === 'BY_ROUNDS') {
+          const safeRounds = Math.min(99, Math.max(1, Number(d.targetRounds) || 3));
+          mergedParams.targetRounds = safeRounds;
+          payload.targetRounds = safeRounds;
+        }
+      }
+      if (d.playMode === 'EBBINGHAUS') {
+        payload.ebbinghausDayIndex = Math.max(0, (Number(d.dayInput) || 1) - 1);
+        mergedParams.dailyNew = Math.max(1, Number(d.ebDailyNewInput) || 1);
+        mergedParams.intervals = this.parseIntervalsInput(d.ebIntervalsInput);
+        mergedParams.reviewRepeat = Math.max(1, Number(d.ebReviewRepeatInput) || 1);
+        mergedParams.newRepeat = Math.max(1, Number(d.ebNewRepeatInput) || 1);
+      }
+      payload.modeParamsJson = JSON.stringify(mergedParams);
+      await this.runCmd('savePlan', 'UPSERT_PLAN', payload, { success: '计划已保存' });
+      if (this.lastCmdError) return;
+      this.closePlanEditor();
+      await this.loadScheduleState();
+    },
+
+    openActionMenu(title, items) {
+      this.actionMenuTitle = title;
+      this.actionMenuItems = items || [];
+      this.actionMenuOpen = true;
+    },
+
+    runActionMenuItem(item) {
+      this.actionMenuOpen = false;
+      if (item && typeof item.action === 'function') item.action();
+    },
+
+    async addSlot() {
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(this.newSlotTime || '')) {
+        this.toast('请先选择触发时间');
+        return;
+      }
+      const res = await this.cmd('UPSERT_SLOT', {
+        mode: this.schedMode,
+        startTime: this.newSlotTime,
+        label: this.newSlotLabel
+      });
+      if (res) {
+        this.newSlotLabel = '';
+        await this.loadScheduleState();
+        this.toast('时间槽已添加');
+      }
+    },
+
+    // ==================== 时间槽：时/分双轮盘 ====================
+
+    openSlotTimeWheel(currentTime, onConfirm) {
+      const source = typeof currentTime === 'string' && currentTime ? currentTime : this.newSlotTime;
+      const parts = String(source || '16:25').split(':');
+      const h = Number(parts[0]);
+      const m = Number(parts[1]);
+      this.timeWheelHour = Number.isFinite(h) ? Math.min(23, Math.max(0, Math.trunc(h))) : 16;
+      this.timeWheelMinute = Number.isFinite(m) ? Math.min(55, Math.max(0, Math.round(m / 5) * 5)) : 25;
+      this.timeWheelOnConfirm = typeof onConfirm === 'function'
+        ? onConfirm
+        : (v) => { this.newSlotTime = v; };
+      this.timeWheelOpen = true;
+      this.$nextTick(() => {
+        if (this.$refs.hourScroller) this.$refs.hourScroller.scrollTop = this.timeWheelHour * 44;
+        if (this.$refs.minuteScroller) this.$refs.minuteScroller.scrollTop = (this.timeWheelMinute / 5) * 44;
+      });
+    },
+
+    onHourScroll(e) {
+      const idx = Math.max(0, Math.min(23, Math.round(e.target.scrollTop / 44)));
+      this.timeWheelHour = idx;
+    },
+
+    tapHourItem(h) {
+      this.timeWheelHour = h;
+      const el = this.$refs.hourScroller;
+      if (el) el.scrollTo({ top: h * 44, behavior: 'smooth' });
+    },
+
+    onMinuteScroll(e) {
+      const idx = Math.max(0, Math.min(11, Math.round(e.target.scrollTop / 44)));
+      this.timeWheelMinute = idx * 5;
+    },
+
+    tapMinuteItem(m) {
+      this.timeWheelMinute = m;
+      const el = this.$refs.minuteScroller;
+      if (el) el.scrollTo({ top: (m / 5) * 44, behavior: 'smooth' });
+    },
+
+    confirmTimeWheel() {
+      const value = String(this.timeWheelHour).padStart(2, '0') + ':' +
+        String(this.timeWheelMinute).padStart(2, '0');
+      if (this.timeWheelOnConfirm) this.timeWheelOnConfirm(value);
+      else this.newSlotTime = value;
+      this.timeWheelOpen = false;
+    },
+
+    setSlotVolumeGlobal() {
+      this.slotEditDraft.speakerVol = '';
+      this.slotEditDraft.headsetVol = '';
+    },
+
+    setSlotVolumeCustom() {
+      const settings = (this.status && this.status.settings) || {};
+      if (this.slotEditDraft.speakerVol === '') {
+        this.slotEditDraft.speakerVol = Math.min(100, Math.max(0, Number(settings.speakerDefaultVol) || 50));
+      }
+      if (this.slotEditDraft.headsetVol === '') {
+        const safety = Math.min(100, Math.max(0, Number(settings.headsetMaxVol) || 45));
+        this.slotEditDraft.headsetVol = Math.min(safety, Math.max(0, Number(settings.scheduleHeadsetVol) || 60));
+      }
+    },
+
+    openSlotVolumeWheel(kind) {
+      const isHeadset = kind === 'headset';
+      const settings = (this.status && this.status.settings) || {};
+      const max = isHeadset
+        ? Math.min(100, Math.max(0, Number(settings.headsetMaxVol) || 45))
+        : 100;
+      const raw = isHeadset ? this.slotEditDraft.headsetVol : this.slotEditDraft.speakerVol;
+      const current = (raw === '' || raw === null || raw === undefined)
+        ? (isHeadset ? Math.min(max, Number(settings.scheduleHeadsetVol) || 60) : Number(settings.speakerDefaultVol) || 50)
+        : Number(raw);
+      const options = [];
+      for (let v = 0; v <= max; v += 1) options.push({ value: v, label: v + '%' });
+      let idx = options.findIndex((o) => o.value === Math.round(current));
+      if (idx < 0) idx = 0;
+      this.wheelTitle = isHeadset ? '本场耳机音量' : '本场外放音量';
+      this.wheelHint = '';
+      this.wheelOptions = options;
+      this.wheelSelectedIdx = idx;
+      this.wheelOnConfirm = (v) => {
+        if (isHeadset) this.slotEditDraft.headsetVol = Number(v);
+        else this.slotEditDraft.speakerVol = Number(v);
+      };
+      this.wheelOpen = true;
+      this.$nextTick(() => {
+        if (this.$refs.wheelScroller) this.$refs.wheelScroller.scrollTop = idx * 44;
+      });
+    },
+
+    async toggleSlotEnabled(slot, enabled) {
+      await this.cmd('SET_SLOT_ENABLED', { slotId: slot.id, enabled: enabled });
+      if (this.lastCmdError) return;
+      await this.loadScheduleState();
+      this.toast(enabled ? '时间槽已启用' : '时间槽已停用');
+    },
+
+    async packSlot(slot) {
+      const res = await this.cmd('PACK_SCHEDULE_OFFLINE', { slotId: slot.id });
+      if (res) this.toast('已加入预缓存队列：' + (res.enqueuedCount || 0) + ' 首');
+    },
+
+    planSharedHint(p) {
+      const refs = (this.scheduleState.slots || [])
+        .filter((s) => (s.steps || []).some((st) => Number(st.planId) === Number(p.id)));
+      if (refs.length === 0) return '';
+      const labels = refs.slice(0, 3).map((s) => this.modeLabel(s.mode) + ' ' + s.startTime);
+      const suffix = refs.length > 3 ? (' 等 ' + refs.length + ' 处') : ' 等';
+      return '与 ' + labels.join('、') + suffix + '共用进度，修改窗口与起始集数将同步生效；更换目录将自动独立拆分';
+    },
+
+    openSlotEditor(slot) {
+      this.slotEditDraft = {
+        id: Number(slot.id),
+        mode: slot.mode,
+        startTime: slot.startTime,
+        label: slot.label || '',
+        speakerVol: slot.speakerVolOverride == null ? '' : String(slot.speakerVolOverride),
+        headsetVol: slot.headsetVolOverride == null ? '' : String(slot.headsetVolOverride)
+      };
+      this.slotEditOpen = true;
+    },
+
+    async saveSlotEdit() {
+      if (this.pending.saveSlot) return;
+      const d = this.slotEditDraft;
+      if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(d.startTime || '')) {
+        this.toast('请选择触发时间');
+        return;
+      }
+      this.pending.saveSlot = true;
+      try {
+        const parseVol = (v) => {
+          if (v === '' || v === null || v === undefined) return null;
+          const n = Number(v);
+          return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : null;
+        };
+        await this.cmd('UPSERT_SLOT', {
+          id: d.id,
+          mode: d.mode,
+          startTime: d.startTime,
+          label: d.label,
+          speakerVolOverride: parseVol(d.speakerVol),
+          headsetVolOverride: parseVol(d.headsetVol)
+        });
+        if (this.lastCmdError) return;
+        this.slotEditOpen = false;
+        await this.loadScheduleState();
+        this.toast('时间槽已更新');
+      } finally {
+        this.pending.saveSlot = false;
+      }
+    },
+
+    async deleteSlot(slot) {
+      if (!confirm('删除时间槽 ' + slot.startTime + ' 及其步骤？')) return;
+      await this.cmd('DELETE_SLOT', { slotId: slot.id });
+      if (this.lastCmdError) return;
+      await this.loadScheduleState();
+      this.toast('时间槽已删除');
+    },
+
+    copySlot(slot) { this.copySlotTarget = slot; },
+
+    async doCopySlot(mode) {
+      const slot = this.copySlotTarget;
+      if (!slot) return;
+      const conflict = (this.scheduleState.slots || []).some(
+        (s) => s.mode === mode && s.startTime === slot.startTime
+      );
+      if (conflict && !confirm('目标模式已有 ' + slot.startTime + ' 时段，是否覆盖？')) return;
+      this.copySlotTarget = null;
+      await this.cmd('COPY_SLOT', {
+        slotId: slot.id,
+        targetMode: mode,
+        overwrite: conflict
+      });
+      if (this.lastCmdError) return;
+      await this.loadScheduleState();
+      this.toast('已复制到 ' + this.modeLabel(mode));
+    },
+
+    scheduleModeList() {
+      return ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM', 'LONG_HOLIDAY'];
+    },
+
+    openCopyModeFromSource(mode) {
+      if (!mode) return;
+      this.cancelModeLongPress();
+      this.copyModeSource = mode;
+      this.copyModeTarget = '';
+      this.copyModePickRole = 'target';
+      this.copyModeStep = 'pick';
+      this.copyModeOpen = true;
+    },
+
+    openCopyModeFromEmpty() {
+      this.cancelModeLongPress();
+      this.copyModeSource = '';
+      this.copyModeTarget = this.schedMode;
+      this.copyModePickRole = 'source';
+      this.copyModeStep = 'pick';
+      this.copyModeOpen = true;
+    },
+
+    copyModeTitle() {
+      if (this.copyModePickRole === 'source') {
+        return '从其他模式复制到【' + this.modeLabel(this.copyModeTarget || this.schedMode) + '】';
+      }
+      return '复制【' + this.modeLabel(this.copyModeSource || this.schedMode) + '】到…';
+    },
+
+    copyModePickOptions() {
+      const fixed = this.copyModePickRole === 'source'
+        ? (this.copyModeTarget || this.schedMode)
+        : (this.copyModeSource || this.schedMode);
+      return this.scheduleModeList().filter((m) => m !== fixed);
+    },
+
+    selectCopyModeOption(mode) {
+      if (!mode) return;
+      if (this.copyModePickRole === 'source') {
+        if (mode === this.copyModeTarget) return;
+        this.copyModeSource = mode;
+      } else {
+        if (mode === this.copyModeSource) return;
+        this.copyModeTarget = mode;
+      }
+      this.copyModeStep = 'confirm';
+    },
+
+    async doCopyMode(sourceMode, targetMode) {
+      if (this.pending.copyMode) return;
+      const source = String(sourceMode || this.copyModeSource || this.schedMode || '').trim();
+      const target = String(targetMode || this.copyModeTarget || '').trim();
+      if (!source || !target) {
+        this.toast('请选择源模式与目标模式');
+        return;
+      }
+      if (source === target) {
+        this.toast('源模式与目标模式不能相同');
+        return;
+      }
+      this.pending.copyMode = true;
+      try {
+        const res = await this.cmd('COPY_MODE', { sourceMode: source, targetMode: target }, true);
+        if (this.lastCmdError) {
+          const msg = (this.lastCmdError && this.lastCmdError.message) || '通信失败';
+          this.toast('复制失败：' + msg);
+          return;
+        }
+        if (res && (res.ok === false || res.error)) {
+          this.toast('复制失败：' + (res.error || '服务端拒绝复制'));
+          return;
+        }
+        if (res == null) {
+          this.toast('复制失败：设备未返回结果');
+          return;
+        }
+        this.closeCopyMode();
+        await this.loadScheduleState();
+        this.schedModeInitialized = true;
+        this.schedMode = target;
+        this.toast('已从【' + this.modeLabel(source) + '】复制整套排课到【' + this.modeLabel(target) + '】');
+      } finally {
+        this.pending.copyMode = false;
+      }
+    },
+
+    switchScheduleMode(mode) {
+      this.schedModeInitialized = true;
+      if (this.modeLongPressTriggered) {
+        this.modeLongPressTriggered = false;
+        clearTimeout(this._modeLongPressClickTimer);
+        this._modeLongPressClickTimer = null;
+        return;
+      }
+      this.schedMode = mode;
+    },
+
+    onModePointerDown(mode, event) {
+      if (event) {
+        if (event.pointerType === 'mouse' && event.button !== 0) return;
+        try {
+          if (event.currentTarget && event.currentTarget.setPointerCapture && event.pointerId != null) {
+            event.currentTarget.setPointerCapture(event.pointerId);
+          }
+        } catch (_) {}
+      }
+      this.startModeLongPress(mode);
+    },
+
+    onModeContextMenu(mode) {
+      if (this.copyModeOpen) return;
+      this.modeLongPressTriggered = true;
+      clearTimeout(this._modeLongPressClickTimer);
+      this._modeLongPressClickTimer = setTimeout(() => {
+        this._modeLongPressClickTimer = null;
+        this.modeLongPressTriggered = false;
+      }, 600);
+      this.openCopyModeFromSource(mode);
+    },
+
+    onModeTouchStart(mode) {
+      if (typeof window !== 'undefined' && 'PointerEvent' in window) return;
+      this.startModeLongPress(mode);
+    },
+
+    onModeTouchEnd() {
+      if (typeof window !== 'undefined' && 'PointerEvent' in window) return;
+      this.endModeLongPress();
+    },
+
+    onModeTouchCancel() {
+      if (typeof window !== 'undefined' && 'PointerEvent' in window) return;
+      this.cancelModeLongPress();
+    },
+
+    startModeLongPress(mode) {
+      this.cancelModeLongPress();
+      this.modeLongPressTriggered = false;
+      this.modeLongPressTimer = setTimeout(() => {
+        this.modeLongPressTimer = null;
+        this.modeLongPressTriggered = true;
+        this.openCopyModeFromSource(mode);
+        clearTimeout(this._modeLongPressClickTimer);
+        this._modeLongPressClickTimer = setTimeout(() => {
+          this._modeLongPressClickTimer = null;
+          this.modeLongPressTriggered = false;
+        }, 600);
+      }, 500);
+    },
+
+    endModeLongPress() {
+      if (this.modeLongPressTimer) {
+        clearTimeout(this.modeLongPressTimer);
+        this.modeLongPressTimer = null;
+      }
+    },
+
+    cancelModeLongPress() {
+      if (this.modeLongPressTimer) {
+        clearTimeout(this.modeLongPressTimer);
+        this.modeLongPressTimer = null;
+      }
+    },
+
+    closeCopyMode() {
+      this.copyModeOpen = false;
+      this.copyModeSource = '';
+      this.copyModeTarget = '';
+      this.copyModeStep = 'pick';
+      this.copyModePickRole = 'target';
+    },
+
+    planUsageCount(planId) {
+      return (this.scheduleState.slots || [])
+        .reduce((count, slot) => count + (slot.steps || []).filter((st) => Number(st.planId) === Number(planId)).length, 0);
+    },
+
+    planOptionLabel(p) {
+      return p.name + ' · ' + this.planPreview(p) + ' · 引用 ' + this.planUsageCount(p.id) + ' 处';
+    },
+
+    async startNewPlanForSlot(slot) {
+      await this.loadPlanFolders();
+      this.addStepForSlotId = Number(slot.id);
+    },
+
+    async attachPlanToSlot(slotId, planId) {
+      const payload = {
+        slotId: slotId, planId: planId,
+        stopType: 'BY_DURATION', repeatCount: 1, durationLimitMin: 20, maxDurationMin: null
+      };
+      if (this.isMultiRoleEnabled()) payload.roleIds = [];
+      const res = await this.cmd('UPSERT_STEP', payload);
+      if (this.lastCmdError) return;
+      this.addStepForSlotId = 0;
+      await this.loadScheduleState();
+      const stepId = res && res.stepId ? Number(res.stepId) : 0;
+      const freshSlot = (this.scheduleState.slots || []).find((s) => Number(s.id) === Number(slotId));
+      const step = freshSlot && (freshSlot.steps || []).find((st) => Number(st.id) === stepId);
+      if (step) this.openStepEditor(step, slotId);
+      this.toast('已新建计划并添加到当前时间槽');
+    },
+
+    addStep(slot) {
+      const plans = this.scheduleState.plans || [];
+      const firstPlan = plans.length > 0 ? plans[0] : null;
+      const planId = firstPlan ? Number(firstPlan.id) : 0;
+      this.stepEditDraft = {
+        id: 0,
+        slotId: Number(slot.id),
+        planId: planId,
+        stopType: 'BY_DURATION',
+        rounds: '1',
+        perTrack: '1',
+        totalPlays: '10',
+        softMinutes: '20',
+        hardMinutes: '20',
+        maxDuration: '',
+        followFolderSpeed: true,
+        speed: 1,
+        enabled: true,
+        stepSpeedsText: '',
+        gapMsText: '',
+        roleIds: [],
+        roleIdsTouched: false
+      };
+      if (this.stepEditIsSeq()) this.stepEditDraft.stopType = 'BY_DURATION';
+      this.stepPreview = null;
+      this.stepEditOpen = true;
+      if (planId > 0) this.refreshStepPreview();
+    },
+
+    onStepPlanChange(rawPlanId) {
+      const pid = Number(rawPlanId) || 0;
+      this.stepEditDraft.planId = pid;
+      if (this.stepEditIsSeq()) this.stepEditDraft.stopType = 'BY_DURATION';
+      if (pid > 0) {
+        this.scheduleStepPreview();
+      } else {
+        this.stepPreview = null;
+      }
+    },
+
+    stepEditPlanHint() {
+      const p = this.planById(this.stepEditDraft.planId);
+      if (!p) return '';
+      return '计划摘要：' + this.planPreview(p) + ' · ' + this.planContentText(p);
+    },
+
+    async startNewPlanFromStepModal() {
+      const slotId = Number(this.stepEditDraft.slotId) || 0;
+      this.stepEditOpen = false;
+      this.stepPreview = null;
+      if (slotId > 0) {
+        await this.startNewPlanForSlot({ id: slotId });
+      } else {
+        await this.loadPlanFolders();
+      }
+    },
+
+    openStepEditor(step, slotId) {
+      const type = step.stopType || 'BY_DURATION';
+      const params = this.parseModeParams(step.modeParamsJson);
+      this.stepEditDraft = {
+        id: Number(step.id),
+        slotId: Number(slotId || step.slotId),
+        planId: Number(step.planId),
+        stopType: type,
+        rounds: type === 'BY_ROUNDS' ? String(Math.max(1, Number(step.repeatCount) || 1)) : '1',
+        perTrack: type === 'BY_PER_TRACK' ? String(Math.max(1, Number(step.repeatCount) || 1)) : '1',
+        totalPlays: type === 'BY_TOTAL_PLAYS' ? String(Math.max(1, Number(step.repeatCount) || 1)) : '10',
+        softMinutes: type === 'BY_DURATION' ? String(Math.max(1, Number(step.durationLimitMin) || 1)) : '20',
+        hardMinutes: type === 'BY_DURATION_HARD' ? String(Math.max(1, Number(step.durationLimitMin) || 1)) : '20',
+        maxDuration: step.maxDurationMin == null ? '' : String(step.maxDurationMin),
+        followFolderSpeed: step.speed == null,
+        speed: step.speed == null ? 1 : Number(step.speed),
+        enabled: step.enabled !== false,
+        stepSpeedsText: params.stepSpeeds.length ? params.stepSpeeds.join(', ') : '',
+        gapMsText: params.gapMs > 0 ? String(Math.round(params.gapMs / 1000)) : '',
+        roleIds: this.validRolesForIds(step.roleIds).map((r) => String(r.id)),
+        roleIdsTouched: false
+      };
+      if (this.stepEditIsSeq()) this.stepEditDraft.stopType = 'BY_DURATION';
+      this.stepPreview = null;
+      this.stepEditOpen = true;
+      this.refreshStepPreview();
+    },
+
+    scheduleStepPreview() {
+      if (this.stepPreviewTimer) clearTimeout(this.stepPreviewTimer);
+      this.stepPreviewTimer = setTimeout(() => this.refreshStepPreview(), 250);
+    },
+
+    async refreshStepPreview() {
+      if (!this.stepEditOpen) return;
+      const d = this.stepEditDraft;
+      if (!Number(d.planId) || Number(d.planId) <= 0) {
+        this.stepPreview = null;
+        return;
+      }
+      const type = d.stopType || 'BY_DURATION';
+      const value = Math.max(1, Number(this.stepEditStopValue()) || 1);
+      this.stepPreviewLoading = true;
+      try {
+        const isDuration = this.isDurationStop(type);
+        const res = await this.cmd('PREVIEW_STEP', {
+          planId: d.planId,
+          stopType: type,
+          repeatCount: isDuration ? 1 : value,
+          durationLimitMin: isDuration ? value : 0,
+          speed: this.stepEditSpeed()
+        }, true);
+        this.stepPreview = res || null;
+      } finally {
+        this.stepPreviewLoading = false;
+      }
+    },
+
+    async saveStepEdit() {
+      if (this.pending.saveStep) return;
+      const d = this.stepEditDraft;
+      const type = d.stopType || 'BY_DURATION';
+      const value = Math.max(1, Number(this.stepEditStopValue()) || 1);
+      const isDuration = this.isDurationStop(type);
+      const isCreate = !Number(d.id) || Number(d.id) <= 0;
+      if (!Number.isFinite(Number(d.slotId)) || Number(d.slotId) <= 0) {
+        this.toast('时间槽信息缺失，请刷新后重试');
+        return;
+      }
+      if (!Number.isFinite(Number(d.planId)) || Number(d.planId) <= 0) {
+        this.toast('请先选择一个共享计划，或点击「+ 新建计划」');
+        return;
+      }
+      this.pending.saveStep = true;
+      try {
+        const payload = {
+          slotId: d.slotId,
+          planId: d.planId,
+          stopType: type,
+          repeatCount: isDuration ? 1 : value,
+          durationLimitMin: isDuration ? value : 0,
+          maxDurationMin: isDuration
+            ? null
+            : (Number(d.maxDuration) > 0 ? Math.round(Number(d.maxDuration)) : null),
+          speed: this.stepEditSpeed(),
+          enabled: d.enabled !== false,
+          modeParamsJson: this.buildModeParamsJson(d.stepSpeedsText, d.gapMsText)
+        };
+        if (!isCreate) payload.id = d.id;
+        if (this.isMultiRoleEnabled() || d.roleIdsTouched) {
+          payload.roleIds = this.normalizeRoleIds(d.roleIds);
+        }
+        await this.cmd('UPSERT_STEP', payload);
+        if (this.lastCmdError) return;
+        this.stepEditOpen = false;
+        this.stepPreview = null;
+        await this.loadScheduleState();
+        this.toast(isCreate ? '已添加播放步骤' : '步骤参数已保存');
+      } finally {
+        this.pending.saveStep = false;
+      }
+    },
+
+    async updateStep(step) {
+      const type = step.stopType || 'BY_DURATION';
+      const isDuration = this.isDurationStop(type);
+      const payload = {
+        id: step.id,
+        slotId: step.slotId,
+        planId: step.planId,
+        stopType: type,
+        repeatCount: isDuration ? 1 : Math.max(1, Number(step.repeatCount) || 1),
+        durationLimitMin: isDuration ? Math.max(1, Number(step.durationLimitMin) || 1) : 0,
+        maxDurationMin: isDuration
+          ? null
+          : (Number(step.maxDurationMin) > 0 ? Math.round(Number(step.maxDurationMin)) : null),
+        speed: step.speed == null ? null : Math.min(2, Math.max(0.5, Number(step.speed) || 1)),
+        enabled: step.enabled !== false,
+        modeParamsJson: step.modeParamsJson || null
+      };
+      if (this.isMultiRoleEnabled() && Array.isArray(step.roleIds)) {
+        payload.roleIds = this.normalizeRoleIds(step.roleIds);
+      }
+      await this.cmd('UPSERT_STEP', payload);
+      await this.loadScheduleState();
+    },
+
+    async deleteStep(step) {
+      if (!confirm('删除步骤「' + this.planName(step.planId) + '」？')) return;
+      await this.cmd('DELETE_STEP', { stepId: step.id });
+      if (this.lastCmdError) return;
+      await this.loadScheduleState();
+      this.toast('步骤已删除');
+    },
+
+    async moveStep(step, up) {
+      await this.cmd('MOVE_STEP', { stepId: step.id, up: up });
+      await this.loadScheduleState();
+    },
+
+    async setPlanMode(p, mode) {
+      await this.cmd('UPSERT_PLAN', { id: p.id, playMode: mode });
+      await this.loadScheduleState();
+    },
+
+    async setPlanAdvance(p, windowAdvance) {
+      p.windowAdvance = windowAdvance;
+      await this.cmd('UPSERT_PLAN', { id: p.id, windowAdvance: windowAdvance });
+      await this.loadScheduleState();
+    },
+
+    async savePlan(p) {
+      await this.cmd('UPSERT_PLAN', {
+        id: p.id,
+        windowSize: Math.max(1, Number(p.windowSize) || 1),
+        stepSize: Math.max(1, Number(p.stepSize) || 1),
+        windowAdvance: p.windowAdvance || 'DAILY',
+        advanceEveryNDays: Math.max(1, Number(p.advanceEveryNDays) || 1),
+        oldTrackRepeat: Math.min(10, Math.max(1, Number(p.oldTrackRepeat) || 1)),
+        newTrackRepeat: Math.min(10, Math.max(1, Number(p.newTrackRepeat) || 1)),
+        cursorIndex: Math.max(0, (Number(p.cursorInput) || 1) - 1),
+        ebbinghausDayIndex: Math.max(0, (Number(p.dayInput) || 1) - 1)
+      });
+      await this.loadScheduleState();
+    },
+
+    async togglePlanContinueDaily(p, checked) {
+      p.continueDaily = !!checked;
+      await this.cmd('UPSERT_PLAN', { id: p.id, continueDaily: !!checked });
+      await this.loadScheduleState();
+    },
+
+    planContentText(p) {
+      if (p.targetType === 'TRACK_RANGE') {
+        const start = Math.max(1, Number(p.rangeStart) || 1);
+        const end = Math.max(1, Number(p.rangeEnd) || Number(p.totalTrackCount) || 1);
+        return '第 ' + start + '~' + end + ' 首';
+      }
+      if (p.targetType === 'SPECIFIC_TRACKS') {
+        return '已选 ' + ((p.trackIds || []).length) + ' 首';
+      }
+      return '整个目录';
+    },
+
+    async setPlanTarget(p, type) {
+      const payload = { id: p.id, targetType: type };
+      if (type === 'TRACK_RANGE') {
+        payload.rangeStart = Math.max(1, Number(p.rangeStartInput) || 1);
+        payload.rangeEnd = Math.max(1, Number(p.rangeEndInput) || Number(p.totalTrackCount) || 1);
+      }
+      await this.cmd('UPSERT_PLAN', payload);
+      await this.loadScheduleState();
+      if (type === 'SPECIFIC_TRACKS' && (!p.trackIds || p.trackIds.length === 0)) {
+        const fresh = (this.scheduleState.plans || []).find((x) => Number(x.id) === Number(p.id));
+        if (fresh) this.openTrackPicker(fresh);
+      }
+    },
+
+    async savePlanRange(p) {
+      await this.cmd('UPSERT_PLAN', {
+        id: p.id,
+        targetType: 'TRACK_RANGE',
+        rangeStart: Math.max(1, Number(p.rangeStartInput) || 1),
+        rangeEnd: Math.max(1, Number(p.rangeEndInput) || Number(p.totalTrackCount) || 1)
+      });
+      await this.loadScheduleState();
+    },
+
+    async openTrackPicker(p, selectedIds) {
+      this.planTrackPickerPlanId = Number(p.id);
+      this.planTrackPickerOpen = true;
+      this.planTrackLoading = true;
+      this.planTracks = [];
+      const source = Array.isArray(selectedIds) ? selectedIds : (p.trackIds || []);
+      this.planTrackSelected = new Set(source.map(Number));
+      try {
+        const list = await this.cmd('LIST_PLAN_TRACKS', { planId: p.id }, true);
+        this.planTracks = list || [];
+      } finally {
+        this.planTrackLoading = false;
+      }
+    },
+
+    togglePlanTrack(id) {
+      const next = new Set(this.planTrackSelected);
+      const key = Number(id);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      this.planTrackSelected = next;
+    },
+
+    selectAllPlanTracks() {
+      this.planTrackSelected = new Set(this.planTracks.map((t) => Number(t.id)));
+    },
+
+    clearPlanTracks() {
+      this.planTrackSelected = new Set();
+    },
+
+    async savePlanTracks() {
+      const plan = this.planById(this.planTrackPickerPlanId);
+      if (!plan) return;
+      const ids = this.planTracks
+        .filter((t) => this.planTrackSelected.has(Number(t.id)))
+        .map((t) => Number(t.id));
+      if (this.planEditOpen && Number(this.planEditPlanId) === Number(plan.id) && this.planEditDraft) {
+        this.planEditDraft.trackIds = ids;
+        this.planEditDraft.selectedCount = ids.length;
+        this.planEditDraft.targetType = 'SPECIFIC_TRACKS';
+        this.planTrackPickerOpen = false;
+        this.toast('已更新点选音频，保存计划后生效');
+        return;
+      }
+      await this.cmd('UPSERT_PLAN', {
+        id: plan.id,
+        targetType: 'SPECIFIC_TRACKS',
+        trackIds: ids
+      });
+      if (this.lastCmdError) return;
+      this.planTrackPickerOpen = false;
+      await this.loadScheduleState();
+      this.toast('已保存点选音频（' + ids.length + ' 首）');
+    },
+
+    async advancePlan(p, delta) {
+      await this.cmd('ADVANCE_PLAN', { planId: p.id, delta: delta });
+      await this.loadScheduleState();
+    },
+
+    async resetEbbinghausProgress(p) {
+      if (!confirm('重置学习进度将清零学习日、游标、断点，并清空该计划的艾宾浩斯复习历史。确定继续？')) return;
+      await this.cmd('RESET_EBBINGHAUS_PROGRESS', { planId: p.id });
+      if (this.lastCmdError) return;
+      await this.loadScheduleState();
+      this.toast('已重置学习进度');
+    },
+
+    planRefSlotTimes(p) {
+      return (this.scheduleState.slots || [])
+        .filter((s) => (s.steps || []).some((st) => Number(st.planId) === Number(p.id)))
+        .map((s) => s.startTime)
+        .sort();
+    },
+
+    async deletePlan(p) {
+      const refs = this.planRefSlotTimes(p);
+      const msg = refs.length
+        ? '该计划已被 ' + refs.join('、') + ' 的时间槽引用，删除会同时移除这些时间槽里的播放步骤。确定删除「' + p.name + '」？'
+        : '删除计划「' + p.name + '」？此操作不可恢复。';
+      if (!confirm(msg)) return;
+      await this.cmd('DELETE_PLAN', { planId: p.id });
+      if (this.lastCmdError) return;
+      if (this.focusPlanId === Number(p.id)) this.focusPlanId = null;
+      if (this.planEditPlanId === Number(p.id)) this.closePlanEditor();
+      await this.loadScheduleState();
+      this.toast('已删除计划');
+    },
+
+    async startSlot(slot) {
+      await this.cmd('START_SLOT', { slotId: slot.id });
+      if (this.lastCmdError) return;
+      this.toast('已开始执行 ' + slot.startTime);
+    },
+
+    async playStep(slotId, stepId) {
+      await this.cmd('START_STEP', { slotId: slotId, stepId: stepId });
+      if (this.lastCmdError) return;
+      this.toast('正在试播该步骤');
+    },
+
+    async loadPlanFolders() {
+      await this.loadScheduleState();
+      this.planSourceChangePlanId = 0;
+      this.planSourceChangeStepId = 0;
+      this.addStepForSlotId = 0;
+      this.planFolderParentId = null;
+      this.planCloudMode = false;
+      this.planFolderPickerOpen = true;
+    },
+
+    openPlanSourcePicker(p, stepId) {
+      if (!p) return;
+      const step = Number(stepId) || 0;
+      if (!step && !confirm('将影响所有引用该计划的时间槽，确定更换目录？')) return;
+      this.planSourceChangePlanId = Number(p.id);
+      this.planSourceChangeStepId = step;
+      this.addStepForSlotId = 0;
+      this.planFolderParentId = null;
+      this.planCloudMode = false;
+      this.planFolderPickerOpen = true;
+    },
+
+    closePlanFolderPicker() {
+      this.planFolderPickerOpen = false;
+      this.planSourceChangePlanId = 0;
+      this.planSourceChangeStepId = 0;
+      this.addStepForSlotId = 0;
+    },
+
+    async openPlanCloud() {
+      this.planCloudMode = true;
+      await this.loadPlanCloudDir('/');
+    },
+
+    async loadPlanCloudDir(path) {
+      this.planCloudPath = path || '/';
+      this.planCloudLoading = true;
+      this.planCloudError = '';
+      this.planCloudEntries = [];
+      try {
+        const data = await this.cmd('LIST_CLOUD_DIR', { remotePath: this.planCloudPath }, true);
+        if (data) {
+          this.planCloudEntries = (data.entries || []).filter((e) => e.isDirectory);
+        } else {
+          this.planCloudError = '无法连接网盘服务，请先在设备「系统设置」页确认网盘服务为运行中';
+        }
+      } finally {
+        this.planCloudLoading = false;
+      }
+    },
+
+    planCloudUp() {
+      const trimmed = String(this.planCloudPath || '/').replace(/\/+$/, '');
+      if (!trimmed || trimmed === '/') {
+        this.loadPlanCloudDir('/');
+        return;
+      }
+      const idx = trimmed.lastIndexOf('/');
+      this.loadPlanCloudDir(idx <= 0 ? '/' : trimmed.slice(0, idx));
+    },
+
+    enterPlanCloudDir(d) {
+      this.loadPlanCloudDir(d.remotePath);
+    },
+
+    async createPlanFromPlanCloud() {
+      const path = this.planCloudPath || '/';
+      const name = path.trim().replace(/\/+$/, '').split('/').filter(Boolean).pop() || '网盘目录';
+      const synced = await this.cmd('SYNC_CLOUD_PLAN_FOLDER', { remotePath: path });
+      if (!synced) return;
+      if (!synced.folderPath) {
+        this.toast('该网盘目录下没有可用音频');
+        return;
+      }
+      if (this.planSourceChangePlanId) {
+        const planId = this.planSourceChangePlanId;
+        const stepId = this.planSourceChangeStepId;
+        this.planSourceChangePlanId = 0;
+        this.planSourceChangeStepId = 0;
+        this.planFolderPickerOpen = false;
+        await this.cmd('CHANGE_PLAN_SOURCE', {
+          planId: planId,
+          stepId: stepId || undefined,
+          sourceUri: synced.folderPath
+        });
+        await this.loadScheduleState();
+        this.toast(stepId ? '已更换当前步骤目录，其他时间槽不受影响' : '已更换目录，进度与内容选择已重置');
+        return;
+      }
+      const planName = synced.folderName || name;
+      const created = await this.cmd('CREATE_PLAN', { sourceUri: synced.folderPath, name: planName });
+      this.planFolderPickerOpen = false;
+      const attachSlotId = Number(this.addStepForSlotId) || 0;
+      if (attachSlotId && created && created.planId) {
+        await this.attachPlanToSlot(attachSlotId, Number(created.planId));
+        return;
+      }
+      this.addStepForSlotId = 0;
+      this.focusPlanId = created && created.planId ? Number(created.planId) : null;
+      await this.loadScheduleState();
+      if (this.focusPlanId) {
+        const plan = this.planById(this.focusPlanId);
+        if (plan) this.openPlanEditor(plan);
+        this.toast('已创建计划「' + planName + '」，请设置播放模式');
+      }
+    },
+
+    planFolderChildren() {
+      const parent = this.planFolderParentId === null ? null : Number(this.planFolderParentId);
+      return (this.scheduleState.folders || [])
+        .filter((f) => (f.parentId === null || f.parentId === undefined ? null : Number(f.parentId)) === parent)
+        .sort((a, b) => String(a.name).localeCompare(String(b.name), 'zh-Hans-CN'));
+    },
+
+    planFolderHasChildren(f) {
+      return (this.scheduleState.folders || []).some((x) => Number(x.parentId) === Number(f.id));
+    },
+
+    planFolderPath() {
+      const chain = [];
+      let id = this.planFolderParentId;
+      const all = this.scheduleState.folders || [];
+      while (id !== null && id !== undefined) {
+        const f = all.find((x) => Number(x.id) === Number(id));
+        if (!f) break;
+        chain.unshift(f.name);
+        id = f.parentId;
+      }
+      return chain.length ? chain.join(' / ') : '全部目录';
+    },
+
+    upPlanFolder() {
+      const all = this.scheduleState.folders || [];
+      const cur = all.find((x) => Number(x.id) === Number(this.planFolderParentId));
+      this.planFolderParentId = cur && cur.parentId !== null && cur.parentId !== undefined
+        ? Number(cur.parentId) : null;
+    },
+
+    onPlanFolderTap(f) {
+      if (this.planFolderHasChildren(f)) {
+        this.planFolderParentId = Number(f.id);
+      } else if (f.isAlbum && f.playable) {
+        this.createPlanFromFolder(f);
+      }
+    },
+
+    async createPlanFromFolder(f) {
+      if (this.planSourceChangePlanId) {
+        const planId = this.planSourceChangePlanId;
+        const stepId = this.planSourceChangeStepId;
+        this.planSourceChangePlanId = 0;
+        this.planSourceChangeStepId = 0;
+        this.planFolderPickerOpen = false;
+        await this.cmd('CHANGE_PLAN_SOURCE', {
+          planId: planId,
+          stepId: stepId || undefined,
+          sourceUri: f.path
+        });
+        await this.loadScheduleState();
+        this.toast(stepId ? '已更换当前步骤目录，其他时间槽不受影响' : '已更换目录，进度与内容选择已重置');
+        return;
+      }
+      const res = await this.cmd('CREATE_PLAN', { sourceUri: f.path, name: f.name });
+      this.planFolderPickerOpen = false;
+      const attachSlotId = Number(this.addStepForSlotId) || 0;
+      if (attachSlotId && res && res.planId) {
+        await this.attachPlanToSlot(attachSlotId, Number(res.planId));
+        return;
+      }
+      this.addStepForSlotId = 0;
+      this.focusPlanId = res && res.planId ? Number(res.planId) : null;
+      await this.loadScheduleState();
+      if (this.focusPlanId) {
+        const plan = this.planById(this.focusPlanId);
+        if (plan) this.openPlanEditor(plan);
+        this.toast('已创建计划「' + f.name + '」，请设置播放模式');
+      }
+    },
+
+    formatDateTime(iso) {
+      if (!iso) return '';
+      const m = String(iso).match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/);
+      return m ? (m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5]) : iso;
+    },
+
+    // ==================== Tab 1: 播控台 ====================
+
+    isGloballyPaused() {
+      return !!((this.scheduleState.control || {}).isPaused);
+    },
+
+    async toggleGlobalPause() {
+      if (this.pending.globalPause) return;
+      this.pending.globalPause = true;
+      try {
+        const paused = this.isGloballyPaused();
+        await this.cmd('SET_SCHEDULE_PAUSED', { isPaused: !paused });
+        if (this.lastCmdError) return;
+        await this.loadScheduleState();
+        this.toast(paused ? '已恢复排课' : '已暂停排课');
+      } finally {
+        this.pending.globalPause = false;
+      }
+    },
+
+    // 播控滑块防误触状态机（支持进度条/倍速/音量，纵向优先滚屏、禁用轨道单点跳变）
+    activeSliderKind: null,
+    _sliderGesture: null,
+    _speedCommitTimer: null,
+    _volumeCommitTimer: null,
+
+    /** 倍速按 0.05x 步进吸附（0.50x ~ 2.00x） */
+    snapSpeed(val) {
+      const snapped = Math.round(Number(val) * 20) / 20;
+      return Math.min(2.0, Math.max(0.5, Number(snapped.toFixed(2))));
+    },
+
+    /** 音量按 5% 步进吸附（0% ~ 100%） */
+    snapVolume(val) {
+      const snapped = Math.round(Number(val) / 5) * 5;
+      return Math.min(100, Math.max(0, snapped));
+    },
+
+    /** 获取指定滑块的当前 0..100 填充百分比 */
+    sliderPercent(kind) {
+      if (kind === 'seek') {
+        const r = Math.min(1, Math.max(0, Number(this.seekSliderValue()) || 0));
+        return r * 100;
+      }
+      if (kind === 'speed') {
+        const v = this.speedDraft != null ? Number(this.speedDraft) : Number(this.status.speed || 1.0);
+        return Math.min(100, Math.max(0, ((v - 0.5) / 1.5) * 100));
+      }
+      if (kind === 'volume') {
+        const v = this.volumeDraft != null ? Number(this.volumeDraft) : Number((this.status.volume && this.status.volume.current) || 0);
+        return Math.min(100, Math.max(0, v));
+      }
+      return 0;
+    },
+
+    /** 由水平指针坐标换算 0..1 滑块比例（两端各留 11px 拇指半径） */
+    _sliderRatioFromClientX(rect, clientX) {
+      const radius = 11;
+      const usable = Math.max(1, rect.width - radius * 2);
+      return Math.min(1, Math.max(0, (clientX - rect.left - radius) / usable));
+    },
+
+    /** 播控滑块 pointerdown：仅记录起点，绝不单点跳变 */
+    sliderPointerDown(kind, e) {
+      if (e.button !== undefined && e.button !== 0 && e.pointerType === 'mouse') return;
+      if (kind === 'seek' && !this.status.track) return;
+      const el = e.currentTarget;
+      const rect = el.getBoundingClientRect();
+      const currentRatio = this.sliderPercent(kind) / 100;
+      const thumbX = rect.left + 11 + currentRatio * Math.max(1, rect.width - 22);
+      const onThumb = Math.abs(e.clientX - thumbX) <= 24;
+      this._sliderGesture = {
+        kind,
+        el,
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        rect,
+        onThumb,
+        dragging: false,
+        lastSent: null
+      };
+    },
+
+    /** 播控滑块 pointermove：纵向划屏放行，仅横向位移超阈值或按住拇指拖动才生效 */
+    sliderPointerMove(e) {
+      const g = this._sliderGesture;
+      if (!g || g.pointerId !== e.pointerId) return;
+      const dx = e.clientX - g.startX;
+      const dy = e.clientY - g.startY;
+      if (!g.dragging) {
+        // 纵向滚动主导：立刻放弃跟踪，交给浏览器页面滚动
+        if (Math.abs(dy) > Math.abs(dx) && Math.abs(dy) > 8) {
+          this._sliderGesture = null;
+          return;
+        }
+        const dragThreshold = g.onThumb ? 3 : 8;
+        if (Math.abs(dx) < dragThreshold || Math.abs(dx) < Math.abs(dy)) {
+          return;
+        }
+        g.dragging = true;
+        this.activeSliderKind = g.kind;
+        try { g.el.setPointerCapture(g.pointerId); } catch (_) {}
+      }
+      if (e.cancelable) e.preventDefault();
+      const ratio = this._sliderRatioFromClientX(g.rect, e.clientX);
+      if (g.kind === 'seek') {
+        this.onSeekInput(ratio);
+      } else if (g.kind === 'speed') {
+        const snapped = this.snapSpeed(0.5 + ratio * 1.5);
+        if (this.speedDraft !== snapped) {
+          this.speedDraft = snapped;
+          this._scheduleDebouncedSpeedCommit(snapped, g);
+        }
+      } else if (g.kind === 'volume') {
+        const snapped = this.snapVolume(ratio * 100);
+        if (this.volumeDraft !== snapped) {
+          this.volumeDraft = snapped;
+          this._scheduleDebouncedVolumeCommit(snapped, g);
+        }
+      }
+    },
+
+    /** 播控滑块 pointerup：仅在真实拖拽过的情况下提交最终值，纯点击轨道直接忽略 */
+    async sliderPointerUp(e) {
+      const g = this._sliderGesture;
+      if (!g || g.pointerId !== e.pointerId) return;
+      this._sliderGesture = null;
+      this.activeSliderKind = null;
+      try { if (g.el.hasPointerCapture && g.el.hasPointerCapture(g.pointerId)) g.el.releasePointerCapture(g.pointerId); } catch (_) {}
+      if (!g.dragging) return;
+      if (g.kind === 'seek') {
+        const ratio = this.seekDragRatio != null ? this.seekDragRatio : this._sliderRatioFromClientX(g.rect, e.clientX);
+        await this.onSeekCommit(ratio);
+      } else if (g.kind === 'speed') {
+        if (this._speedCommitTimer) { clearTimeout(this._speedCommitTimer); this._speedCommitTimer = null; }
+        const val = this.speedDraft != null ? this.speedDraft : this.snapSpeed(0.5 + this._sliderRatioFromClientX(g.rect, e.clientX) * 1.5);
+        this.speedDraft = null;
+        if (g.lastSent !== val) {
+          await this.setSpeed(val);
+        } else {
+          this.status.speed = val;
+          this.toast('倍速已设为 ' + val.toFixed(2) + 'x');
+        }
+      } else if (g.kind === 'volume') {
+        if (this._volumeCommitTimer) { clearTimeout(this._volumeCommitTimer); this._volumeCommitTimer = null; }
+        const val = this.volumeDraft != null ? this.volumeDraft : this.snapVolume(this._sliderRatioFromClientX(g.rect, e.clientX) * 100);
+        this.volumeDraft = null;
+        if (g.lastSent !== val) {
+          await this.setVolume(val);
+        } else {
+          this.status.volume.current = val;
+          this.toast('音量已设为 ' + val + '%');
+        }
+      }
+    },
+
+    /** 播控滑块手势被系统取消时清理预览态 */
+    sliderPointerCancel(e) {
+      const g = this._sliderGesture;
+      if (!g || (e && g.pointerId !== e.pointerId)) return;
+      this._sliderGesture = null;
+      this.activeSliderKind = null;
+      if (this._speedCommitTimer) { clearTimeout(this._speedCommitTimer); this._speedCommitTimer = null; }
+      if (this._volumeCommitTimer) { clearTimeout(this._volumeCommitTimer); this._volumeCommitTimer = null; }
+      if (g.kind === 'seek') this.seekDragRatio = null;
+      if (g.kind === 'speed') this.speedDraft = null;
+      if (g.kind === 'volume') this.volumeDraft = null;
+    },
+
+    _scheduleDebouncedSpeedCommit(val, gesture) {
+      if (this._speedCommitTimer) clearTimeout(this._speedCommitTimer);
+      this._speedCommitTimer = setTimeout(async () => {
+        this._speedCommitTimer = null;
+        if (gesture) gesture.lastSent = val;
+        this.status.speed = val;
+        await this.cmd('SET_SPEED', { speed: val }, true);
+      }, 150);
+    },
+
+    _scheduleDebouncedVolumeCommit(val, gesture) {
+      if (this._volumeCommitTimer) clearTimeout(this._volumeCommitTimer);
+      this._volumeCommitTimer = setTimeout(async () => {
+        this._volumeCommitTimer = null;
+        if (gesture) gesture.lastSent = val;
+        this.status.volume.current = val;
+        await this.cmd('SET_VOLUME', { volume: val }, true);
+      }, 150);
+    },
+
+    /** 键盘左右方向键微调支持 */
+    async sliderKeyDown(kind, e) {
+      const dir = (e.key === 'ArrowRight' || e.key === 'ArrowUp') ? 1
+        : (e.key === 'ArrowLeft' || e.key === 'ArrowDown') ? -1 : 0;
+      if (!dir) return;
+      e.preventDefault();
+      if (kind === 'seek') {
+        if (!this.status.track) return;
+        const next = Math.min(1, Math.max(0, this.seekSliderValue() + dir * 0.05));
+        await this.onSeekCommit(next);
+      } else if (kind === 'speed') {
+        await this.adjustSpeed(dir * 0.05);
+      } else if (kind === 'volume') {
+        const cur = Number((this.status.volume && this.status.volume.current) || 0);
+        await this.setVolume(this.snapVolume(cur + dir * 5));
+      }
+    },
+
+    onSpeedInput(val) {
+      this.speedDraft = this.snapSpeed(val);
+    },
+
+    async commitSpeed(val) {
+      const clamped = this.snapSpeed(val);
+      this.speedDraft = null;
+      await this.setSpeed(clamped);
+    },
+
+    async setSpeed(val) {
+      const clamped = this.snapSpeed(val);
+      this.status.speed = clamped;
+      this.speedDraft = null;
+      await this.cmd('SET_SPEED', { speed: clamped });
+      if (this.lastCmdError) return;
+      this.toast('倍速已设为 ' + clamped.toFixed(2) + 'x');
+    },
+
+    async adjustSpeed(delta) {
+      const base = this.speedDraft != null ? this.speedDraft : (this.status.speed || 1.0);
+      const next = this.snapSpeed(Number(base) + delta);
+      await this.setSpeed(next);
+    },
+
+    // 播放列表 / 定时播放
+    playlistOpen: false,
+    sleepTimerOpen: false,
+    sleepTimerCustom: 30,
+    nowMs: Date.now(),
+    // 进度条拖动中的本地比例（null 表示跟随设备状态）
+    seekDragRatio: null,
+
+    async seekRatio(ratio) {
+      const dur = (this.status.track && this.status.track.durMs) || 0;
+      if (dur <= 0) return;
+      const posMs = Math.round(Number(ratio) * dur);
+      await this.cmd('SEEK', { posMs }, true);
+    },
+
+    /** 进度条显示值：拖动中优先用本地值，松手后跟回设备状态 */
+    seekSliderValue() {
+      if (this.seekDragRatio != null) return this.seekDragRatio;
+      const t = this.status.track;
+      return t && t.durMs > 0 ? t.posMs / t.durMs : 0;
+    },
+
+    seekDisplayPosMs() {
+      const t = this.status.track;
+      if (!t) return 0;
+      if (this.seekDragRatio != null && t.durMs > 0) return Math.round(this.seekDragRatio * t.durMs);
+      return t.posMs;
+    },
+
+    onSeekInput(val) {
+      this.seekDragRatio = Number(val);
+    },
+
+    async onSeekCommit(val) {
+      this.seekDragRatio = Number(val);
+      await this.seekRatio(val);
+      // 等设备状态回推后再交还给实时进度，避免滑块回跳
+      setTimeout(() => { this.seekDragRatio = null; }, 500);
+    },
+
+    // 5 / 10 分钟临时暂停：仅本地 nowMs 倒计时，绝不新增每秒发包
+    tempPauseRemainingMs() {
+      const until = Number((this.status && this.status.tempPauseUntilMs) || 0);
+      if (!(until > 0)) return 0;
+      return Math.max(0, until - this.nowMs);
+    },
+
+    tempPauseActive() {
+      const until = Number((this.status && this.status.tempPauseUntilMs) || 0);
+      return until > 0 && this.tempPauseRemainingMs() > 0;
+    },
+
+    tempPauseText() {
+      const totalSec = Math.max(0, Math.ceil(this.tempPauseRemainingMs() / 1000));
+      const h = Math.floor(totalSec / 3600);
+      const m = Math.floor((totalSec % 3600) / 60);
+      const s = totalSec % 60;
+      const mm = String(m).padStart(2, '0');
+      const ss = String(s).padStart(2, '0');
+      const clock = h > 0 ? (String(h).padStart(2, '0') + ':' + mm + ':' + ss) : (mm + ':' + ss);
+      return clock + ' 后自动续播';
+    },
+
+    tempPauseTierActive(minutes) {
+      return this.tempPauseActive() && Number(this.status && this.status.tempPauseMinutes) === Number(minutes);
+    },
+
+    canTriggerTempPause() {
+      return Boolean((this.status && this.status.playing) || this.tempPauseActive());
+    },
+
+    async triggerTempPause(minutes) {
+      const m = Number(minutes) === 10 ? 10 : 5;
+      const res = await this.runCmd('tempPause' + m, 'TEMP_PAUSE', { minutes: m, allowToggleOff: true }, { success: '' });
+      if (this.lastCmdError) return null;
+      if (res && res.active === false) {
+        this.toast('已恢复播放');
+      } else if (res && res.active === true) {
+        this.toast('已临时暂停 ' + m + ' 分钟');
+      }
+      return res;
+    },
+
+    async cancelTempPause(resume) {
+      const r = !!resume;
+      return this.runCmd(
+        r ? 'tempPauseResume' : 'tempPauseCancel',
+        'CANCEL_TEMP_PAUSE',
+        { resume: r },
+        { success: r ? '已立即续播' : '已取消自动续播' }
+      );
+    },
+
+    // 倒计时归零后静默校正一次 GET_STATUS（按 tempPauseUntilMs 仅触发一次，防漏收推送且绝不循环请求）
+    _resyncTempPauseExpiryOnce() {
+      const until = Number((this.status && this.status.tempPauseUntilMs) || 0);
+      if (!(until > 0) || this.nowMs < until + 1500) return;
+      if (!this.transport || typeof this.transport.sendCommand !== 'function') return;
+      if (this._tempPauseResyncUntilMs === until) return;
+      this._tempPauseResyncUntilMs = until;
+      try {
+        Promise.resolve(this.transport.sendCommand('GET_STATUS', null))
+          .then((snap) => {
+            if (snap && typeof snap === 'object') this.status = Object.assign({}, this.status, snap);
+          })
+          .catch(() => {});
+      } catch (_) {}
+    },
+
+    sleepTimerActive() {
+      return Number(this.status.sleepTimerEndAtMs || 0) > 0 || !!this.status.sleepTimerStopAfterTrack;
+    },
+
+    sleepTimerText() {
+      if (this.status.sleepTimerStopAfterTrack) return '定时停止：播完当前这首后停止';
+      const end = Number(this.status.sleepTimerEndAtMs || 0);
+      if (!end) return '';
+      const leftSec = Math.max(0, Math.floor((end - this.nowMs) / 1000));
+      const mm = String(Math.floor(leftSec / 60)).padStart(2, '0');
+      const ss = String(leftSec % 60).padStart(2, '0');
+      return `定时停止：还剩 ${mm}:${ss}`;
+    },
+
+    async playQueueIndex(index) {
+      await this.cmd('PLAY_QUEUE_INDEX', { index: Number(index) }, true);
+      if (this.lastCmdError) return;
+      this.playlistOpen = false;
+    },
+
+    async startSleepTimer(minutes) {
+      const m = Math.max(1, Math.round(Number(minutes) || 0));
+      await this.cmd('SET_SLEEP_TIMER', { minutes: m });
+      if (this.lastCmdError) return;
+      this.sleepTimerOpen = false;
+      this.toast('已开始定时：' + m + ' 分钟后停止');
+    },
+
+    /** 自定义定时分钟数：复用上下滚动轮盘选择器 */
+    openSleepTimerWheel() {
+      const options = [];
+      for (let m = 1; m <= 180; m++) options.push({ value: m, label: m + ' 分钟' });
+      const current = Math.max(1, Math.min(180, Math.round(Number(this.sleepTimerCustom) || 30)));
+      const initIdx = current - 1;
+      this.wheelTitle = '定时停止（分钟）';
+      this.wheelOptions = options;
+      this.wheelSelectedIdx = initIdx;
+      this.wheelOnConfirm = (val) => { this.sleepTimerCustom = Number(val); };
+      this.wheelOpen = true;
+      this.$nextTick(() => {
+        if (this.$refs.wheelScroller) this.$refs.wheelScroller.scrollTop = initIdx * 44;
+      });
+    },
+
+    async startSleepTimerFinishTrack() {
+      await this.cmd('SET_SLEEP_TIMER_FINISH_TRACK');
+      if (this.lastCmdError) return;
+      this.sleepTimerOpen = false;
+      this.toast('已设置：播完当前这首后停止');
+    },
+
+    async cancelSleepTimer() {
+      await this.cmd('CANCEL_SLEEP_TIMER', {});
+      if (this.lastCmdError) return;
+      this.toast('已取消定时停止');
+    },
+
+    onVolumeInput(val) {
+      this.volumeDraft = this.snapVolume(val);
+    },
+
+    async commitVolume(val) {
+      const v = this.snapVolume(val);
+      this.volumeDraft = null;
+      await this.setVolume(v);
+    },
+
+    async setVolume(val) {
+      const v = this.snapVolume(val);
+      this.status.volume.current = v;
+      this.volumeDraft = null;
+      await this.cmd('SET_VOLUME', { volume: v });
+      if (this.lastCmdError) return;
+      this.toast('音量已设为 ' + v + '%');
+    },
+
+    async toggleLoudnessNorm() {
+      const next = !this.status.settings.loudnessNorm;
+      this.status.settings.loudnessNorm = next;
+      await this.cmd('UPDATE_SETTINGS', { loudnessNorm: next });
+      if (this.lastCmdError) return;
+      this.toast(next ? '已开启实时响度均衡' : '已关闭实时响度均衡');
+    },
+
+    cacheUsageSummaryText() {
+      const usedMb = Number(this.status.settings && this.status.settings.cacheUsedMb) || 0;
+      if (usedMb <= 0) return '';
+      const usedStr = usedMb >= 1024 ? (usedMb / 1024).toFixed(2) + ' GB' : usedMb + ' MB';
+      return `已缓存 ${usedStr}`;
+    },
+
+    async setCacheLimitMb(val) {
+      const limitMb = Math.max(0, Math.round(Number(val) || 0));
+      if (!this.status.settings) this.status.settings = {};
+      this.status.settings.cacheLimitMb = limitMb;
+      await this.cmd('UPDATE_SETTINGS', { cacheLimitMb: limitMb });
+      if (this.lastCmdError) return;
+      this.toast('缓存上限已设为 ' + (limitMb <= 0 ? '不限' : (limitMb / 1024) + ' GB'));
+    },
+
+    async evictCacheLruNow() {
+      const res = await this.runCmd('evictLru', 'EVICT_CACHE_LRU', null);
+      if (res) {
+        if (this.status.settings) this.status.settings.cacheUsedMb = res.remainingUsedMb || 0;
+        if (res.evictedFiles > 0) {
+          const mb = Math.max(1, Math.round((res.freedBytes || 0) / (1024 * 1024)));
+          this.toast(`已清理 ${res.evictedFiles} 个最久没听的本地副本，释放约 ${mb} MB`);
+          if (this.libSource === 'local') this.loadLocalDir(this.currentParentId);
+        } else {
+          this.toast('当前缓存未超上限，无需清理');
+        }
+      }
+    },
+
+    // ==================== Tab 1 长曲名跑马灯 ====================
+
+    /**
+     * 曲名行单行不换行；超出卡片宽度时首尾相接循环左移（第二份曲名为接续副本），放得下则静止。
+     * 曲名变化或卡片宽度变化时由 ResizeObserver 自动重算。
+     */
+    initTitleMarquee(wrap) {
+      const inner = wrap.firstElementChild;
+      const first = inner.children[0];
+      const second = inner.children[1];
+      let anim = null;
+      const restart = () => {
+        if (anim) anim.cancel();
+        anim = null;
+        const overflow = first.getBoundingClientRect().width > wrap.getBoundingClientRect().width + 2;
+        wrap.classList.toggle('is-looping', overflow);
+        if (!overflow || !inner.animate) return;
+        // 一个循环周期 = 曲名宽度 + 间隔：位移到这里时接续副本恰好回到起始位置
+        const segment = second.getBoundingClientRect().left - first.getBoundingClientRect().left;
+        anim = inner.animate(
+          [
+            { transform: 'translateX(0)' },
+            { transform: `translateX(-${segment}px)` }
+          ],
+          { duration: Math.max(1200, segment * 25), iterations: Infinity } // 约 40px/秒
+        );
+      };
+      if (window.ResizeObserver) {
+        const observer = new ResizeObserver(restart);
+        observer.observe(wrap);
+        observer.observe(inner);
+      } else {
+        window.addEventListener('resize', restart);
+      }
+      restart();
+    },
+
+    // ==================== Tab 2: 播放计划与同构预览 ====================
+
+// ==================== 步骤高级策略参数读写 (modeParamsJson) ====================
+
+// ==================== 双列时间轮盘选择器（时 : 分） ====================
+
+// ==================== 计划编辑器：目录逐级选择器 ====================
+
+    /** 可直接选择的目录：本地有文件的专辑 + 本次编辑临时加入的云端目录 */
+/** 已有步骤引用的纯云端目录也放进候选，避免回显成「目录已失效」 */
+/** 当前层级的子目录：只保留自身可选或子树里有可选目录的分支 */
+/** 步骤上显示的已选目录名；目录已被清空时提示重新选择 */
+// ==================== 指定曲目勾选与排序 ====================
+
+// ==================== 计划编辑器内直选网盘目录 ====================
+
+async addCurrentCloudDirToNewSchedule() {
+      if (!this.cloudPath || this.cloudPath === '/') {
+        this.toast('请先进入包含音频的网盘文件夹');
+        return;
+      }
+      this.toast('正在同步网盘专辑...');
+      const res = await this.cmd('ENQUEUE_DOWNLOAD', {
+        sourceId: this.cloudSource ? this.cloudSource.id : null,
+        remoteDirPath: this.cloudPath,
+        recursive: false,
+        syncOnly: true,
+        entries: []
+      });
+      if (!res || !res.folderId) {
+        this.toast('当前目录未找到音频文件');
+        return;
+      }
+      const name = this.cloudPath.replace(/\/+$/, '').split('/').pop() || '网盘计划';
+      const created = await this.cmd('CREATE_PLAN', {
+        sourceUri: this.cloudPath.replace(/^\/+/, ''),
+        name: name
+      });
+      if (created) {
+        this.toast('已创建计划，请到「播放计划」添加时间槽');
+        this.tab = 'schedules';
+        this.persistActiveTab();
+        try { window.scrollTo(0, 0); } catch (_) {}
+        await this.loadScheduleState();
+      }
+    },
+
+    // ==================== 上下滑动轮盘选择器 ====================
+
+onWheelScroll(e) {
+      const top = e.target.scrollTop;
+      const idx = Math.max(0, Math.min(this.wheelOptions.length - 1, Math.round(top / 44)));
+      this.wheelSelectedIdx = idx;
+    },
+
+    tapWheelItem(idx) {
+      this.wheelSelectedIdx = idx;
+      const scroller = this.$refs.wheelScroller;
+      if (scroller) scroller.scrollTo({ top: idx * 44, behavior: 'smooth' });
+    },
+
+    confirmWheel() {
+      const opt = this.wheelOptions[this.wheelSelectedIdx];
+      if (this.wheelOnConfirm && opt !== undefined) {
+        this.wheelOnConfirm(opt.value);
+      }
+      this.wheelOpen = false;
+    },
+
+// ==================== Tab 3: 资源库与网盘 ====================
+
+    async loadLocalDir(parentId) {
+      this.currentParentId = parentId || null;
+      const data = await this.cmd('LIST_LOCAL_DIR', { parentId: parentId || 0 }, true);
+      if (data) {
+        this.currentParentFolder = data.parentFolder || null;
+        this.dirFolders = data.folders || [];
+        // 本地视图只展示本机文件与已缓存音频，纯云端条目不进入本地列表
+        this.dirTracks = (data.tracks || []).filter((t) => !t.remotePath || t.localPath);
+        if (parentId) {
+          this.tracksCacheByFolder[parentId] = this.dirTracks;
+        }
+      }
+    },
+
+    switchLibrarySource(source) {
+      this.libSource = source;
+      if (source === 'local') {
+        this.loadLocalDir(this.currentParentId);
+      } else {
+        this.loadCloudDir(this.cloudPath || '/');
+      }
+    },
+
+    /**
+     * 安全删除弹窗的正文摘要：风险提示单独渲染在高亮块中，不放进普通行。
+     */
+    buildLocalDeleteSummary(preview, isFolder) {
+      const lines = [];
+      if (isFolder) {
+        lines.push(`将处理该目录及 ${Math.max(0, (preview.folderCount || 1) - 1)} 个子目录。`);
+        lines.push(`将删除 ${preview.fileCount || 0} 个本地文件，释放 ${this.formatBytes(preview.freedBytes || 0)}。`);
+      } else {
+        lines.push(`将删除 ${preview.fileCount || 0} 个本地文件，释放 ${this.formatBytes(preview.freedBytes || 0)}。`);
+      }
+      if (preview.fileCount === 0 && (preview.cloudOnlyTrackCount || 0) > 0) {
+        lines.push(`该目录只有 ${preview.cloudOnlyTrackCount} 首网盘曲目，本地没有已下载的文件，无需删除。`);
+      }
+      if ((preview.cachedTrackCount || 0) > 0) {
+        lines.push(`其中 ${preview.cachedTrackCount} 首为网盘缓存：仅清除本地缓存，保留曲目记录、播放进度与账本。`);
+      }
+      if ((preview.pureLocalTrackCount || 0) > 0) {
+        lines.push(`其中 ${preview.pureLocalTrackCount} 首为纯本地曲目：将同时删除曲目记录。`);
+      }
+      return lines;
+    },
+
+    /**
+     * 删除结果提示：什么都没删时明确说明本地没有可删的内容，避免看起来像失败
+     */
+    localDeleteToast(res) {
+      const nothingDone = !res.deletedFiles && !res.removedTrackRecords &&
+        !res.clearedCacheRecords && !res.removedFolderRecords;
+      const err = (res.errors && res.errors.length) ? `；${res.errors.length} 项失败` : '';
+      if (nothingDone) return `没有可删除的本地文件：这里只有网盘条目，本地未下载${err}`;
+      return `已删除 ${res.deletedFiles} 个文件，释放 ${this.formatBytes(res.freedBytes)}${err}`;
+    },
+
+    async deleteLocalTrack(t) {
+      const preview = await this.cmd('PREVIEW_DELETE_LOCAL_TRACK', { trackId: t.id }, true);
+      if (!preview) return;
+      this.localDeleteOpen = true;
+      this.localDeleteIsFolder = false;
+      this.localDeleteTarget = t;
+      this.localDeleteTargetName = t.title || '本地音频';
+      this.localDeleteLines = this.buildLocalDeleteSummary(preview, false);
+      this.localDeleteAffected = preview.affectedScheduleNames || [];
+    },
+
+    async deleteLocalFolder(f) {
+      const preview = await this.cmd('PREVIEW_DELETE_LOCAL_FOLDER', { folderId: f.id }, true);
+      if (!preview) return;
+      this.localDeleteOpen = true;
+      this.localDeleteIsFolder = true;
+      this.localDeleteTarget = f;
+      this.localDeleteTargetName = f.name || '本地文件夹';
+      this.localDeleteLines = this.buildLocalDeleteSummary(preview, true);
+      this.localDeleteAffected = preview.affectedScheduleNames || [];
+    },
+
+    cancelLocalDelete() {
+      this.localDeleteOpen = false;
+      this.localDeleteTarget = null;
+      this.localDeleteLines = [];
+      this.localDeleteAffected = [];
+    },
+
+    async confirmLocalDelete() {
+      if (!this.localDeleteTarget || this.pending.deleteLocal) return;
+      this.pending.deleteLocal = true;
+      try {
+        const res = this.localDeleteIsFolder
+          ? await this.cmd('DELETE_LOCAL_FOLDER', { folderId: this.localDeleteTarget.id })
+          : await this.cmd('DELETE_LOCAL_TRACK', { trackId: this.localDeleteTarget.id });
+        if (res) {
+          this.toast(this.localDeleteToast(res));
+          this.cancelLocalDelete();
+          await this.loadLocalDir(this.currentParentId);
+        }
+      } finally {
+        this.pending.deleteLocal = false;
+      }
+    },
+
+    async loadCloudDir(path) {
+      this.libSource = 'cloud';
+      const targetPath = path || this.cloudPath || '/';
+      this.cloudPath = targetPath;
+      this.cloudLoading = true;
+      this.cloudError = '';
+      try {
+        const data = await this.cmd('LIST_CLOUD_DIR', { remotePath: targetPath }, true);
+        if (data) {
+          this.cloudSource = data.source || null;
+          if (data.source) {
+            this.cloudForm = {
+              id: data.source.id || 0,
+              baseUrl: data.source.baseUrl || 'http://127.0.0.1:5244/dav',
+              username: data.source.username || '',
+              password: data.source.password || ''
+            };
+          }
+          this.cloudPath = data.currentPath || targetPath;
+          this.cloudEntries = data.entries || [];
+        } else {
+          this.cloudError = '无法连接网盘服务，请先在设备「系统设置」页确认网盘服务为运行中';
+          this.cloudEntries = [];
+        }
+      } finally {
+        this.cloudLoading = false;
+      }
+    },
+
+    cloudParentPath() {
+      if (!this.cloudPath || this.cloudPath === '/') return '/';
+      const trimmed = this.cloudPath.replace(/\/+$/, '');
+      const idx = trimmed.lastIndexOf('/');
+      return idx <= 0 ? '/' : trimmed.slice(0, idx);
+    },
+
+    async saveCloudSourceConfig() {
+      if (this.pending.saveCloud) return;
+      this.pending.saveCloud = true;
+      try {
+        const saved = await this.cmd('UPSERT_CLOUD_SOURCE', {
+          id: this.cloudForm.id || 0,
+          name: '本机网盘',
+          baseUrl: this.cloudForm.baseUrl,
+          username: this.cloudForm.username,
+          password: this.cloudForm.password
+        });
+        if (saved) {
+          this.cloudConfigOpen = false;
+          this.toast('网盘配置已保存，正在刷新目录...');
+          this.loadCloudDir('/');
+        }
+      } finally {
+        this.pending.saveCloud = false;
+      }
+    },
+
+    async cacheCloudEntry(entry, syncOnly) {
+      this.toast(syncOnly ? '正在同步网盘目录结构...' : `正在加入缓存队列：${entry.name}`);
+      const res = await this.cmd('ENQUEUE_DOWNLOAD', {
+        sourceId: this.cloudSource ? this.cloudSource.id : null,
+        recursive: !!entry.isDirectory,
+        syncOnly: !!syncOnly,
+        entries: [entry]
+      });
+      if (res) {
+        if (syncOnly) {
+          this.toast(`已入库 ${res.syncedCount} 首网盘曲目，可直接在「播放计划」编排`);
+        } else {
+          this.toast(`已同步 ${res.syncedCount} 首，新增 ${res.enqueuedCount} 条下载任务`);
+        }
+      }
+    },
+
+    async cacheCurrentCloudDir(syncOnly) {
+      this.toast(syncOnly ? '正在同步当前网盘目录入库...' : '正在将当前目录全部加入离线下载队列...');
+      const res = await this.cmd('ENQUEUE_DOWNLOAD', {
+        sourceId: this.cloudSource ? this.cloudSource.id : null,
+        remoteDirPath: this.cloudPath,
+        recursive: false,
+        syncOnly: !!syncOnly,
+        entries: []
+      });
+      if (res) {
+        if (syncOnly) {
+          this.toast(`已同步 ${res.syncedCount} 首曲目入库，可直接排入课表`);
+        } else {
+          this.toast(`已同步 ${res.syncedCount} 首，新增 ${res.enqueuedCount} 条下载任务`);
+        }
+      }
+    },
+
+    async playCloudTrack(entry) {
+      this.toast(`正在边播边存：${entry.name}`);
+      await this.cmd('PLAY_CLOUD_TRACK', {
+        sourceId: this.cloudSource ? this.cloudSource.id : null,
+        remotePath: entry.remotePath,
+        name: entry.name,
+        fileSize: entry.fileSize || 0
+      });
+    },
+
+    formatPriorityLabel(p) {
+      if (p >= 10) return '课表预缓存';
+      if (p >= 5) return '试听转正';
+      return '手动缓存';
+    },
+
+    formatDlPercent(dl) {
+      if (dl.status === 'DONE') return 100;
+      if (!dl.expectedSize || dl.expectedSize <= 0) return 0;
+      return Math.min(100, Math.round((dl.downloadedBytes * 100) / dl.expectedSize));
+    },
+
+    async scanLocalOnDevice() {
+      this.toast('正在触发扫描本地目录...');
+      const res = await this.cmd('SCAN_LOCAL_DIR');
+      if (res) {
+        this.toast(`扫描完成：${res.foldersFound} 目录，${res.tracksFound} 音频`);
+        this.loadLocalDir(this.currentParentId);
+      }
+    },
+
+    // ==================== 资源库下载进度（保留 downloadTasks） ====================
+
+    async refreshDownloads() {
+      const tasks = await this.cmd('LIST_DOWNLOADS', {}, true);
+      if (Array.isArray(tasks)) this.downloadTasks = tasks;
+    },
+
+    downloadStripVisible() {
+      const d = this.status.download || {};
+      return !!(d.active || (Number(d.pendingCount) || 0) > 0);
+    },
+
+    downloadStripText() {
+      const d = this.status.download || {};
+      if (d.active) {
+        return '正在缓存：' + (d.fileName || '音频') + ' · 等待 ' + (Number(d.pendingCount) || 0) + ' 项';
+      }
+      return '缓存队列等待中 · ' + (Number(d.pendingCount) || 0) + ' 项';
+    },
+
+    downloadStripPercent() {
+      const d = this.status.download || {};
+      return d.active ? Math.min(100, Math.max(0, Number(d.percent) || 0)) : 0;
+    },
+
+    // ==================== 多孩角色管理（UPSERT_ROLE / DELETE_ROLE） ====================
+
+    defaultRoleTargetMinutes() {
+      const settings = (this.status && this.status.settings) || {};
+      const fromSettings = Number(
+        settings.globalDailyTargetMinutes != null
+          ? settings.globalDailyTargetMinutes
+          : (settings.dailyTargetMinutes != null ? settings.dailyTargetMinutes : this.globalDailyTargetMinutes)
+      );
+      if (Number.isFinite(fromSettings) && fromSettings >= 5 && fromSettings <= 600) return Math.round(fromSettings);
+      const fromGlobal = Number(this.globalDailyTargetMinutes);
+      if (Number.isFinite(fromGlobal) && fromGlobal >= 5 && fromGlobal <= 600) return Math.round(fromGlobal);
+      const fromStats = Number(this.statsDailyGoalMin);
+      if (Number.isFinite(fromStats) && fromStats >= 5 && fromStats <= 600) return Math.round(fromStats);
+      return 60;
+    },
+
+    resetRoleForm() {
+      this.roleForm = {
+        id: '',
+        name: '',
+        colorHex: this.rolePresetColors[0] || '#4E8A6E',
+        dailyTargetMinutes: this.defaultRoleTargetMinutes()
+      };
+    },
+
+    openRoleManage() {
+      this.roleManageOpen = true;
+      this.roleFormOpen = false;
+      this.roleFormError = '';
+      this.roleDeleteConfirmId = '';
+      this.resetRoleForm();
+    },
+
+    closeRoleManage() {
+      this.roleManageOpen = false;
+      this.roleFormOpen = false;
+      this.roleFormError = '';
+      this.roleDeleteConfirmId = '';
+    },
+
+    openRoleCreate() {
+      const roles = this.childRoles();
+      const color = this.rolePresetColors[roles.length % this.rolePresetColors.length] || '#4E8A6E';
+      this.roleForm = {
+        id: '',
+        name: '',
+        colorHex: color,
+        dailyTargetMinutes: this.defaultRoleTargetMinutes()
+      };
+      this.roleFormError = '';
+      this.roleDeleteConfirmId = '';
+      this.roleFormOpen = true;
+    },
+
+    openRoleEditor(role) {
+      if (!role) return;
+      this.roleForm = {
+        id: String(role.id || ''),
+        name: String(role.name || ''),
+        colorHex: role.colorHex || this.rolePresetColors[0] || '#4E8A6E',
+        dailyTargetMinutes: Number(role.dailyTargetMinutes) || this.defaultRoleTargetMinutes()
+      };
+      this.roleFormError = '';
+      this.roleDeleteConfirmId = '';
+      this.roleFormOpen = true;
+    },
+
+    closeRoleForm() {
+      this.roleFormOpen = false;
+      this.roleFormError = '';
+    },
+
+    applyRolesList(roles) {
+      if (!Array.isArray(roles)) return;
+      this.status.roles = roles;
+      this.ensureStatsRoleFilterValid();
+    },
+
+    applyRolesMutationResponse(res) {
+      if (!res) return;
+      if (Number.isFinite(Number(res.globalDailyTargetMinutes))) {
+        this.setGlobalDailyTarget(res.globalDailyTargetMinutes);
+      }
+      if (Array.isArray(res.roles)) {
+        this.applyRolesList(res.roles);
+        return;
+      }
+      if (res.role && res.role.id) {
+        const next = this.childRoles().slice();
+        const idx = next.findIndex((r) => r && String(r.id) === String(res.role.id));
+        if (idx >= 0) next[idx] = res.role;
+        else next.push(res.role);
+        this.applyRolesList(next);
+      }
+    },
+
+    async saveRoleForm() {
+      if (this.pending.saveRole) return;
+      const f = this.roleForm || {};
+      const name = String(f.name || '').trim().slice(0, 8);
+      if (!name) {
+        this.roleFormError = '请输入角色名称（最多 8 个字）';
+        this.toast(this.roleFormError);
+        return;
+      }
+      const target = Math.round(Number(f.dailyTargetMinutes));
+      if (!Number.isFinite(target) || target < 5 || target > 600) {
+        this.roleFormError = '每日目标需在 5～600 分钟之间';
+        this.toast(this.roleFormError);
+        return;
+      }
+      this.roleFormError = '';
+      this.pending.saveRole = true;
+      try {
+        const wasEditing = !!f.id;
+        const payload = {
+          name: name,
+          colorHex: f.colorHex || this.rolePresetColors[0] || '#4E8A6E',
+          dailyTargetMinutes: target
+        };
+        if (f.id) payload.id = String(f.id);
+        const res = await this.cmd('UPSERT_ROLE', payload);
+        if (this.lastCmdError || !res) return;
+        this.applyRolesMutationResponse(res);
+        this.closeRoleForm();
+        this.toast(wasEditing ? '角色已保存' : '已添加角色');
+        await this.refreshStats();
+      } finally {
+        this.pending.saveRole = false;
+      }
+    },
+
+    askDeleteRole(role) {
+      if (!role) return;
+      this.roleDeleteConfirmId = String(role.id || '');
+      if (this.roleFormOpen && String(this.roleForm.id || '') === this.roleDeleteConfirmId) {
+        this.roleFormOpen = false;
+        this.roleFormError = '';
+      }
+    },
+
+    cancelDeleteRole() {
+      this.roleDeleteConfirmId = '';
+    },
+
+    roleDeleteName() {
+      const role = this.roleById(this.roleDeleteConfirmId);
+      return role ? (role.name || '') : '';
+    },
+
+    async confirmDeleteRole() {
+      if (this.pending.deleteRole) return;
+      const id = String(this.roleDeleteConfirmId || '');
+      if (!id) return;
+      this.pending.deleteRole = true;
+      try {
+        const res = await this.cmd('DELETE_ROLE', { id: id });
+        if (this.lastCmdError || !res) return;
+        if (Array.isArray(res.roles)) {
+          this.applyRolesList(res.roles);
+        } else {
+          this.applyRolesList(this.childRoles().filter((r) => r && String(r.id) !== id));
+        }
+        this.roleDeleteConfirmId = '';
+        if (String(this.roleForm.id || '') === id) {
+          this.roleFormOpen = false;
+          this.roleFormError = '';
+        }
+        if (this.statsRoleFilter === id || !this.isMultiRoleEnabled()) {
+          this.statsRoleFilter = 'ALL';
+        }
+        this.ensureStatsRoleFilterValid();
+        this.toast('角色已删除，历史播放记录不受影响');
+        await this.refreshStats();
+        if (this.statsSelectedDate) await this.loadDayLogs(this.statsSelectedDate);
+      } finally {
+        this.pending.deleteRole = false;
+      }
+    },
+
+    async selectStatsRoleFilter(roleId) {
+      const raw = String(roleId == null ? 'ALL' : roleId).trim() || 'ALL';
+      const next = raw === 'ALL' ? 'ALL' : raw;
+      if (next === this.statsRoleFilter) return;
+      const valid = next === 'ALL' ||
+        (this.isMultiRoleEnabled() && !!this.roleById(next));
+      this.statsRoleFilter = valid ? next : 'ALL';
+      // 立即按当前筛选角色目标与 todayRoleMinutes 预显示，避免等待 GET_STATS 返回时跳变
+      await this.refreshStats();
+      if (this.statsSelectedDate) await this.loadDayLogs(this.statsSelectedDate);
+    },
+
+    // ==================== 账本记录角色改标（UPDATE_PLAY_LOG_ROLES） ====================
+
+    openRecordRolePicker(rec) {
+      if (!rec || !rec.logId || !this.isMultiRoleEnabled()) return;
+      this.roleTagTarget = rec;
+      this.roleTagDraft = this.recordValidRoles(rec).map((r) => String(r.id));
+      this.roleTagPickerOpen = true;
+    },
+
+    closeRecordRolePicker() {
+      this.roleTagPickerOpen = false;
+      this.roleTagTarget = null;
+      this.roleTagDraft = [];
+    },
+
+    toggleRoleTagDraft(roleId) {
+      const id = String(roleId == null ? '' : roleId).trim();
+      if (!id) return;
+      const next = this.roleTagDraft.slice();
+      const idx = next.indexOf(id);
+      if (idx >= 0) next.splice(idx, 1);
+      else next.push(id);
+      this.roleTagDraft = next;
+    },
+
+    isRoleTagDraftSelected(roleId) {
+      const id = String(roleId == null ? '' : roleId).trim();
+      return this.roleTagDraft.includes(id);
+    },
+
+    roleTagTargetTitle() {
+      return (this.roleTagTarget && this.roleTagTarget.title) || '';
+    },
+
+    async saveRecordRoleTags() {
+      if (this.pending.updateLogRoles) return;
+      const rec = this.roleTagTarget;
+      if (!rec || !rec.logId) return;
+      this.pending.updateLogRoles = true;
+      try {
+        const roleIds = this.normalizeRoleIds(this.roleTagDraft);
+        const res = await this.cmd('UPDATE_PLAY_LOG_ROLES', { logId: Number(rec.logId), roleIds: roleIds });
+        if (this.lastCmdError || res == null) return;
+        const savedIds = res && Array.isArray(res.roleIds) ? this.normalizeRoleIds(res.roleIds) : roleIds;
+        rec.roleIds = savedIds;
+        if (this.roleTagTarget && String(this.roleTagTarget.logId) === String(rec.logId)) {
+          this.roleTagTarget.roleIds = savedIds;
+        }
+        this.closeRecordRolePicker();
+        this.toast('角色标签已保存');
+        await this.refreshStats();
+        if (this.statsSelectedDate) await this.loadDayLogs(this.statsSelectedDate);
+      } finally {
+        this.pending.updateLogRoles = false;
+      }
+    },
+
+    // ==================== 账本与备份 ====================
+
+    applyStats(res, filterAtRequest) {
+      if (!res) return;
+      const appliedFilter = filterAtRequest != null ? String(filterAtRequest) : String(this.statsRoleFilter || 'ALL');
+      this._statsAppliedFilter = appliedFilter;
+      this.stats = {
+        todayMinutes: 0, weekMinutes: 0, totalMinutes: 0,
+        todayBySubject: [], weekBySubject: [], topTracks: [],
+        daily: [], monthly: [], weekStats: null, monthStats: null, allStats: null, albums: [],
+        ...res
+      };
+      if (!Array.isArray(this.stats.daily)) this.stats.daily = [];
+      if (!Array.isArray(this.stats.monthly)) this.stats.monthly = [];
+      if (!Array.isArray(this.stats.albums)) this.stats.albums = [];
+      if (!Array.isArray(this.stats.topTracks)) this.stats.topTracks = [];
+      if (!Array.isArray(this.stats.weekBySubject)) this.stats.weekBySubject = [];
+      if (!Array.isArray(this.stats.todayBySubject)) this.stats.todayBySubject = [];
+      if (!Array.isArray(this.stats.todayAlbums)) this.stats.todayAlbums = [];
+      // 保留老版 App 未返回 todayRecords 时的 undefined 区分，若为数组则沿用
+      if (this.stats.todayRecords !== undefined && !Array.isArray(this.stats.todayRecords)) {
+        this.stats.todayRecords = [];
+      }
+      // 同步角色列表与今日各角色分钟数（老版 App 未返回时不覆盖状态快照已有值）
+      if (Array.isArray(res.roles)) this.status.roles = res.roles;
+      if (res.todayRoleMinutes && typeof res.todayRoleMinutes === 'object' && !Array.isArray(res.todayRoleMinutes)) {
+        this.status.todayRoleMinutes = res.todayRoleMinutes;
+      }
+      if (!Array.isArray(this.status.roles)) this.status.roles = [];
+      if (!this.status.todayRoleMinutes || typeof this.status.todayRoleMinutes !== 'object' || Array.isArray(this.status.todayRoleMinutes)) {
+        this.status.todayRoleMinutes = {};
+      }
+      this.ensureStatsRoleFilterValid();
+      const currentFilter = String(this.statsRoleFilter || 'ALL');
+      if (currentFilter !== appliedFilter) {
+        this._statsAppliedFilter = currentFilter;
+      }
+      // 全局每日目标只取 globalDailyTargetMinutes（筛选 ALL 时也可回退 dailyTargetMinutes）
+      const rawGlobal = Number(res.globalDailyTargetMinutes);
+      const rawFiltered = Number(res.dailyTargetMinutes);
+      if (Number.isFinite(rawGlobal) && rawGlobal >= 5 && rawGlobal <= 600) {
+        this.setGlobalDailyTarget(rawGlobal);
+      } else if (currentFilter === 'ALL' && Number.isFinite(rawFiltered) && rawFiltered >= 5 && rawFiltered <= 600) {
+        this.setGlobalDailyTarget(rawFiltered);
+      }
+      // 缓存当前筛选口径的今日分钟数与目标，用于切换筛选时即时预显示
+      if (currentFilter === appliedFilter) {
+        this._statsTodayMinutesCache = this._statsTodayMinutesCache || {};
+        this._statsTodayMinutesCache[currentFilter] = this.statsTodayMinutesRaw();
+        if (currentFilter !== 'ALL' && Number.isFinite(rawFiltered) && rawFiltered >= 5 && rawFiltered <= 600) {
+          this._statsTargetCache = this._statsTargetCache || {};
+          this._statsTargetCache[currentFilter] = Math.round(rawFiltered);
+          const matched = this.roleById(currentFilter);
+          if (matched && !(Number(matched.dailyTargetMinutes) >= 5 && Number(matched.dailyTargetMinutes) <= 600)) {
+            matched.dailyTargetMinutes = Math.round(rawFiltered);
+          }
+        }
+      } else {
+        this.refreshStats();
+      }
+      this.saveStatusCacheThrottled();
+      this.finishBoot();
+      this._finishModeSwitchingIfRestored();
+    },
+
+    async refreshStats() {
+      const seq = (this._statsRefreshSeq = (this._statsRefreshSeq || 0) + 1);
+      const filter = String(this.statsRoleFilter || 'ALL');
+      const res = await this.cmd('GET_STATS', this.statsRoleRequestPayload(), true);
+      if (res && seq === this._statsRefreshSeq) this.applyStats(res, filter);
+    },
+
+    async refreshStatsWithFeedback() {
+      if (this.pending.stats) return;
+      this.pending.stats = true;
+      try {
+        const filter = String(this.statsRoleFilter || 'ALL');
+        const res = await this.cmd('GET_STATS', this.statsRoleRequestPayload());
+        if (res) {
+          this.applyStats(res, filter);
+          this.toast('统计已刷新');
+        }
+      } finally {
+        this.pending.stats = false;
+      }
+    },
+
+    // ==================== 账本可视化（今日 / 近7天 / 本月 / 全部） ====================
+
+    selectStatsPeriod(period) {
+      this.statsPeriod = period;
+      this.statsSelectedDate = null;
+      this.statsSelectedMonth = null;
+      this.dayLogsRecords = [];
+      this.dayLogsError = '';
+      this.dayLogsLoading = false;
+    },
+
+    statsPeriodLabel() {
+      return { today: '今日', week: '近7天', month: '本月', all: '全部' }[this.statsPeriod] || '今日';
+    },
+
+    statsTodayMinutesRaw() {
+      if (this.stats.todayStats && typeof this.stats.todayStats.minutes === 'number') {
+        return this.stats.todayStats.minutes;
+      }
+      return Number(this.stats.todayMinutes) || 0;
+    },
+
+    statsTodayMinutes() {
+      const role = this.activeStatsRole();
+      if (role) {
+        const roleId = String(role.id);
+        if (this._statsAppliedFilter === roleId) return this.statsTodayMinutesRaw();
+        // 切换筛选后 GET_STATS 返回前先用 todayRoleMinutes 即时预显示，避免跳变
+        return this.todayRoleMinutesOf(role);
+      }
+      if (this._statsAppliedFilter === 'ALL') return this.statsTodayMinutesRaw();
+      const cached = this._statsTodayMinutesCache && this._statsTodayMinutesCache.ALL;
+      if (typeof cached === 'number') return cached;
+      return this.statsTodayMinutesRaw();
+    },
+
+    statsTodayReached() {
+      const target = this.activeStatsDailyTarget();
+      return target > 0 && this.statsTodayMinutes() >= target;
+    },
+
+    statsTodayProgressPercent() {
+      const target = Number(this.activeStatsDailyTarget()) || 0;
+      if (target <= 0) return 0;
+      return Math.min(100, Math.round((this.statsTodayMinutes() * 100) / target));
+    },
+
+    statsTodayRemaining() {
+      return Math.max(0, this.activeStatsDailyTarget() - this.statsTodayMinutes());
+    },
+
+    statsTodayAlbums() {
+      return Array.isArray(this.stats.todayAlbums) ? this.stats.todayAlbums : [];
+    },
+
+    statsTodayRecords() {
+      return Array.isArray(this.stats.todayRecords) ? this.stats.todayRecords : [];
+    },
+
+    statsTodayRecordCount() {
+      return this.statsTodayRecords().length;
+    },
+
+    statsTodayVisibleRecords() {
+      const list = this.statsTodayRecords();
+      return this.statsTodayExpanded ? list : list.slice(0, 12);
+    },
+
+    /**
+     * 基于 stats.daily 与本地 statsDailyGoalMin 实时计算连续达标天数与历史最长连续天数。
+     * 修改每日目标后立即重算；若今日尚未达标，从昨日起倒推当前连续天数。
+     */
+    statsStreakInfo() {
+      const goal = Math.max(1, Number(this.activeStatsDailyTarget()) || 60);
+      const daily = Array.isArray(this.stats.daily) ? this.stats.daily : [];
+      if (!daily.length) {
+        const hit = this.statsTodayMinutes() >= goal ? 1 : 0;
+        return { current: hit, longest: hit };
+      }
+      const todayKey = this.statsDateKey(new Date());
+      const byDate = new Map();
+      daily.forEach((d) => {
+        byDate.set(d.date, Number(d.minutes) || 0);
+      });
+      // 用最新 todayMinutes 同步兜底今日值
+      byDate.set(todayKey, Math.max(byDate.get(todayKey) || 0, this.statsTodayMinutes()));
+
+      const sortedDates = Array.from(byDate.keys()).sort();
+      let longest = 0;
+      let run = 0;
+      let prevTime = null;
+      for (const dk of sortedDates) {
+        const mins = byDate.get(dk) || 0;
+        const dt = this.statsParseDate(dk).getTime();
+        const isConsecutive = prevTime !== null && Math.round((dt - prevTime) / 86400000) === 1;
+        if (mins >= goal) {
+          run = isConsecutive ? run + 1 : 1;
+          if (run > longest) longest = run;
+        } else {
+          run = 0;
+        }
+        prevTime = dt;
+      }
+
+      // 当前连续：从今天倒推；若今天还没达标则从昨天起算，避免白天未听完归零
+      const now = new Date();
+      let cursor = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      if ((byDate.get(this.statsDateKey(cursor)) || 0) < goal) {
+        cursor.setDate(cursor.getDate() - 1);
+      }
+      let current = 0;
+      while (true) {
+        const k = this.statsDateKey(cursor);
+        if (!byDate.has(k) || (byDate.get(k) || 0) < goal) break;
+        current++;
+        cursor.setDate(cursor.getDate() - 1);
+      }
+      if (current > longest) longest = current;
+      return { current, longest };
+    },
+
+    statsScheduleHealth() {
+      const h = this.stats.scheduleHealth;
+      if (!h) return null;
+      const autoMin = Math.max(0, Number(h.autoMinutes) || 0);
+      const manualMin = Math.max(0, Number(h.manualMinutes) || 0);
+      const total = autoMin + manualMin;
+      const autoPct = total > 0 ? Math.round((autoMin / total) * 100) : 0;
+      const manualPct = total > 0 ? Math.max(0, 100 - autoPct) : 0;
+      const slotHits = Array.isArray(h.slotHits) ? h.slotHits : [];
+      if (total === 0 && slotHits.length === 0) return null;
+      return { autoMinutes: autoMin, manualMinutes: manualMin, autoPct, manualPct, slotHits };
+    },
+
+    formatRecordTime(epochMs) {
+      if (!epochMs) return '--:--';
+      const d = new Date(Number(epochMs));
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mi = String(d.getMinutes()).padStart(2, '0');
+      return hh + ':' + mi;
+    },
+
+    formatRecordDuration(sec) {
+      const s = Math.max(0, Math.round(Number(sec) || 0));
+      if (s < 60) return s + '秒';
+      const m = Math.floor(s / 60);
+      const r = s % 60;
+      return r > 0 ? (m + '分' + r + '秒') : (m + '分钟');
+    },
+
+    async selectStatsHistoryDate(dateStr) {
+      if (!dateStr) return;
+      this.statsSelectedDate = dateStr;
+      this.statsSelectedMonth = null;
+      await this.loadDayLogs(dateStr);
+    },
+
+    async loadDayLogs(dateStr) {
+      if (!dateStr) return;
+      this.dayLogsLoading = true;
+      this.dayLogsError = '';
+      this.dayLogsRecords = [];
+      try {
+        const payload = { date: dateStr };
+        const filter = this.statsRoleFilter;
+        if (filter && filter !== 'ALL') payload.roleId = filter;
+        const res = await this.cmd('GET_DAY_LOGS', payload, true);
+        if (Array.isArray(res)) {
+          this.dayLogsRecords = res;
+        } else if (this.lastCmdError) {
+          this.dayLogsError = '当前设备版本暂不支持按日明细查询';
+        }
+      } finally {
+        this.dayLogsLoading = false;
+      }
+    },
+
+    openDeletePlayLogConfirm(rec, historyDate) {
+      if (!rec || !rec.logId) return;
+      this.deletePlayLogTarget = rec;
+      this.deletePlayLogDate = historyDate || null;
+      this.deletePlayLogOpen = true;
+    },
+
+    cancelDeletePlayLog() {
+      this.deletePlayLogOpen = false;
+      this.deletePlayLogTarget = null;
+      this.deletePlayLogDate = null;
+    },
+
+    async confirmDeletePlayLog() {
+      const target = this.deletePlayLogTarget;
+      const historyDate = this.deletePlayLogDate;
+      if (!target || !target.logId) return;
+      const res = await this.runCmd('deletePlayLog', 'DELETE_PLAY_LOG', { logId: target.logId });
+      if (res !== null || !this.lastCmdError) {
+        this.cancelDeletePlayLog();
+        this.toast('已删除该条收听记录');
+        await this.refreshStats();
+        if (historyDate && this.statsSelectedDate === historyDate) {
+          await this.loadDayLogs(historyDate);
+        }
+      }
+    },
+
+    statsHasDaily() {
+      return Array.isArray(this.stats.daily) && this.stats.daily.length > 0;
+    },
+
+    statsHasListeningData() {
+      return this.statsHasDaily() && this.stats.daily.some((d) => (Number(d.minutes) || 0) > 0);
+    },
+
+    statsDailyEmptyText() {
+      return this.statsHasDaily()
+        ? '近90天还没有熏听记录，播放后会自动生成。'
+        : '当前设备版本暂未提供按日明细，升级 App 后显示。';
+    },
+
+    statsHasMonthly() {
+      return Array.isArray(this.stats.monthly) && this.stats.monthly.length > 0;
+    },
+
+    statsPeriodData() {
+      const s = this.stats;
+      if (this.statsPeriod === 'today') {
+        if (s.todayStats) return s.todayStats;
+        return { minutes: s.todayMinutes || 0, bySubject: s.todayBySubject || [], timeOfDay: [] };
+      }
+      if (this.statsPeriod === 'week') {
+        if (s.weekStats) return s.weekStats;
+        return { minutes: s.weekMinutes || 0, bySubject: s.weekBySubject || [], timeOfDay: [] };
+      }
+      if (this.statsPeriod === 'month') {
+        if (s.monthStats) return s.monthStats;
+        return { minutes: 0, bySubject: [], timeOfDay: [] };
+      }
+      if (s.allStats) return s.allStats;
+      return { minutes: s.totalMinutes || 0, bySubject: [], timeOfDay: [] };
+    },
+
+    formatStatsDuration(minutes) {
+      const m = Math.max(0, Math.round(Number(minutes) || 0));
+      if (m < 60) return m + ' 分钟';
+      const h = Math.floor(m / 60);
+      const r = m % 60;
+      return r > 0 ? h + ' 小时 ' + r + ' 分钟' : h + ' 小时';
+    },
+
+    formatStatsCompactDuration(minutes) {
+      const m = Math.max(0, Math.round(Number(minutes) || 0));
+      if (m < 60) return m + '分钟';
+      const h = Math.floor(m / 60);
+      const r = m % 60;
+      return r > 0 ? h + '时' + r + '分' : h + '小时';
+    },
+
+    statsPeriodTotalText() {
+      return this.formatStatsCompactDuration(this.statsPeriodData().minutes || 0);
+    },
+
+    statsPeriodAvgLabel() {
+      return this.statsPeriod === 'all' ? '近90天日均' : '日均';
+    },
+
+    statsPeriodAvgText() {
+      if (this.statsPeriod === 'week') {
+        return Math.round((this.statsPeriodData().minutes || 0) / 7) + ' 分钟';
+      }
+      if (this.statsPeriod === 'month') {
+        const elapsed = new Date().getDate();
+        return Math.round((this.statsPeriodData().minutes || 0) / elapsed) + ' 分钟';
+      }
+      if (!this.statsHasDaily()) return '—';
+      const total = this.stats.daily.reduce((sum, d) => sum + (Number(d.minutes) || 0), 0);
+      return Math.round(total / this.stats.daily.length) + ' 分钟';
+    },
+
+    statsPeriodExtraLabel() {
+      return this.statsPeriod === 'all' ? '记录月份' : '达标天数';
+    },
+
+    statsPeriodExtraText() {
+      if (this.statsPeriod === 'all') {
+        return this.statsHasMonthly() ? this.stats.monthly.length + ' 个月' : '—';
+      }
+      if (!this.statsHasDaily()) return '—';
+      const goal = this.activeStatsDailyTarget();
+      if (this.statsPeriod === 'week') {
+        const hit = this.statsWeekDays().filter((d) => d.minutes >= goal).length;
+        return hit + '/7 天';
+      }
+      const monthKey = this.statsDateKey(new Date()).slice(0, 7);
+      const days = this.stats.daily.filter((d) => String(d.date).startsWith(monthKey));
+      const elapsed = new Date().getDate();
+      const hit = days.filter((d) => (Number(d.minutes) || 0) >= goal).length;
+      return hit + '/' + elapsed + ' 天';
+    },
+
+    statsWeekDeltaText() {
+      const prev = this.statsPreviousWeekMinutes();
+      if (prev === null || prev === 0) return '较前7天 —';
+      const current = this.statsWeekDays().reduce((sum, d) => sum + d.minutes, 0);
+      const delta = Math.round(((current - prev) / prev) * 100);
+      return '较前7天 ' + (delta >= 0 ? '+' : '') + delta + '%';
+    },
+
+    statsDateKey(date) {
+      const y = date.getFullYear();
+      const m = String(date.getMonth() + 1).padStart(2, '0');
+      const d = String(date.getDate()).padStart(2, '0');
+      return y + '-' + m + '-' + d;
+    },
+
+    statsParseDate(key) {
+      const parts = String(key || '').split('-').map(Number);
+      return new Date(parts[0] || 1970, (parts[1] || 1) - 1, parts[2] || 1);
+    },
+
+    statsWeekDays() {
+      const byDate = new Map(this.stats.daily.map((d) => [d.date, d]));
+      const today = new Date();
+      const labels = ['日', '一', '二', '三', '四', '五', '六'];
+      return Array.from({ length: 7 }, (_, i) => {
+        const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - (6 - i));
+        const key = this.statsDateKey(date);
+        const row = byDate.get(key);
+        return {
+          date: key,
+          label: labels[date.getDay()],
+          minutes: row ? (Number(row.minutes) || 0) : 0,
+          bySubject: row ? (row.bySubject || []) : [],
+          isToday: i === 6
+        };
+      });
+    },
+
+    statsPreviousWeekMinutes() {
+      if (!this.statsHasDaily()) return null;
+      const byDate = new Map(this.stats.daily.map((d) => [d.date, d]));
+      const today = new Date();
+      let total = 0;
+      for (let i = 13; i >= 7; i--) {
+        const date = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i);
+        const row = byDate.get(this.statsDateKey(date));
+        total += row ? (Number(row.minutes) || 0) : 0;
+      }
+      return total;
+    },
+
+    statsWeeklySvg() {
+      const days = this.statsWeekDays();
+      const goal = this.activeStatsDailyTarget();
+      const W = 306, H = 158, left = 12, right = 8, top = 14, bottom = 30;
+      const chartW = W - left - right;
+      const chartH = H - top - bottom;
+      const maxVal = Math.max(goal * 1.2, ...days.map((d) => d.minutes), 30);
+      const gap = 6;
+      const barW = (chartW - gap * 6) / 7;
+      const yOf = (v) => top + chartH - (Math.min(v, maxVal) / maxVal) * chartH;
+      const baseline = top + chartH;
+      let bars = '';
+      days.forEach((d, i) => {
+        const x = left + i * (barW + gap);
+        const y = yOf(d.minutes);
+        const height = Math.max(2, baseline - y);
+        bars += '<rect data-stat-date="' + d.date + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
+          '" width="' + barW.toFixed(1) + '" height="' + height.toFixed(1) +
+          '" rx="4" class="stats-bar ' + (d.minutes >= goal ? 'reached' : 'empty') + '"></rect>';
+        bars += '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (H - 10) +
+          '" text-anchor="middle" class="stats-axis-text">' + d.label + '</text>';
+      });
+      const targetY = yOf(goal).toFixed(1);
+      return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="近7天每日熏听柱状图">' +
+        bars +
+        '<line x1="' + left + '" y1="' + targetY + '" x2="' + (W - right) + '" y2="' + targetY +
+        '" class="stats-target-line"></line>' +
+        '<text x="' + (W - right) + '" y="' + (Number(targetY) - 4).toFixed(1) +
+        '" text-anchor="end" class="stats-target-text">目标 ' + goal + ' 分钟</text>' +
+        '<line x1="' + left + '" y1="' + baseline + '" x2="' + (W - right) + '" y2="' + baseline +
+        '" class="stats-axis-line"></line>' +
+        '</svg>';
+    },
+
+    statsWeekTrend() {
+      if (!this.statsHasDaily()) return [];
+      const byDate = new Map(this.stats.daily.map((d) => [d.date, d]));
+      const today = new Date();
+      const points = [];
+      for (let i = 4; i >= 0; i--) {
+        const end = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i * 7);
+        const start = new Date(end.getFullYear(), end.getMonth(), end.getDate() - 6);
+        let minutes = 0;
+        for (let d = new Date(start); d <= end; d.setDate(d.getDate() + 1)) {
+          const row = byDate.get(this.statsDateKey(d));
+          minutes += row ? (Number(row.minutes) || 0) : 0;
+        }
+        points.push({
+          label: (start.getMonth() + 1) + '/' + start.getDate(),
+          minutes
+        });
+      }
+      return points;
+    },
+
+    statsWeeklyTrendSvg() {
+      const points = this.statsWeekTrend();
+      if (!points.length) return '';
+      const W = 306, H = 92, left = 16, right = 8, top = 14, bottom = 24;
+      const chartW = W - left - right;
+      const chartH = H - top - bottom;
+      const maxVal = Math.max(1, ...points.map((p) => p.minutes));
+      const coords = points.map((p, i) => ({
+        ...p,
+        x: left + (chartW * i) / Math.max(1, points.length - 1),
+        y: top + chartH - (p.minutes / maxVal) * chartH
+      }));
+      const polyline = coords.map((p) => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
+      let body = '<polyline points="' + polyline + '" class="stats-line"></polyline>';
+      coords.forEach((p) => {
+        body += '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="3" class="stats-dot"></circle>';
+        body += '<text x="' + p.x.toFixed(1) + '" y="' + (H - 6) +
+          '" text-anchor="middle" class="stats-axis-text">' + p.label + '</text>';
+      });
+      return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="近5周熏听趋势">' + body + '</svg>';
+    },
+
+    statsMonthCells() {
+      const now = new Date();
+      const year = now.getFullYear();
+      const month = now.getMonth();
+      const todayKey = this.statsDateKey(now);
+      const daysInMonth = new Date(year, month + 1, 0).getDate();
+      const offset = (new Date(year, month, 1).getDay() + 6) % 7;
+      const byDate = new Map(this.stats.daily.map((d) => [d.date, d]));
+      const goal = this.activeStatsDailyTarget();
+      const cells = [];
+      for (let i = 0; i < offset; i++) cells.push({ blank: true, key: 'blank_' + i });
+      for (let day = 1; day <= daysInMonth; day++) {
+        const date = new Date(year, month, day);
+        const key = this.statsDateKey(date);
+        const row = byDate.get(key);
+        const minutes = row ? (Number(row.minutes) || 0) : 0;
+        let level = 0;
+        if (minutes > 0) {
+          if (minutes < goal * 0.5) level = 1;
+          else if (minutes < goal) level = 2;
+          else if (minutes < goal * 1.5) level = 3;
+          else level = 4;
+        }
+        cells.push({
+          blank: false,
+          key,
+          date: key,
+          day,
+          minutes,
+          level,
+          isToday: key === todayKey,
+          isFuture: key > todayKey
+        });
+      }
+      return cells;
+    },
+
+    statsMonthLabel() {
+      const now = new Date();
+      return (now.getMonth() + 1) + '月打卡';
+    },
+
+    statsMonthlyBarsSvg() {
+      const list = this.stats.monthly || [];
+      if (!list.length) return '';
+      const W = 306, H = 150, left = 14, right = 8, top = 22, bottom = 28;
+      const chartW = W - left - right;
+      const chartH = H - top - bottom;
+      const slotW = chartW / list.length;
+      const barW = Math.min(56, Math.max(18, slotW * 0.62));
+      const maxVal = Math.max(1, ...list.map((m) => Number(m.minutes) || 0));
+      let body = '';
+      list.forEach((item, i) => {
+        const minutes = Number(item.minutes) || 0;
+        const height = Math.max(2, (minutes / maxVal) * chartH);
+        const x = left + i * slotW + (slotW - barW) / 2;
+        const y = top + chartH - height;
+        const monthLabel = String(item.month || '').slice(5) + '月';
+        body += '<rect data-stat-month="' + item.month + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
+          '" width="' + barW.toFixed(1) + '" height="' + height.toFixed(1) +
+          '" rx="4" class="stats-bar reached"></rect>';
+        body += '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (H - 8) +
+          '" text-anchor="middle" class="stats-axis-text">' + monthLabel + '</text>';
+      });
+      return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="近6个月熏听柱状图">' + body + '</svg>';
+    },
+
+    onStatsChartClick(event) {
+      const dateEl = event.target.closest('[data-stat-date]');
+      if (dateEl) {
+        const picked = dateEl.getAttribute('data-stat-date');
+        this.selectStatsHistoryDate(picked);
+        return;
+      }
+      const monthEl = event.target.closest('[data-stat-month]');
+      if (monthEl) {
+        this.statsSelectedMonth = monthEl.getAttribute('data-stat-month');
+        this.statsSelectedDate = null;
+        this.dayLogsRecords = [];
+      }
+    },
+
+    statsSelectedDetailText() {
+      if (this.statsSelectedDate) {
+        const row = this.stats.daily.find((d) => d.date === this.statsSelectedDate);
+        if (!row || !(Number(row.minutes) > 0)) return this.statsSelectedDate + ' · 无有效熏听';
+        const parts = (row.bySubject || []).filter((s) => s.minutes > 0).slice(0, 3)
+          .map((s) => s.subject + ' ' + s.minutes + ' 分').join(' / ');
+        return this.statsSelectedDate + ' · ' + row.minutes + ' 分钟' + (parts ? ' · ' + parts : '');
+      }
+      if (this.statsSelectedMonth) {
+        const row = this.stats.monthly.find((m) => m.month === this.statsSelectedMonth);
+        return this.statsSelectedMonth + ' · ' + this.formatStatsDuration(row ? row.minutes : 0);
+      }
+      return '';
+    },
+
+    statsMilestone() {
+      const totalH = (Number(this.stats.totalMinutes) || 0) / 60;
+      const tiers = [50, 100, 300, 500, 1000];
+      const next = tiers.find((t) => totalH < t);
+      if (next === undefined) {
+        return {
+          achieved: true,
+          progress: 100,
+          label: '已达成 1000 小时',
+          caption: '累计 ' + totalH.toFixed(1) + ' 小时'
+        };
+      }
+      let prev = 0;
+      tiers.forEach((t) => { if (t < next) prev = t; });
+      const progress = Math.max(0, Math.min(100, Math.round(((totalH - prev) / (next - prev)) * 100)));
+      return {
+        achieved: false,
+        progress,
+        label: '下一目标 ' + next + ' 小时',
+        caption: '累计 ' + totalH.toFixed(1) + ' 小时 · 还差 ' + (next - totalH).toFixed(1) + ' 小时'
+      };
+    },
+
+    statsSubjectBreakdown() {
+      const list = (this.statsPeriodData().bySubject || []).filter((s) => Number(s.minutes) > 0);
+      const total = list.reduce((sum, s) => sum + Number(s.minutes), 0);
+      if (!total) return { total: 0, items: [] };
+      const colors = ['#2e7d32', '#66bb6a', '#a5d6a7', '#00695c', '#ffb74d', '#90a4ae'];
+      let items = list.slice(0, 5).map((s) => ({ name: s.subject, minutes: Number(s.minutes) }));
+      if (list.length > 5) {
+        const rest = list.slice(5).reduce((sum, s) => sum + Number(s.minutes), 0);
+        if (rest > 0) items.push({ name: '其他', minutes: rest });
+      }
+      let used = 0;
+      items = items.map((item, i) => {
+        const percent = i === items.length - 1 ? 100 - used : Math.round((item.minutes / total) * 100);
+        used += percent;
+        return {
+          ...item,
+          percent: Math.max(0, percent),
+          hours: (item.minutes / 60).toFixed(1),
+          color: colors[i % colors.length]
+        };
+      });
+      return { total, items };
+    },
+
+    statsTimeOfDayRows() {
+      const rows = this.statsPeriodData().timeOfDay || [];
+      const total = rows.reduce((sum, r) => sum + Number(r.minutes), 0);
+      if (!total) return [];
+      const labels = {
+        morning: '清晨 05–09',
+        noon: '午间 10–14',
+        evening: '晚间 15–19',
+        bedtime: '睡前 20–04'
+      };
+      let used = 0;
+      return rows.map((row, i) => {
+        const percent = i === rows.length - 1 ? 100 - used : Math.round((Number(row.minutes) / total) * 100);
+        used += percent;
+        return {
+          key: row.bucket,
+          label: labels[row.bucket] || row.bucket,
+          minutes: Number(row.minutes) || 0,
+          percent: Math.max(0, percent)
+        };
+      });
+    },
+
+    statsAlbums() {
+      const nowMs = Date.now();
+      const idleThresholdMs = 14 * 24 * 60 * 60 * 1000;
+      return (this.stats.albums || []).map((album) => {
+        const percent = album.trackCount > 0 ? Math.round((album.listenedCount / album.trackCount) * 100) : 0;
+        const avg = Number(album.avgPlays) || 0;
+        const mastered = avg >= 10 && percent >= 80;
+        const lastAt = Number(album.lastPlayedAt) || 0;
+        const idle = !mastered && lastAt > 0 && (nowMs - lastAt) > idleThresholdMs;
+        return {
+          ...album,
+          percent,
+          statusBadge: mastered ? 'mastered' : (idle ? 'idle' : '')
+        };
+      });
+    },
+
+    openStatsGoalEditor() {
+      const role = this.activeStatsRole();
+      this.statsGoalEditScope = role ? 'role' : 'global';
+      this.statsGoalEditRoleId = role ? String(role.id) : '';
+      this.statsGoalEditValue = this.activeStatsDailyTarget();
+      this.statsGoalEditOpen = true;
+    },
+
+    closeStatsGoalEditor() {
+      this.statsGoalEditOpen = false;
+    },
+
+    statsGoalEditTitle() {
+      if (this.statsGoalEditScope === 'role') {
+        const role = this.roleById(this.statsGoalEditRoleId);
+        return '修改「' + ((role && role.name) || '角色') + '」每日目标';
+      }
+      return '修改全局每日目标';
+    },
+
+    statsGoalEditHint() {
+      if (this.statsGoalEditScope === 'role') {
+        return '仅修改该角色自己的每日目标，其他角色与全局每日目标保持不变。';
+      }
+      return this.isMultiRoleEnabled()
+        ? '修改全局每日目标；未单独设置目标的角色会沿用此值。'
+        : '修改后立即生效，并同步重算今日进度与连续达标天数。';
+    },
+
+    async saveStatsGoal(value) {
+      if (this.pending.saveGoal) return;
+      const parsed = Math.round(Number(value));
+      if (!Number.isFinite(parsed) || parsed < 5 || parsed > 600) {
+        this.toast('每日目标需在 5～600 分钟之间');
+        return;
+      }
+      const role = this.statsGoalEditScope === 'role' ? this.roleById(this.statsGoalEditRoleId) : null;
+      if (this.statsGoalEditScope === 'role' && !role) {
+        this.toast('该角色已不存在，请关闭弹窗后重试');
+        return;
+      }
+      this.pending.saveGoal = true;
+      try {
+        if (role) {
+          const payload = {
+            id: String(role.id),
+            name: role.name || '未命名',
+            colorHex: role.colorHex || '#4E8A6E',
+            dailyTargetMinutes: parsed
+          };
+          const res = await this.cmd('UPSERT_ROLE', payload, true);
+          if (this.lastCmdError || !res) {
+            const errDetail = (this.lastCmdError && this.lastCmdError.message) || '设备离线或通信失败';
+            this.toast('角色目标保存失败：' + errDetail);
+            return;
+          }
+          if (res.ok === false || res.error) {
+            this.toast('角色目标保存失败：' + (res.error || '服务端拒绝'));
+            return;
+          }
+          role.dailyTargetMinutes = parsed;
+          this.applyRolesMutationResponse(res);
+          if (Number.isFinite(Number(res.globalDailyTargetMinutes))) {
+            this.setGlobalDailyTarget(res.globalDailyTargetMinutes);
+          }
+          this._statsTargetCache = this._statsTargetCache || {};
+          this._statsTargetCache[String(role.id)] = parsed;
+          this.statsGoalEditOpen = false;
+          this.toast('已将「' + (role.name || '角色') + '」每日目标设为 ' + parsed + ' 分钟');
+          await this.refreshStats();
+          return;
+        }
+        const res = await this.cmd('SET_DAILY_TARGET_MINUTES', { dailyTargetMinutes: parsed }, true);
+        if (this.lastCmdError || !res) {
+          const errDetail = (this.lastCmdError && this.lastCmdError.message) || '设备离线或通信失败';
+          this.toast('每日目标保存失败：' + errDetail);
+          return;
+        }
+        if (res.ok === false || res.error) {
+          this.toast('每日目标保存失败：' + (res.error || '服务端拒绝'));
+          return;
+        }
+        const saved = Math.round(Number(
+          res.globalDailyTargetMinutes != null ? res.globalDailyTargetMinutes : res.dailyTargetMinutes
+        ));
+        if (!Number.isFinite(saved) || saved < 5 || saved > 600) {
+          this.toast('每日目标保存失败：设备返回数据异常');
+          return;
+        }
+        this.setGlobalDailyTarget(saved);
+        this.statsGoalEditOpen = false;
+        this.toast('每日目标已设为 ' + saved + ' 分钟');
+      } finally {
+        this.pending.saveGoal = false;
+      }
+    },
+
+    async exportBackupFile() {
+      if (this.pending.exportBackup) return;
+      this.pending.exportBackup = true;
+      try {
+        const res = await this.cmd('EXPORT_BACKUP');
+        if (!res || !res.backupJson) return;
+        const blob = new Blob([res.backupJson], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `xunting-backup-${new Date().toISOString().slice(0, 10)}.json`;
+        a.click();
+        URL.revokeObjectURL(url);
+        this.toast('全量配置与账本 JSON 已下载');
+      } finally {
+        this.pending.exportBackup = false;
+      }
+    },
+
+    async importBackupFile(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const text = await file.text();
+      if (!confirm('导入备份将覆盖熏听机当前全部课表、进度与账本，确定继续吗？')) return;
+      this.pending.importBackup = true;
+      try {
+        const res = await this.cmd('IMPORT_BACKUP', { backupJson: text });
+        if (res !== null) {
+          this.toast('全量备份已恢复成功');
+          this.refreshStats();
+        }
+      } finally {
+        this.pending.importBackup = false;
+      }
+      event.target.value = '';
+    },
+
+    savePairingAndConnect() {
+      this.pairForm = window.XuntingTransport.normalizeConfig(this.pairForm);
+      window.XuntingTransport.saveConfig(this.pairForm);
+      if (this.pairForm.lan) this.savedLanUrl = window.XuntingTransport.saveLanUrl(this.pairForm.lan);
+      if (this.pairForm.pub) this.savedRemoteUrl = window.XuntingTransport.saveRemoteUrl(this.pairForm.pub);
+      if (this.transportMode === 'LOCAL') {
+        this.startTransport();
+        this.toast('连接配置已保存');
+        return;
+      }
+      this.transportMode = 'MQTT';
+      this.deviceOnline = false;
+      this.pending.pairSave = true;
+      this.startTransport();
+      this.toast('配对参数已存入浏览器，正在建立加密连接…');
+      setTimeout(() => { this.pending.pairSave = false; }, 12000);
+    },
+
+    clearPairingConfig() {
+      if (!confirm('确定清除当前浏览器的配对密钥与配置吗？清除后需重新扫码配对。')) return;
+      this._clearRemoteTimeoutWatch();
+      if (this.transport) this.transport.disconnect();
+      this.transport = null;
+      window.XuntingTransport.clearConfig();
+      this.pairForm = { v: 2, m: 'pool', d: '', k: '', lan: this.savedLanUrl || '', pub: this.savedRemoteUrl || '', wss: '', u: '', p: '', pin: '' };
+      this.deviceOnline = false;
+      this.connPhase = 'offline';
+      this.connText = '已清除配对';
+      this.pairingFormExpanded = true;
+      this.toast('已清除配对信息');
+    },
+
+    applyPairingJsonText() {
+      try {
+        const parsed = window.XuntingTransport.parsePairingInput(this.pairPasteText);
+        this.pairForm = window.XuntingTransport.normalizeConfig({
+          ...this.pairForm,
+          ...parsed
+        });
+        this.pairPasteText = '';
+        this.savePairingAndConnect();
+      } catch (e) {
+        this.toast('配对内容格式错误：' + (e && e.message ? e.message : '请检查链接或 JSON'));
+      }
+    },
+
+    canLiveQrScan() {
+      return !!(
+        window.isSecureContext &&
+        navigator.mediaDevices &&
+        typeof navigator.mediaDevices.getUserMedia === 'function'
+      );
+    },
+
+    triggerQrImagePick() {
+      if (this.qrDecoding) return;
+      if (this.qrScanning) this.stopQrScan();
+      const input = this.$refs.qrFileInput;
+      if (!input) return;
+      input.value = '';
+      input.click();
+    },
+
+    async onQrImageSelected(event) {
+      const input = event && event.target ? event.target : this.$refs.qrFileInput;
+      const file = input && input.files && input.files[0];
+      if (!file) {
+        if (input) input.value = '';
+        return;
+      }
+      if (this.qrDecoding) {
+        if (input) input.value = '';
+        return;
+      }
+      this.qrDecoding = true;
+      this.pairingCheckError = '';
+      try {
+        const decoder = window.XuntingQrDecoder && window.XuntingQrDecoder.decodeQrFromImageFile;
+        if (typeof decoder !== 'function') {
+          throw new Error('离线二维码解码模块未加载');
+        }
+        const decodedText = await decoder(file);
+        if (!decodedText) {
+          const failMsg = '未识别到二维码，请靠近屏幕居中拍摄并避开反光重试';
+          this.pairingCheckError = failMsg;
+          this.toast(failMsg);
+          return;
+        }
+        this.pairPasteText = decodedText;
+        this.applyPairingJsonText();
+      } catch (e) {
+        const errMsg = (e && e.message) ? e.message : '图片识别失败，请重试';
+        this.pairingCheckError = errMsg;
+        this.toast(errMsg);
+      } finally {
+        this.qrDecoding = false;
+        if (input) input.value = '';
+      }
+    },
+
+    async startQrScan() {
+      if (!this.canLiveQrScan()) {
+        // 不支持实时摄像头（如 HTTP 局域网或部分手机浏览器）时无缝降级至拍照 / 相册扫码
+        this.triggerQrImagePick();
+        return;
+      }
+      try {
+        this.qrScanning = true;
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' } });
+        this.qrStream = stream;
+        this.$nextTick(() => {
+          const video = this.$refs.qrVideo;
+          const canvas = this.$refs.qrCanvas;
+          video.srcObject = stream;
+          video.setAttribute('playsinline', true);
+          video.play();
+
+          const scanLoop = () => {
+            if (!this.qrScanning) return;
+            if (video.readyState === video.HAVE_ENOUGH_DATA) {
+              canvas.width = video.videoWidth;
+              canvas.height = video.videoHeight;
+              const ctx = canvas.getContext('2d');
+              ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+              const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+              const code = window.jsQR(imgData.data, imgData.width, imgData.height, { inversionAttempts: 'attemptBoth' });
+              if (code && code.data) {
+                this.stopQrScan();
+                this.pairPasteText = code.data;
+                this.applyPairingJsonText();
+                return;
+              }
+            }
+            this.qrRafId = requestAnimationFrame(scanLoop);
+          };
+          this.qrRafId = requestAnimationFrame(scanLoop);
+        });
+      } catch (e) {
+        this.qrScanning = false;
+        this.toast('无法开启实时摄像头，请改用「拍照 / 相册扫码」');
+      }
+    },
+
+    stopQrScan() {
+      this.qrScanning = false;
+      if (this.qrRafId) cancelAnimationFrame(this.qrRafId);
+      if (this.qrStream) {
+        this.qrStream.getTracks().forEach(t => t.stop());
+        this.qrStream = null;
+      }
+    },
+
+    // ==================== 格式化辅助 ====================
+
+    formatMs(ms) {
+      const sec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+      const m = String(Math.floor(sec / 60)).padStart(2, '0');
+      const s = String(sec % 60).padStart(2, '0');
+      return `${m}:${s}`;
+    },
+
+    formatEpoch(epochSec) {
+      if (!epochSec) return '--';
+      const d = new Date(epochSec * 1000);
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mi = String(d.getMinutes()).padStart(2, '0');
+      return `${mm}-${dd} ${hh}:${mi}`;
+    },
+
+    formatEpochTime(epochSec) {
+      if (!epochSec) return '--:--';
+      const d = new Date(epochSec * 1000);
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mi = String(d.getMinutes()).padStart(2, '0');
+      return `${hh}:${mi}`;
+    },
+
+    formatBytes(bytes) {
+      const b = Number(bytes) || 0;
+      if (b < 1024 * 1024) return (b / 1024).toFixed(1) + ' KB';
+      if (b < 1024 * 1024 * 1024) return (b / (1024 * 1024)).toFixed(1) + ' MB';
+      return (b / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+    },
+
+abButtonText() {
+      const ab = this.status.abLoop || {};
+      if (ab.active) return '复读中';
+      if (ab.aMs > 0) return '定B点';
+      return 'A-B';
+    },
+
+    maxSubjectMinutes(list) {
+      if (!list || list.length === 0) return 1;
+      return Math.max(1, ...list.map(i => i.minutes || 0));
+    }
+  };
+}

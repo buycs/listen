@@ -1,0 +1,306 @@
+package com.xunting.remote
+
+import com.xunting.data.db.FolderEntity
+import com.xunting.data.db.PlayLogEntity
+import com.xunting.data.db.ScheduleMode
+import com.xunting.data.db.ScheduleSlotEntity
+import com.xunting.data.db.TrackEntity
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+
+class StatsAggregatorTest {
+
+    private val zone = ZoneId.of("Asia/Shanghai")
+    private val now = LocalDateTime.of(2026, 12, 13, 12, 0)
+
+    private fun epoch(month: Int, day: Int, hour: Int, minute: Int = 0): Long =
+        LocalDateTime.of(2026, month, day, hour, minute)
+            .atZone(zone)
+            .toInstant()
+            .toEpochMilli()
+
+    private fun log(
+        trackId: Long,
+        rootFolderName: String,
+        month: Int,
+        day: Int,
+        hour: Int,
+        seconds: Int
+    ) = PlayLogEntity(
+        trackId = trackId,
+        rootFolderName = rootFolderName,
+        playedAt = epoch(month, day, hour),
+        effectiveDurationSec = seconds
+    )
+
+    private fun sample() = Triple(
+        listOf(
+            log(1, "baidu", 12, 13, 8, 600),
+            log(2, "baidu", 12, 13, 12, 300),
+            log(1, "baidu", 12, 5, 23, 1200),
+            log(3, "quark", 11, 3, 23, 600),
+            log(999, "旧目录", 12, 13, 7, 300)
+        ),
+        listOf(
+            TrackEntity(id = 1, folderId = 10, title = "A1", fileName = "a1.mp3", playCount = 12),
+            TrackEntity(id = 2, folderId = 10, title = "A2", fileName = "a2.mp3", playCount = 8),
+            TrackEntity(id = 3, folderId = 20, title = "B1", fileName = "b1.mp3", playCount = 0)
+        ),
+        listOf(
+            FolderEntity(id = 10, name = "专辑A", relativePath = "baidu/英语/专辑A"),
+            FolderEntity(id = 20, name = "语文", relativePath = "quark/语文")
+        )
+    )
+
+    @Test
+    fun `computes daily week month all and legacy stats`() {
+        val (logs, tracks, folders) = sample()
+        val stats = StatsAggregator.compute(logs, tracks, folders, now, zone)
+
+        assertEquals(20, stats.todayMinutes)
+        assertEquals(20, stats.weekMinutes)
+        assertEquals(50, stats.totalMinutes)
+        assertEquals(90, stats.daily.size)
+        assertEquals("2026-12-13", stats.daily.last().date)
+        assertEquals(20, stats.daily.last().minutes)
+        assertEquals("英语", stats.daily.last().bySubject.first().subject)
+        assertEquals(15, stats.daily.last().bySubject.first().minutes)
+
+        assertEquals(20, stats.weekStats?.minutes)
+        assertEquals(listOf("英语", "旧目录"), stats.weekStats?.bySubject?.map { it.subject })
+        assertEquals(15, stats.weekStats?.bySubject?.first()?.minutes)
+        assertEquals(5, stats.weekStats?.bySubject?.last()?.minutes)
+
+        val timeOfDay = stats.weekStats?.timeOfDay.orEmpty().associate { it.bucket to it.minutes }
+        assertEquals(15, timeOfDay["morning"])
+        assertEquals(5, timeOfDay["noon"])
+        assertEquals(0, timeOfDay["evening"])
+        assertEquals(0, timeOfDay["bedtime"])
+
+        assertEquals(listOf("2026-11", "2026-12"), stats.monthly.map { it.month })
+        assertEquals(10, stats.monthly.first().minutes)
+        assertEquals(40, stats.monthly.last().minutes)
+
+        assertEquals(35, stats.allStats?.bySubject?.first { it.subject == "英语" }?.minutes)
+        assertEquals(10, stats.allStats?.bySubject?.first { it.subject == "语文" }?.minutes)
+
+        // 旧字段继续按 rootFolderName 聚合，保持老 Web 兼容
+        assertEquals("baidu", stats.weekBySubject.first().subject)
+        assertEquals(15, stats.weekBySubject.first().minutes)
+    }
+
+    @Test
+    fun `aggregates albums from current tracks and folders`() {
+        val (logs, tracks, folders) = sample()
+        val stats = StatsAggregator.compute(logs, tracks, folders, now, zone)
+
+        assertEquals(1, stats.albums.size)
+        val album = stats.albums.first()
+        assertEquals(10L, album.folderId)
+        assertEquals("专辑A", album.name)
+        assertEquals(2, album.trackCount)
+        assertEquals(2, album.listenedCount)
+        assertEquals(20, album.totalPlays)
+        assertEquals(10.0f, album.avgPlays, 0.001f)
+        assertEquals(listOf(12, 8), stats.topTracks.map { it.playCount })
+    }
+
+    @Test
+    fun `skips cloud provider first segment for category name`() {
+        assertEquals("英语", StatsAggregator.categoryFromPath("baidu/英语/专辑A"))
+        assertEquals("语文", StatsAggregator.categoryFromPath("QUARK/语文"))
+        assertEquals("数学", StatsAggregator.categoryFromPath("115/数学"))
+        assertEquals("网盘", StatsAggregator.categoryFromPath("网盘"))
+        assertEquals("本地", StatsAggregator.categoryFromPath("本地/数学"))
+        assertNull(StatsAggregator.categoryFromPath(null))
+    }
+
+    @Test
+    fun `buckets every hour into four continuous periods`() {
+        listOf(5, 6, 9).forEach { assertEquals("morning", StatsAggregator.timeBucketOfHour(it)) }
+        listOf(10, 12, 14).forEach { assertEquals("noon", StatsAggregator.timeBucketOfHour(it)) }
+        listOf(15, 18, 19).forEach { assertEquals("evening", StatsAggregator.timeBucketOfHour(it)) }
+        listOf(20, 23, 0, 4).forEach { assertEquals("bedtime", StatsAggregator.timeBucketOfHour(it)) }
+    }
+
+    @Test
+    fun `deleted track falls back to log root folder`() {
+        val (logs, tracks, folders) = sample()
+        val stats = StatsAggregator.compute(logs, tracks, folders, now, zone)
+        assertTrue(stats.weekStats?.bySubject.orEmpty().any { it.subject == "旧目录" })
+    }
+
+    @Test
+    fun `missing folder path falls back per log instead of caching first root`() {
+        val logs = listOf(
+            log(4, "根目录A", 12, 13, 8, 120),
+            log(4, "根目录B", 12, 13, 9, 60)
+        )
+        val tracks = listOf(TrackEntity(id = 4, folderId = 99, title = "C1", fileName = "c1.mp3", playCount = 2))
+        val stats = StatsAggregator.compute(logs, tracks, emptyList(), now, zone)
+        val subjects = stats.weekStats?.bySubject.orEmpty().associate { it.subject to it.minutes }
+        assertEquals(2, subjects["根目录A"])
+        assertEquals(1, subjects["根目录B"])
+    }
+
+    @Test
+    fun `todayRecords sorts descending isolates midnight boundary and falls back on deleted tracks`() {
+        val slots = listOf(
+            ScheduleSlotEntity(id = 100L, mode = ScheduleMode.SCHOOL_DAY, startTime = "07:30", label = "早读", enabled = true)
+        )
+        val tracks = listOf(
+            TrackEntity(id = 1, folderId = 10, title = "ForestStory 01", fileName = "foreststory01.mp3", playCount = 5),
+            TrackEntity(id = 2, folderId = 10, title = "ForestStory 02", fileName = "foreststory02.mp3", playCount = 3)
+        )
+        val folders = listOf(
+            FolderEntity(id = 10, name = "森林故事", relativePath = "baidu/英语/森林故事")
+        )
+        val logs = listOf(
+            // 昨日 23:59（跨零点隔离，不应出现在今日明细）
+            PlayLogEntity(id = 1, trackId = 1, rootFolderName = "baidu", scheduleId = null, playedAt = epoch(12, 12, 23, 59), effectiveDurationSec = 300),
+            // 今日 07:35 课表早读
+            PlayLogEntity(id = 2, trackId = 1, rootFolderName = "baidu", scheduleId = 100L, playedAt = epoch(12, 13, 7, 35), effectiveDurationSec = 600, speedUsed = 1.25f),
+            // 今日 09:10 已删曲目但有目录名
+            PlayLogEntity(id = 3, trackId = 888, rootFolderName = "旧故事", scheduleId = null, playedAt = epoch(12, 13, 9, 10), effectiveDurationSec = 180),
+            // 今日 11:20 已删曲目且无有效目录名 -> 回退「已删除音频」
+            PlayLogEntity(id = 4, trackId = 999, rootFolderName = "", scheduleId = null, playedAt = epoch(12, 13, 11, 20), effectiveDurationSec = 120),
+            // 明日 00:00（跨零点隔离）
+            PlayLogEntity(id = 5, trackId = 2, rootFolderName = "baidu", scheduleId = null, playedAt = epoch(12, 14, 0, 0), effectiveDurationSec = 240)
+        )
+
+        val stats = StatsAggregator.compute(logs, tracks, folders, now, zone, slots)
+        assertEquals(listOf(4L, 3L, 2L), stats.todayRecords.map { it.logId })
+        assertEquals("已删除音频", stats.todayRecords[0].title)
+        assertEquals("旧故事", stats.todayRecords[1].title)
+        assertEquals("ForestStory 01", stats.todayRecords[2].title)
+        assertEquals("早读", stats.todayRecords[2].slotName)
+        assertEquals(1.25f, stats.todayRecords[2].speed, 0.001f)
+        assertEquals(15, stats.todayStats?.minutes)
+        assertEquals("森林故事", stats.todayAlbums.first().name)
+        assertEquals(10, stats.todayAlbums.first().minutes)
+        assertEquals(1, stats.todayAlbums.first().playCount)
+        // AlbumStatDto.lastPlayedAt 反映最新一次有效播放时间（包含明日记录时应取最大时间戳）
+        assertEquals(epoch(12, 14, 0, 0), stats.albums.first().lastPlayedAt)
+    }
+
+    @Test
+    fun `buildDayRecords filters exact local date for GET_DAY_LOGS`() {
+        val tracks = listOf(
+            TrackEntity(id = 1, folderId = 10, title = "Day12-A", fileName = "a.mp3", playCount = 1),
+            TrackEntity(id = 2, folderId = 10, title = "Day12-B", fileName = "b.mp3", playCount = 1)
+        )
+        val folders = listOf(FolderEntity(id = 10, name = "专辑A", relativePath = "baidu/英语/专辑A"))
+        val logs = listOf(
+            PlayLogEntity(id = 10, trackId = 1, rootFolderName = "baidu", playedAt = epoch(12, 11, 23, 59), effectiveDurationSec = 120),
+            PlayLogEntity(id = 11, trackId = 1, rootFolderName = "baidu", playedAt = epoch(12, 12, 8, 0), effectiveDurationSec = 180),
+            PlayLogEntity(id = 12, trackId = 2, rootFolderName = "baidu", playedAt = epoch(12, 12, 20, 30), effectiveDurationSec = 240),
+            PlayLogEntity(id = 13, trackId = 2, rootFolderName = "baidu", playedAt = epoch(12, 13, 0, 0), effectiveDurationSec = 300)
+        )
+
+        val records = StatsAggregator.buildDayRecords(
+            logs = logs,
+            tracks = tracks,
+            folders = folders,
+            date = LocalDate.of(2026, 12, 12),
+            zone = zone
+        )
+        assertEquals(listOf(12L, 11L), records.map { it.logId })
+        assertEquals(listOf("Day12-B", "Day12-A"), records.map { it.title })
+    }
+
+    @Test
+    fun `deleting a play log recalculates stats and clamps playCount at zero`() {
+        val tracksBefore = listOf(
+            TrackEntity(id = 1, folderId = 10, title = "A1", fileName = "a1.mp3", playCount = 1),
+            TrackEntity(id = 2, folderId = 10, title = "A2", fileName = "a2.mp3", playCount = 0)
+        )
+        val folders = listOf(FolderEntity(id = 10, name = "专辑A", relativePath = "baidu/英语/专辑A"))
+        val logsBefore = listOf(
+            PlayLogEntity(id = 101, trackId = 1, rootFolderName = "baidu", playedAt = epoch(12, 13, 8, 0), effectiveDurationSec = 600),
+            PlayLogEntity(id = 102, trackId = 2, rootFolderName = "baidu", playedAt = epoch(12, 13, 9, 0), effectiveDurationSec = 300)
+        )
+
+        val before = StatsAggregator.compute(logsBefore, tracksBefore, folders, now, zone)
+        assertEquals(15, before.todayMinutes)
+        assertEquals(2, before.todayRecords.size)
+
+        // 模拟 DELETE_PLAY_LOG 删除 logId=101，并安全扣减 playCount
+        val logsAfter = logsBefore.filterNot { it.id == 101L }
+        val tracksAfter = tracksBefore.map {
+            if (it.id == 1L) it.copy(playCount = StatsAggregator.safeDecrementedPlayCount(it.playCount)) else it
+        }
+        val after = StatsAggregator.compute(logsAfter, tracksAfter, folders, now, zone)
+        assertEquals(5, after.todayMinutes)
+        assertEquals(listOf(102L), after.todayRecords.map { it.logId })
+        assertEquals(0, tracksAfter.first { it.id == 1L }.playCount)
+        // 已为 0 时再扣减绝不为负
+        assertEquals(0, StatsAggregator.safeDecrementedPlayCount(0))
+        assertEquals(0, StatsAggregator.safeDecrementedPlayCount(-3))
+    }
+
+    @Test
+    fun `computes scheduleHealth auto vs manual minutes and slot hit days in last 7 days`() {
+        val slots = listOf(
+            ScheduleSlotEntity(id = 1L, mode = ScheduleMode.SCHOOL_DAY, startTime = "07:30", label = "早读", enabled = true),
+            ScheduleSlotEntity(id = 2L, mode = ScheduleMode.SCHOOL_DAY, startTime = "20:00", label = "睡前", enabled = true),
+            ScheduleSlotEntity(id = 3L, mode = ScheduleMode.REST_DAY, startTime = "14:00", label = "停用时段", enabled = false)
+        )
+        val logs = listOf(
+            // 8 天前（超出近 7 天窗口，不计入）
+            PlayLogEntity(id = 1, trackId = 1, rootFolderName = "baidu", scheduleId = 1L, playedAt = epoch(12, 5, 7, 35), effectiveDurationSec = 600),
+            // 近 7 天内：早读命中 2 天（12/12 命中两次仍只计 1 天，12/13 命中 1 天）
+            PlayLogEntity(id = 2, trackId = 1, rootFolderName = "baidu", scheduleId = 1L, playedAt = epoch(12, 12, 7, 35), effectiveDurationSec = 600),
+            PlayLogEntity(id = 3, trackId = 1, rootFolderName = "baidu", scheduleId = 1L, playedAt = epoch(12, 12, 7, 50), effectiveDurationSec = 300),
+            PlayLogEntity(id = 4, trackId = 1, rootFolderName = "baidu", scheduleId = 1L, playedAt = epoch(12, 13, 7, 35), effectiveDurationSec = 600),
+            // 近 7 天内：手动点播 10 分钟
+            PlayLogEntity(id = 5, trackId = 1, rootFolderName = "baidu", scheduleId = null, playedAt = epoch(12, 13, 10, 0), effectiveDurationSec = 600)
+        )
+
+        val stats = StatsAggregator.compute(logs, emptyList(), emptyList(), now, zone, slots)
+        val health = stats.scheduleHealth!!
+        assertEquals(25, health.autoMinutes)
+        assertEquals(10, health.manualMinutes)
+        assertEquals(2, health.slotHits.size)
+        assertEquals("早读", health.slotHits[0].slotName)
+        assertEquals(2, health.slotHits[0].hitDays)
+        assertEquals("睡前", health.slotHits[1].slotName)
+        assertEquals(0, health.slotHits[1].hitDays)
+    }
+
+    @Test
+    fun `daily target minutes validation bounds and stats response propagation`() {
+        // 合法边界 5..600 全部通过
+        assertEquals(5, com.xunting.data.prefs.XuntingPreferences.requireValidDailyTargetMinutes(5))
+        assertEquals(60, com.xunting.data.prefs.XuntingPreferences.requireValidDailyTargetMinutes(60))
+        assertEquals(600, com.xunting.data.prefs.XuntingPreferences.requireValidDailyTargetMinutes(600))
+
+        // 超出边界抛出 IllegalArgumentException
+        for (bad in listOf(0, -10, 4, 601, 9999)) {
+            var threw = false
+            try {
+                com.xunting.data.prefs.XuntingPreferences.requireValidDailyTargetMinutes(bad)
+            } catch (_: IllegalArgumentException) {
+                threw = true
+            }
+            assertTrue("期望非法值 $bad 抛出异常", threw)
+        }
+
+        // 读取兜底自动夹紧
+        assertEquals(5, com.xunting.data.prefs.XuntingPreferences.sanitizeDailyTargetMinutes(1))
+        assertEquals(600, com.xunting.data.prefs.XuntingPreferences.sanitizeDailyTargetMinutes(1000))
+
+        // StatsAggregator 返回 App 持久化目标值，并经由 JSON 完整透传
+        val (logs, tracks, folders) = sample()
+        val stats = StatsAggregator.compute(logs, tracks, folders, now, zone, emptyList(), dailyTargetMinutes = 90)
+        assertEquals(90, stats.dailyTargetMinutes)
+        val encoded = kotlinx.serialization.json.Json { encodeDefaults = true }.encodeToString(StatsResponseDto.serializer(), stats)
+        assertTrue(encoded.contains("\"dailyTargetMinutes\":90"))
+        val decoded = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(StatsResponseDto.serializer(), encoded)
+        assertEquals(90, decoded.dailyTargetMinutes)
+    }
+}

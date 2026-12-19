@@ -1,0 +1,1936 @@
+package com.xunting.ui
+
+import android.annotation.SuppressLint
+import android.app.Application
+import android.bluetooth.BluetoothClass
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.xunting.BuildConfig
+import com.xunting.XuntingApplication
+import com.xunting.data.db.CloudSourceEntity
+import com.xunting.data.db.FolderEntity
+import com.xunting.data.db.ListeningPlanEntity
+import com.xunting.data.db.PendingRestoreSummary
+import com.xunting.data.db.PlaybackMode
+import com.xunting.data.db.ScheduleMode
+import com.xunting.data.db.ScheduleSlotEntity
+import com.xunting.data.db.ScheduleStepEntity
+import com.xunting.data.db.StepStopType
+import com.xunting.data.db.TrackEntity
+import com.xunting.data.prefs.AppSettings
+import com.xunting.data.scanner.ScanProgress
+import com.xunting.diagnostics.DiagnosticsReportBuilder
+import com.xunting.diagnostics.DiagnosticsReportInput
+import com.xunting.domain.deletion.LocalDeletePreview
+import com.xunting.domain.deletion.LocalDeleteResult
+import com.xunting.domain.library.visibleLocalFolderIds
+import com.xunting.domain.schedule.ListeningPlanRepository
+import com.xunting.domain.schedule.PlanBinding
+import com.xunting.domain.schedule.ScheduleControlRepository
+import com.xunting.domain.schedule.ScheduleControlState
+import com.xunting.domain.scheduler.WakeupDiagnosticsLogger
+import com.xunting.media.AudioBoostLevel
+import com.xunting.media.BluetoothDeviceCategory
+import com.xunting.media.BluetoothPlaybackPolicy
+import com.xunting.media.HomeSpeakerConnectResult
+import com.xunting.media.PlaybackHub
+import com.xunting.media.PlaybackUiState
+import com.xunting.media.TrackedBluetoothDevice
+import com.xunting.media.XuntingPlaybackService
+import com.xunting.remote.DeviceEnv
+import com.xunting.remote.LocalFallbackServer
+import com.xunting.remote.LocalWebState
+import com.xunting.remote.MqttBridgeState
+import com.xunting.remote.PairingQrPayload
+import com.xunting.sync.CloudAuthAlertItem
+import com.xunting.sync.OpenListProcessState
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.text.SimpleDateFormat
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.LocalTime
+import java.time.ZoneId
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 设置页展示的蓝牙音频设备条目（合并系统已配对与历史连接过的蓝牙音频设备）
+ */
+data class BluetoothAudioDeviceUiItem(
+    val macAddress: String,
+    val name: String,
+    val deviceClass: Int,
+    val effectiveCategory: BluetoothDeviceCategory,
+    val isManualOverride: Boolean,
+    val isBonded: Boolean
+)
+
+/**
+ * 本地文件删除二次确认弹窗状态。
+ */
+data class LocalDeleteDialogState(
+    val targetName: String,
+    val isFolder: Boolean,
+    val trackId: Long?,
+    val folderId: Long?,
+    val preview: LocalDeletePreview
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val app = application as XuntingApplication
+
+    val playbackState: StateFlow<PlaybackUiState> = PlaybackHub.state
+    val settings: StateFlow<AppSettings> = app.preferences.settingsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettings())
+    val homeNetworkDisplayText: StateFlow<String> = settings
+        .map { s ->
+            if (!s.isHomeNetworkConfigured) {
+                "未设置"
+            } else {
+                val parts = listOf(
+                    s.homeWifiSsid,
+                    s.homeSubnetPrefix.ifBlank { s.homeGatewayIp }
+                ).filter { it.isNotBlank() }
+                if (parts.isEmpty()) "已设置" else "已设置（${parts.joinToString(" / ")}）"
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), "未设置")
+    val scanProgress: StateFlow<ScanProgress> = app.mediaScanner.progress
+    val mqttState: StateFlow<MqttBridgeState> = app.mqttBridge.state
+    val localWebState: StateFlow<LocalWebState> = app.localFallbackServer.state
+    val openListState: StateFlow<OpenListProcessState> = app.openListProcessManager.state
+    val cloudSources: StateFlow<List<CloudSourceEntity>> = app.database.cloudSourceDao().observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // 网盘凭证失效告警（播放/下载/主动巡检统一汇聚）
+    val cloudAuthAlerts: StateFlow<List<CloudAuthAlertItem>> = app.cloudAuthAlertMonitor.alerts
+
+    // 跨页面共享的网盘重新登录弹窗状态
+    private val _pendingCloudLoginProvider = MutableStateFlow<CloudLoginProvider?>(null)
+    val pendingCloudLoginProvider: StateFlow<CloudLoginProvider?> = _pendingCloudLoginProvider.asStateFlow()
+
+    fun requestCloudRelogin(provider: CloudLoginProvider) {
+        _pendingCloudLoginProvider.value = provider
+    }
+
+    fun requestCloudReloginByKey(providerKey: String): Boolean {
+        val provider = when (providerKey.trim().lowercase()) {
+            "quark" -> CloudLoginProvider.QUARK
+            "baidu" -> CloudLoginProvider.BAIDU
+            else -> return false
+        }
+        _pendingCloudLoginProvider.value = provider
+        return true
+    }
+
+    fun dismissCloudLogin() {
+        _pendingCloudLoginProvider.value = null
+    }
+
+    fun onCloudCredentialCaptured(provider: CloudLoginProvider, credential: String) {
+        _pendingCloudLoginProvider.value = null
+        if (provider == CloudLoginProvider.QUARK) {
+            mountQuarkWithCookie(credential)
+        } else {
+            mountBaiduWithRefreshToken(credential)
+        }
+    }
+
+    // 今日有效熏听秒数
+    val todayListenSeconds: StateFlow<Int> = app.database.playLogDao()
+        .observeTotalSecondsSince(
+            LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        )
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+
+    // 今日各角色已听分钟数（仅多角色启用时供首页胶囊展示；单孩模式不渲染）
+    val todayRoleMinutes: StateFlow<Map<String, Int>> = combine(
+        app.database.playLogDao().observeSince(
+            LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        ),
+        app.preferences.settingsFlow
+    ) { logs, currentSettings ->
+        if (currentSettings.childRoles.isEmpty()) {
+            emptyMap()
+        } else {
+            com.xunting.remote.StatsAggregator.computeTodayRoleMinutes(
+                logs = logs,
+                roles = currentSettings.childRoles
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    // 目录树当前浏览父节点（null 表示顶级目录）
+    private val _currentFolderId = MutableStateFlow<Long?>(null)
+    val currentFolderId: StateFlow<Long?> = _currentFolderId.asStateFlow()
+
+    val allFolders: StateFlow<List<FolderEntity>> = app.database.folderDao().observeAllFolders()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // 有本地文件的目录集合：本地目录只显示这些目录（含其祖先），纯网盘镜像条目不出现
+    private val localFolderIds: StateFlow<Set<Long>> = app.database.trackDao()
+        .observeFolderIdsWithLocalFiles()
+        .map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val childFolders: StateFlow<List<FolderEntity>> = combine(
+        _currentFolderId,
+        app.database.folderDao().observeAllFolders(),
+        localFolderIds
+    ) { parentId, folders, localIds ->
+        val visible = visibleLocalFolderIds(folders, localIds)
+        folders.filter { it.parentId == parentId && it.id in visible }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val currentFolderTracks: StateFlow<List<TrackEntity>> = _currentFolderId
+        .flatMapLatest { folderId ->
+            if (folderId == null) flowOf(emptyList())
+            else app.database.trackDao().observeByFolder(folderId)
+                .map { tracks -> tracks.filter { !it.localPath.isNullOrBlank() } }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _keepAliveStatus = MutableStateFlow(KeepAliveHelper.inspectStatus(app))
+    val keepAliveStatus: StateFlow<KeepAliveStatus> = _keepAliveStatus.asStateFlow()
+    private var lastCanScheduleExactAlarms: Boolean = _keepAliveStatus.value.canScheduleExactAlarms
+
+    private val _bondedBtDevices = MutableStateFlow<List<TrackedBluetoothDevice>>(emptyList())
+    val bluetoothAudioDevices: StateFlow<List<BluetoothAudioDeviceUiItem>> = combine(
+        _bondedBtDevices,
+        settings
+    ) { bonded, appSettings ->
+        val bondedMacs = bonded.map { BluetoothPlaybackPolicy.normalizeMac(it.macAddress) }.toSet()
+        val mergedByMac = LinkedHashMap<String, TrackedBluetoothDevice>()
+        bonded.forEach { dev ->
+            val key = BluetoothPlaybackPolicy.normalizeMac(dev.macAddress)
+            if (key.isNotEmpty()) mergedByMac[key] = dev.copy(macAddress = key)
+        }
+        appSettings.btKnownDevices.forEach { dev ->
+            val key = BluetoothPlaybackPolicy.normalizeMac(dev.macAddress)
+            if (key.isNotEmpty()) {
+                val existing = mergedByMac[key]
+                mergedByMac[key] = if (existing == null) {
+                    dev.copy(macAddress = key)
+                } else {
+                    existing.copy(
+                        name = existing.name.ifBlank { dev.name },
+                        deviceClass = if (existing.deviceClass != 0) existing.deviceClass else dev.deviceClass,
+                        lastSeenAtMs = maxOf(existing.lastSeenAtMs, dev.lastSeenAtMs)
+                    )
+                }
+            }
+        }
+        val overrides = appSettings.btDeviceCategoryOverrides
+        mergedByMac.values
+            .map { dev ->
+                val manual = overrides[dev.macAddress]?.trim()?.uppercase()
+                val isManual = manual == BluetoothDeviceCategory.SPEAKER.name ||
+                    manual == BluetoothDeviceCategory.HEADPHONES.name
+                val effective = BluetoothPlaybackPolicy.resolveCategory(
+                    macAddress = dev.macAddress,
+                    deviceClass = dev.deviceClass,
+                    name = dev.name,
+                    manualOverrides = overrides,
+                    isWiredHeadset = false
+                )
+                BluetoothAudioDeviceUiItem(
+                    macAddress = dev.macAddress,
+                    name = dev.name.ifBlank { "蓝牙音频设备" },
+                    deviceClass = dev.deviceClass,
+                    effectiveCategory = effective,
+                    isManualOverride = isManual,
+                    isBonded = dev.macAddress in bondedMacs
+                )
+            }
+            .sortedWith(
+                compareByDescending<BluetoothAudioDeviceUiItem> { it.isBonded }
+                    .thenBy { it.name.lowercase() }
+            )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    private val _homeSpeakerTestMessage = MutableStateFlow<String?>(null)
+    val homeSpeakerTestMessage: StateFlow<String?> = _homeSpeakerTestMessage.asStateFlow()
+
+    private val _homeSpeakerTestBusy = MutableStateFlow(false)
+    val homeSpeakerTestBusy: StateFlow<Boolean> = _homeSpeakerTestBusy.asStateFlow()
+
+    // 阶段 3：本机 OpenList 挂载列表与一键登录挂载中状态
+    private val _cloudStorageMounts = MutableStateFlow<List<com.xunting.sync.OpenListStorageItem>>(emptyList())
+    val cloudStorageMounts: StateFlow<List<com.xunting.sync.OpenListStorageItem>> = _cloudStorageMounts.asStateFlow()
+
+    private val _cloudMountBusy = MutableStateFlow(false)
+    val cloudMountBusy: StateFlow<Boolean> = _cloudMountBusy.asStateFlow()
+
+    // 阶段 4：落盘网盘缓存占用与 LRU 清理
+    private val _cacheStats = MutableStateFlow(com.xunting.sync.CacheStatsSnapshot())
+    val cacheStats: StateFlow<com.xunting.sync.CacheStatsSnapshot> = _cacheStats.asStateFlow()
+
+    private val _cacheEvicting = MutableStateFlow(false)
+    val cacheEvicting: StateFlow<Boolean> = _cacheEvicting.asStateFlow()
+
+    private val _deleteDialog = MutableStateFlow<LocalDeleteDialogState?>(null)
+    val deleteDialog: StateFlow<LocalDeleteDialogState?> = _deleteDialog.asStateFlow()
+
+    // 重装外置共享备份待恢复确认弹窗状态（权限授予 + 首次本地扫描入库完成后才检测并弹出）
+    private val _pendingRestoreDialog = MutableStateFlow<PendingRestoreSummary?>(null)
+    val pendingRestoreDialog: StateFlow<PendingRestoreSummary?> = _pendingRestoreDialog.asStateFlow()
+
+    private val _restoreBusy = MutableStateFlow(false)
+    val restoreBusy: StateFlow<Boolean> = _restoreBusy.asStateFlow()
+
+    @Volatile
+    private var initialScanRestoreCheckRunning = false
+
+    // 三模式排课页状态
+    private val _scheduleUi = MutableStateFlow(ScheduleUiState())
+    // 新建计划后待打开计划设置的 id（独立事件，避免被 refreshScheduleUi 覆盖）
+    private val _pendingPlanEdit = MutableStateFlow<Long?>(null)
+    val pendingPlanEdit: StateFlow<Long?> = _pendingPlanEdit.asStateFlow()
+    // 新增步骤后待打开参数弹窗的 id
+    private val _pendingStepEdit = MutableStateFlow<Long?>(null)
+    val pendingStepEdit: StateFlow<Long?> = _pendingStepEdit.asStateFlow()
+    val scheduleUi: StateFlow<ScheduleUiState> = _scheduleUi.asStateFlow()
+
+    // 冷启动恢复会话门禁（与 XuntingPlaybackService.isRestoringSession 联动，防止初始空态误覆盖）
+    private val _isRestoringSession = MutableStateFlow(false)
+    val isRestoringSession: StateFlow<Boolean> = _isRestoringSession.asStateFlow()
+
+    init {
+        // 保证全新安装打开「远程控制」页前已生成并落盘随机 4 位 PIN
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.preferences.ensurePin() }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            app.slotScheduler.scheduleNext()
+        }
+        // 冷启动预检测：若服务尚未完成同步但 DataStore 已存有实时播放现场，先开启门禁等待服务还原
+        viewModelScope.launch(Dispatchers.IO) {
+            if (PlaybackHub.state.value.activeTrack == null) {
+                val raw = runCatching { app.preferences.readPlaybackQueueSnapshot() }.getOrNull()
+                if (!raw.isNullOrBlank()) {
+                    _isRestoringSession.value = true
+                    try {
+                        PlaybackHub.activeService?.reloadPersistedSessionIfIdle()
+                    } finally {
+                        _isRestoringSession.value = false
+                    }
+                }
+            }
+        }
+        // 单源响应式：本地 UI 只订阅统一排课快照，不再依赖按钮后的一次性刷新
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(
+                app.scheduleSnapshotRepository.snapshotFlow,
+                app.database.folderDao().observeAllFolders(),
+                app.database.trackDao().observeFolderIdsWithLocalFiles()
+            ) { snapshot, folders, localFolderIds ->
+                val localIds = localFolderIds.toSet()
+                val nextSlotCachedReady = snapshot.nextSlotId?.let { slotId ->
+                    val folderByPath = folders.associateBy { it.relativePath.trim('/') }
+                    val planById = snapshot.plans.associateBy { it.id }
+                    val enabledSteps = snapshot.stepsBySlot[slotId].orEmpty().filter { it.enabled }
+                    var cached = 0
+                    var total = 0
+                    enabledSteps.forEach { step ->
+                        val plan = planById[step.planId] ?: return@forEach
+                        val folder = folderByPath[plan.sourceUri.trim('/')] ?: return@forEach
+                        val tracks = app.database.trackDao().getByFolder(folder.id)
+                        total += tracks.size
+                        cached += tracks.count { it.isCached == 1 }
+                    }
+                    if (total > 0) "$cached/$total" else null
+                }
+                val strategyStates = app.database.strategyStateDao().getAll()
+                val roundsByPlan = strategyStates.associate { st ->
+                    st.scheduleItemId to com.xunting.domain.schedule.SlidingRoundsCodec.decode(st.dailyQueueSnapshotJson)
+                }
+                ScheduleUiState(
+                    control = snapshot.control,
+                    configs = snapshot.configs,
+                    slots = snapshot.slots,
+                    stepsBySlot = snapshot.stepsBySlot,
+                    plans = snapshot.plans,
+                    slidingRoundsByPlan = roundsByPlan,
+                    nextTriggerAt = snapshot.nextTriggerAt,
+                    nextSlotId = snapshot.nextSlotId,
+                    nextSlotCachedReady = nextSlotCachedReady,
+                    playableAlbumIds = folders
+                        .filter { it.isAlbum == 1 && it.id in localIds }
+                        .map { it.id }
+                        .toSet(),
+                    visibleFolderIds = visibleLocalFolderIds(folders, localIds),
+                    customModeName = snapshot.customModeName
+                )
+            }.collect { _scheduleUi.value = it }
+        }
+        // 轻量订阅 strategy_states 变化，仅更新 App 端计划卡片的「第 X/Y 遍」展示，不触发远端心跳广播
+        viewModelScope.launch {
+            app.database.strategyStateDao().observeAll().collect { list ->
+                val map = list.associate { st ->
+                    st.scheduleItemId to com.xunting.domain.schedule.SlidingRoundsCodec.decode(st.dailyQueueSnapshotJson)
+                }
+                _scheduleUi.value = _scheduleUi.value.copy(slidingRoundsByPlan = map)
+            }
+        }
+    }
+
+    fun clearToast() {
+        _toastMessage.value = null
+    }
+
+    fun showToast(message: String) {
+        _toastMessage.value = message
+    }
+
+    fun refreshKeepAliveStatus() {
+        val latest = KeepAliveHelper.inspectStatus(app)
+        val exactAlarmNewlyGranted = !lastCanScheduleExactAlarms && latest.canScheduleExactAlarms
+        lastCanScheduleExactAlarms = latest.canScheduleExactAlarms
+        _keepAliveStatus.value = latest
+        // 用户从系统设置授予精准闹钟权限后回到前台，立即将此前回落的非精准闹钟升级重排为 setAlarmClock
+        if (exactAlarmNewlyGranted) {
+            viewModelScope.launch(Dispatchers.IO) {
+                runCatching { app.slotScheduler.scheduleNext() }
+            }
+        }
+    }
+
+    // ==================== 播放服务交互 ====================
+
+    private fun withPlaybackService(
+        fallbackAction: String? = null,
+        block: (XuntingPlaybackService) -> Unit
+    ) {
+        val svc = PlaybackHub.activeService
+        if (svc != null) {
+            block(svc)
+            return
+        }
+        val intent = Intent(app, XuntingPlaybackService::class.java).apply {
+            if (!fallbackAction.isNullOrBlank()) action = fallbackAction
+        }
+        runCatching { ContextCompat.startForegroundService(app, intent) }
+        if (!fallbackAction.isNullOrBlank()) {
+            // 带有显式服务动作时已通过 onStartCommand 投递执行，避免重复调用
+            return
+        }
+        viewModelScope.launch {
+            repeat(25) {
+                delay(100L)
+                val ready = PlaybackHub.activeService
+                if (ready != null) {
+                    block(ready)
+                    return@launch
+                }
+            }
+            _toastMessage.value = "播放服务启动中，请稍后再试"
+        }
+    }
+
+    fun togglePlayPause() = withPlaybackService(
+        fallbackAction = com.xunting.media.PlaybackControlReceiver.ACTION_PLAY_PAUSE
+    ) { it.togglePlayPause() }
+    fun nextTrack() = withPlaybackService { it.nextTrack() }
+    fun previousTrack() = withPlaybackService { it.previousTrack() }
+    fun playQueueItem(index: Int) = withPlaybackService { it.playQueueItemAt(index) }
+    fun setSleepTimer(minutes: Int) = withPlaybackService { it.setSleepTimer(minutes) }
+    fun setSleepTimerFinishTrack() = withPlaybackService { it.setSleepTimerFinishCurrentTrack() }
+    fun cancelSleepTimer() = withPlaybackService { it.cancelSleepTimer() }
+    // 告警条只保存在状态中心，关闭它不依赖播放服务在场
+    fun clearAlert() = PlaybackHub.clearAlert()
+    fun pauseTemporarily(minutes: Int, allowToggleOff: Boolean = true) {
+        val service = PlaybackHub.activeService
+        if (service != null) {
+            service.pauseTemporarily(minutes, allowToggleOff)
+        } else {
+            showToast("当前未在播放")
+        }
+    }
+    fun cancelTempPause(resumeImmediately: Boolean) {
+        if (resumeImmediately) {
+            PlaybackHub.activeService?.resumePlayback() ?: togglePlayPause()
+        } else {
+            PlaybackHub.activeService?.pausePlayback(saveDailySnapshot = false)
+            showToast("已取消自动续播")
+        }
+    }
+    fun rewind10s() = withPlaybackService { it.rewindByMs(10_000L) }
+    fun rewind8s() = withPlaybackService { it.rewindByMs(8_000L) }
+    fun seekTo(posMs: Long) = withPlaybackService { it.seekToMs(posMs) }
+    fun setSpeed(speed: Float) = withPlaybackService { it.setManualSpeed(speed) }
+    fun adjustSpeed(delta: Float) = withPlaybackService {
+        val next = (kotlin.math.round((playbackState.value.speed + delta) * 20f) / 20f).coerceIn(0.5f, 2.0f)
+        it.setManualSpeed(next)
+    }
+    fun toggleAbLoop() = withPlaybackService { it.toggleAbLoopPoint() }
+    fun setVolume(percent: Int) = withPlaybackService { it.setVolumePercent(percent) }
+    fun playFolder(folderId: Long) = withPlaybackService { it.playFolder(folderId) }
+    fun playTrack(trackId: Long) = withPlaybackService { it.playTrack(trackId) }
+
+    // ==================== 本地目录浏览与扫描 ====================
+
+    fun openFolder(folderId: Long?) {
+        _currentFolderId.value = folderId
+    }
+
+    fun navigateUp() {
+        val currentId = _currentFolderId.value ?: return
+        val current = allFolders.value.firstOrNull { it.id == currentId }
+        _currentFolderId.value = current?.parentId
+    }
+
+    fun scanLocalLibrary() {
+        viewModelScope.launch {
+            val root = settings.value.rootDirPath
+            val res = app.mediaScanner.scanRoot(root)
+            if (res.lastError != null) {
+                _toastMessage.value = res.lastError
+            } else {
+                _toastMessage.value = "扫描完成：${res.foldersFound} 个目录，${res.tracksFound} 首音频"
+                app.notifyRemoteChannels(pushSchedules = true)
+                checkPendingRestoreAfterScan()
+            }
+        }
+    }
+
+    /**
+     * 严格执行「存储权限已授予 → 首次本地目录扫描入库完成 → 检测外置共享备份并弹窗恢复」时序：
+     * - 未授权 MANAGE_EXTERNAL_STORAGE 时静默等待，不误解除待恢复锁，防止后续空库覆写备份；
+     * - 一旦授权回到前台，先自动完成一次本地目录扫描入库，再检查 `/sdcard/Xunting/_backup/auto_backup_latest.json`。
+     */
+    fun onAppForegrounded() {
+        refreshKeepAliveStatus()
+        // 前台恢复时旁路触发一次低频网盘凭证巡检（受 30 分钟冷却与 OpenList 就绪保护）
+        app.triggerCloudAuthActiveInspectAsync()
+        if (initialScanRestoreCheckRunning) return
+        if (!KeepAliveHelper.hasAllFilesAccess(app)) return
+        initialScanRestoreCheckRunning = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                if (app.preferences.isAutoBackupRestoreResolved()) return@launch
+                if (_pendingRestoreDialog.value != null) return@launch
+                val root = app.preferences.getSettings().rootDirPath
+                // 必须在首次本地扫描入库完成后再触发备份检测，确保本地目录已建立全新自增 ID 供语义映射
+                app.mediaScanner.scanRoot(root)
+                val summary = app.autoBackupManager.inspectPendingRestoreAfterScan()
+                if (summary != null) {
+                    _pendingRestoreDialog.value = summary
+                }
+            } finally {
+                initialScanRestoreCheckRunning = false
+            }
+        }
+    }
+
+    private suspend fun checkPendingRestoreAfterScan() {
+        if (!KeepAliveHelper.hasAllFilesAccess(app)) return
+        val summary = app.autoBackupManager.inspectPendingRestoreAfterScan()
+        if (summary != null) {
+            _pendingRestoreDialog.value = summary
+        }
+    }
+
+    fun confirmRestoreFromAutoBackup() {
+        if (_restoreBusy.value) return
+        _restoreBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                app.autoBackupManager.restoreLatestBackup()
+                    .onSuccess { summary ->
+                        _pendingRestoreDialog.value = null
+                        app.slotScheduler.scheduleNext()
+                        // 若外置备份包含实时播放现场快照，空闲时立刻装载到播放器与首页 UI（暂停态）
+                        PlaybackHub.activeService?.reloadPersistedSessionIfIdle()
+                        app.notifyRemoteChannels(pushSchedules = true)
+                        _toastMessage.value = "已恢复 ${summary.planCount} 个计划、${summary.playLogCount} 条熏听记录与全部播放进度"
+                    }
+                    .onFailure { err ->
+                        _toastMessage.value = "恢复失败：${err.message ?: "请检查存储权限"}"
+                    }
+            } finally {
+                _restoreBusy.value = false
+            }
+        }
+    }
+
+    fun dismissPendingRestore() {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.autoBackupManager.dismissPendingRestore()
+            _pendingRestoreDialog.value = null
+        }
+    }
+
+    fun updateFolderDefaultSpeed(folderId: Long, speed: Float?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.database.folderDao().updateDefaultSpeed(folderId, speed)
+            app.autoBackupManager.requestAutoBackup("folder_speed")
+            _toastMessage.value = if (speed == null) "已恢复继承全局倍速" else "目录默认倍速已设为 ${speed}x"
+        }
+    }
+
+    // ==================== 本地文件安全删除 ====================
+
+    fun requestDeleteTrack(track: TrackEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val preview = app.localMediaDeletionRepository.previewTrack(track.id)
+            if (preview == null) {
+                _toastMessage.value = "曲目不存在或已被删除"
+                return@launch
+            }
+            _deleteDialog.value = LocalDeleteDialogState(
+                targetName = track.title,
+                isFolder = false,
+                trackId = track.id,
+                folderId = null,
+                preview = preview
+            )
+        }
+    }
+
+    fun requestDeleteFolder(folder: FolderEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val preview = app.localMediaDeletionRepository.previewFolder(folder.id)
+            if (preview == null) {
+                _toastMessage.value = "目录不存在或已被删除"
+                return@launch
+            }
+            _deleteDialog.value = LocalDeleteDialogState(
+                targetName = folder.name,
+                isFolder = true,
+                trackId = null,
+                folderId = folder.id,
+                preview = preview
+            )
+        }
+    }
+
+    fun dismissDeleteDialog() {
+        _deleteDialog.value = null
+    }
+
+    fun confirmDelete() {
+        val dialog = _deleteDialog.value ?: return
+        // 先关闭确认框，避免重复点击触发第二次删除
+        _deleteDialog.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = if (dialog.isFolder) {
+                app.localMediaDeletionRepository.deleteFolder(dialog.folderId ?: return@launch)
+            } else {
+                app.localMediaDeletionRepository.deleteTrack(dialog.trackId ?: return@launch)
+            }
+            // 目录与曲目快照可能变化，立即回推远端状态
+            app.notifyRemoteChannels(pushSchedules = true)
+            _toastMessage.value = buildDeleteResultMessage(result)
+        }
+    }
+
+    private fun buildDeleteResultMessage(result: LocalDeleteResult): String {
+        val nothingDone = result.deletedFiles == 0 && result.removedTrackRecords == 0 &&
+            result.clearedCacheRecords == 0 && result.removedFolderRecords == 0
+        val head = when {
+            nothingDone -> "没有可删除的本地文件：这里只有网盘条目，本地未下载"
+            result.deletedFiles > 0 -> "已删除 ${result.deletedFiles} 个本地文件，释放 ${formatBytes(result.freedBytes)}"
+            else -> "未删除本地文件"
+        }
+        val details = buildList {
+            if (result.removedTrackRecords > 0) add("移除 ${result.removedTrackRecords} 条纯本地曲目")
+            if (result.clearedCacheRecords > 0) add("清除 ${result.clearedCacheRecords} 条网盘缓存")
+            if (result.removedFolderRecords > 0) add("清理 ${result.removedFolderRecords} 个空目录")
+        }
+        val tail = if (details.isEmpty()) "" else "；${details.joinToString("，")}"
+        val err = if (result.errors.isEmpty()) "" else "；${result.errors.size} 项失败：${result.errors.first()}"
+        return head + tail + err
+    }
+
+    // ==================== 系统设置更新 ====================
+
+    fun setHeadsetMaxVol(percent: Int) = viewModelScope.launch(Dispatchers.IO) {
+        app.preferences.setHeadsetMaxVolPercent(percent)
+    }
+
+    fun setLoudnessNorm(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        app.preferences.setLoudnessNormEnabled(enabled)
+    }
+
+    fun setSpeakerBoostLevel(level: AudioBoostLevel) = viewModelScope.launch(Dispatchers.IO) {
+        app.preferences.setSpeakerBoostLevel(level)
+    }
+
+    fun setBtSpeakerKeepAlive(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        app.preferences.setBtSpeakerKeepAliveEnabled(enabled)
+    }
+
+    fun setScheduleSpeakerVol(percent: Int) = viewModelScope.launch(Dispatchers.IO) {
+        app.preferences.setSpeakerDefaultVolPercent(percent)
+        _toastMessage.value = "排课外放音量已设为 ${percent.coerceIn(0, 100)}%"
+    }
+
+    fun setScheduleHeadsetVol(percent: Int) = viewModelScope.launch(Dispatchers.IO) {
+        app.preferences.setScheduleHeadsetVolPercent(percent)
+        _toastMessage.value = "排课耳机音量已设为 ${percent.coerceIn(0, 100)}%"
+    }
+
+    fun setSoftStopMaxOvertime(minutes: Int) = viewModelScope.launch(Dispatchers.IO) {
+        app.preferences.setSoftStopMaxOvertimeMin(minutes)
+    }
+
+    fun setLocalWebEnabled(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        app.preferences.setLocalWebEnabled(enabled)
+    }
+
+    fun setHideLocalWebOnHome(hide: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        app.preferences.setHideLocalWebOnHome(hide)
+    }
+
+    fun setRemoteEnabled(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        if (enabled) app.preferences.ensureRemoteAesKey()
+        app.preferences.setRemoteEnabled(enabled)
+        _toastMessage.value = if (enabled) "远程控制已开启" else "远程控制已关闭"
+    }
+
+    fun setMqttMode(mode: String) = viewModelScope.launch(Dispatchers.IO) {
+        app.preferences.ensureRemoteAesKey()
+        app.preferences.setMqttMode(mode)
+        _toastMessage.value = if (mode == "private") "已切换至私有 EMQX 模式" else "已切换至免配置公共节点池"
+    }
+
+    fun setPublicWebBaseUrl(url: String) = viewModelScope.launch(Dispatchers.IO) {
+        val clean = com.xunting.data.prefs.XuntingPreferences.normalizePublicWebBaseUrl(url)
+        app.preferences.setPublicWebBaseUrl(url)
+        _toastMessage.value = when {
+            clean.isNotBlank() -> "公网遥控页地址已保存"
+            url.isNotBlank() -> "地址无效，已清空并优先使用局域网配对"
+            else -> "已清空公网地址，优先使用局域网配对"
+        }
+    }
+
+    fun setPinCode(pin: String) = viewModelScope.launch(Dispatchers.IO) {
+        val clean = pin.trim()
+        if (clean.isBlank()) {
+            _toastMessage.value = "PIN 码不能为空"
+            return@launch
+        }
+        app.preferences.setPinCode(clean)
+        _toastMessage.value = "校验 PIN 码已更新"
+    }
+
+    fun regenerateRemoteAesKey() = viewModelScope.launch(Dispatchers.IO) {
+        app.preferences.regenerateRemoteAesKey()
+        _toastMessage.value = "AES-256 加密密钥已重置，请让家人重新扫码配对"
+    }
+
+    fun saveEmqxManual(tlsUrl: String, wssUrl: String, username: String, password: String, pin: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.preferences.ensureRemoteAesKey()
+            app.preferences.saveEmqxConfig(tlsUrl, wssUrl, username, password, pin)
+            _toastMessage.value = "远程控制参数已保存，正在尝试建连"
+        }
+    }
+
+    fun reconnectMqtt() {
+        app.mqttBridge.reconnectManually()
+    }
+
+    fun switchNextPublicMqttNode() {
+        val next = app.mqttBridge.switchToNextPoolNode()
+        if (next != null) {
+            _toastMessage.value = "正在切换到 ${next.label} (${next.host})"
+        } else {
+            _toastMessage.value = "请先开启远程控制并选择公共节点池模式"
+        }
+    }
+
+    /**
+     * 生成 v2 URL Hash `#cfg=` 配对链接（兼容公共池模式与私有 EMQX 模式）
+     */
+    fun buildPairingUrl(): String? {
+        val s = settings.value
+        if (s.deviceId.isBlank() || !com.xunting.remote.AesGcmCrypto.isValidKeyBase64(s.remoteAesKey)) return null
+        val isPrivate = s.mqttMode == com.xunting.remote.MqttNodePool.MODE_PRIVATE
+        val broker = if (isPrivate) {
+            com.xunting.remote.PairingLinkCodec.parsePrivateBrokerFromWss(
+                s.mqttWssUrl,
+                s.mqttUsername,
+                s.mqttPassword
+            ) ?: return null
+        } else null
+        val lanUrl = localWebState.value.url.ifBlank {
+            app.telemetryBuilder.getLocalWifiIpv4()?.let { "http://$it:${LocalFallbackServer.DEFAULT_PORT}" }.orEmpty()
+        }
+        // 未配置公网地址时优先使用局域网地址；两者均未就绪时交由编码器降级为 #cfg= 片段
+        val remoteUrl = s.publicWebBaseUrl.trim().trimEnd('/').ifBlank { lanUrl }
+        val pin = s.pin.trim()
+        if (pin.isEmpty()) return null
+        val payload = com.xunting.remote.PairingQrPayloadV2(
+            v = 2,
+            m = if (isPrivate) com.xunting.remote.MqttNodePool.MODE_PRIVATE else com.xunting.remote.MqttNodePool.MODE_POOL,
+            d = s.deviceId.trim(),
+            k = s.remoteAesKey.trim(),
+            lan = lanUrl.ifBlank { null },
+            pub = remoteUrl.ifBlank { null },
+            b = broker,
+            pin = pin
+        )
+        return com.xunting.remote.PairingLinkCodec.encodeToUrl(payload, remoteUrl)
+    }
+
+    fun buildPairingQrJson(): String? {
+        val s = settings.value
+        if (s.mqttWssUrl.isBlank() || s.deviceId.isBlank()) return null
+        val payload = PairingQrPayload(
+            v = 1,
+            wss = s.mqttWssUrl.trim(),
+            u = s.mqttUsername.trim(),
+            p = s.mqttPassword,
+            d = s.deviceId.trim(),
+            pin = s.pin.trim()
+        )
+        return Json.encodeToString(payload)
+    }
+
+    /**
+     * 构建脱敏后的纯文本诊断报告（磁盘读取放到 IO 线程，不阻塞主线程）。
+     * 设备环境仅输出中文环境标签，绝不含 SSID/BSSID/IP 或真实曲名。
+     */
+    suspend fun buildSanitizedDiagnosticsReport(): String = withContext(Dispatchers.IO) {
+        val keepAlive = KeepAliveHelper.inspectStatus(app)
+        val mqttState = app.mqttBridge.state.value
+        val localWebState = app.localFallbackServer.state.value
+        val currentSettings = app.preferences.getSettings()
+        val envLabel = when (app.deviceEnvironmentDetector.snapshot.value.env) {
+            DeviceEnv.HOME_WIFI -> "在家 Wi-Fi"
+            DeviceEnv.OUTSIDE_WIFI -> "外出 Wi-Fi"
+            DeviceEnv.CELLULAR -> "移动网络"
+            DeviceEnv.WIFI_UNSET -> "Wi-Fi（未设居家）"
+            DeviceEnv.OFFLINE -> "离线"
+        }
+        val input = DiagnosticsReportInput(
+            appVersionName = BuildConfig.VERSION_NAME,
+            appVersionCode = BuildConfig.VERSION_CODE,
+            deviceManufacturer = Build.MANUFACTURER,
+            deviceModel = Build.MODEL,
+            androidRelease = Build.VERSION.RELEASE,
+            androidSdkInt = Build.VERSION.SDK_INT,
+            hasAllFilesAccess = keepAlive.hasAllFilesAccess,
+            canScheduleExactAlarms = keepAlive.canScheduleExactAlarms,
+            ignoringBatteryOptimizations = keepAlive.ignoringBatteryOptimizations,
+            notificationsEnabled = keepAlive.notificationsEnabled,
+            canDrawOverlays = KeepAliveHelper.canDrawOverlays(app),
+            deviceEnvLabel = envLabel,
+            mqttMode = currentSettings.mqttMode,
+            mqttPhase = mqttState.phase.name,
+            mqttNodeLabel = mqttState.activeBrokerLabel,
+            mqttLastError = mqttState.message,
+            localWebRunning = localWebState.running,
+            localWebPort = LocalFallbackServer.DEFAULT_PORT,
+            openListAlive = app.openListProcessManager.isAliveNow(),
+            expiredCloudProviders = app.cloudAuthAlertMonitor.alerts.value.map { it.providerLabel },
+            recentWakeupLines = WakeupDiagnosticsLogger.readRecentLines(app, 80),
+            generatedAtText = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
+        )
+        DiagnosticsReportBuilder.build(input, maxLogLines = 80)
+    }
+
+    /**
+     * 导出脱敏诊断报告到应用缓存目录 diagnostics/，并清理超过 5 份的旧报告文件。
+     */
+    suspend fun exportSanitizedDiagnosticsFile(): File = withContext(Dispatchers.IO) {
+        val report = buildSanitizedDiagnosticsReport()
+        val dir = File(app.cacheDir, "diagnostics").apply { if (!exists()) mkdirs() }
+        val timestamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
+        val file = File(dir, "xunting-diagnostics-$timestamp.txt")
+        file.writeText(report, Charsets.UTF_8)
+        runCatching {
+            val oldReports = dir.listFiles { f ->
+                f.isFile && f.name.startsWith("xunting-diagnostics-") && f.name.endsWith(".txt")
+            }?.sortedByDescending { it.lastModified() } ?: emptyList()
+            oldReports.drop(5).forEach { it.delete() }
+        }
+        file
+    }
+
+    fun importEmqxJson(rawJson: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = app.preferences.importEmqxConfigJson(rawJson)
+            _toastMessage.value = if (res.isSuccess) {
+                "已从 JSON 一键导入 EMQX 配置"
+            } else {
+                "JSON 格式无效：${res.exceptionOrNull()?.message}"
+            }
+        }
+    }
+
+    fun saveOpenListSource(baseUrl: String, username: String, password: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val existing = app.database.cloudSourceDao().getAll().firstOrNull()
+            val cleanUrl = baseUrl.trim().ifBlank { "http://127.0.0.1:5244/dav" }
+            if (existing != null) {
+                app.database.cloudSourceDao().update(
+                    existing.copy(baseUrl = cleanUrl, username = username.trim(), password = password, enabled = 1)
+                )
+            } else {
+                app.database.cloudSourceDao().insert(
+                    CloudSourceEntity(name = "本机 OpenList", baseUrl = cleanUrl, username = username.trim(), password = password, enabled = 1)
+                )
+            }
+            _toastMessage.value = "OpenList WebDAV 配置已保存"
+        }
+    }
+
+    fun restartOpenList() {
+        app.openListProcessManager.restart()
+        _toastMessage.value = "正在重启内嵌 OpenList 服务..."
+    }
+
+    fun testOpenListConnection() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val source = app.webDavClient.getDefaultSource()
+            if (source == null) {
+                _toastMessage.value = "尚未配置 OpenList 网盘源"
+                return@launch
+            }
+            runCatching {
+                app.webDavClient.listDirectory(source, "/")
+            }.onSuccess { list ->
+                _toastMessage.value = "OpenList 连接成功！根目录发现 ${list.size} 项内容"
+            }.onFailure { err ->
+                _toastMessage.value = "连接失败：${err.message}"
+            }
+        }
+    }
+
+    /**
+     * 自动获取本机 OpenList (127.0.0.1:5244) 管理员 Bearer Token，并同步写入 WebDAV 配置。
+     * 优先兼容用户已配好的账密；若尚未初始化则自动生成并调用 `admin set` 设定。
+     */
+    private suspend fun authenticateLocalOpenList(): Result<Triple<String, String, String>> {
+        if (!app.openListProcessManager.isAliveNow()) {
+            app.openListProcessManager.ensureStarted()
+            delay(1_200L)
+        }
+        val primary = app.database.cloudSourceDao().getAll().firstOrNull()
+        val storedPwd = app.preferences.getSettings().openListAdminPassword
+        val candidates = buildList<Pair<String, String>> {
+            val primaryPwd = primary?.password.orEmpty()
+            if (primary != null && primaryPwd.isNotBlank()) {
+                val primaryUser = primary.username?.ifBlank { "admin" } ?: "admin"
+                add(primaryUser to primaryPwd)
+            }
+            if (storedPwd.isNotBlank()) {
+                add("admin" to storedPwd)
+            }
+        }.distinct()
+
+        for ((user, pwd) in candidates) {
+            val loginRes = app.openListApiClient.login(user, pwd)
+            if (loginRes.isSuccess) {
+                persistLocalWebDavCredentials(user, pwd)
+                return Result.success(Triple(loginRes.getOrThrow(), user, pwd))
+            }
+        }
+
+        // 兜底：首次全新安装尚未初始化密码时，自动设定本机随机管理员密码
+        val autoPwd = app.preferences.ensureOpenListAdminPassword()
+        if (app.openListProcessManager.trySetAdminPassword(autoPwd)) {
+            delay(500L)
+            val loginRes = app.openListApiClient.login("admin", autoPwd)
+            if (loginRes.isSuccess) {
+                persistLocalWebDavCredentials("admin", autoPwd)
+                return Result.success(Triple(loginRes.getOrThrow(), "admin", autoPwd))
+            }
+        }
+        return Result.failure(
+            IllegalStateException("无法自动登录本地 OpenList（请先确认 OpenList 运行中，或在下方「高级网盘管理」核对管理员密码）")
+        )
+    }
+
+    private suspend fun persistLocalWebDavCredentials(username: String, password: String) {
+        app.preferences.saveOpenListAdminPassword(password)
+        val existing = app.database.cloudSourceDao().getAll().firstOrNull()
+        val cleanUrl = existing?.baseUrl?.takeIf { it.isNotBlank() } ?: "http://127.0.0.1:5244/dav"
+        if (existing != null) {
+            if (existing.username != username || existing.password != password || existing.enabled != 1) {
+                app.database.cloudSourceDao().update(
+                    existing.copy(baseUrl = cleanUrl, username = username, password = password, enabled = 1)
+                )
+            }
+        } else {
+            app.database.cloudSourceDao().insert(
+                CloudSourceEntity(
+                    name = "本机 OpenList",
+                    baseUrl = cleanUrl,
+                    username = username,
+                    password = password,
+                    enabled = 1
+                )
+            )
+        }
+    }
+
+    fun refreshCloudMounts(silent: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val auth = authenticateLocalOpenList()
+            if (auth.isFailure) {
+                if (!silent) _toastMessage.value = auth.exceptionOrNull()?.message
+                return@launch
+            }
+            val token = auth.getOrThrow().first
+            app.openListApiClient.listStorages(token)
+                .onSuccess { list ->
+                    _cloudStorageMounts.value = list
+                    app.cloudAuthAlertMonitor.applyStorageSnapshot(list)
+                }
+                .onFailure { if (!silent) _toastMessage.value = "刷新网盘状态失败：${it.message}" }
+        }
+    }
+
+    fun mountQuarkWithCookie(cookie: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _cloudMountBusy.value = true
+            try {
+                val auth = authenticateLocalOpenList().getOrElse {
+                    _toastMessage.value = it.message ?: "OpenList 登录失败"
+                    return@launch
+                }
+                val token = auth.first
+                app.openListApiClient.upsertQuarkStorage(token, cookie)
+                    .onSuccess { item ->
+                        app.cloudAuthAlertMonitor.clearProviderAlert("quark")
+                        app.openListApiClient.listStorages(token).onSuccess {
+                            _cloudStorageMounts.value = it
+                            app.cloudAuthAlertMonitor.applyStorageSnapshot(it)
+                        }
+                        app.notifyRemoteChannels(pushSchedules = false)
+                        _toastMessage.value = "夸克网盘挂载成功（${item.mountPath}）"
+                    }
+                    .onFailure { err ->
+                        _toastMessage.value = "夸克挂载失败：${err.message}"
+                    }
+            } finally {
+                _cloudMountBusy.value = false
+            }
+        }
+    }
+
+    fun mountBaiduWithRefreshToken(refreshToken: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _cloudMountBusy.value = true
+            try {
+                val auth = authenticateLocalOpenList().getOrElse {
+                    _toastMessage.value = it.message ?: "OpenList 登录失败"
+                    return@launch
+                }
+                val token = auth.first
+                app.openListApiClient.upsertBaiduStorage(token, refreshToken)
+                    .onSuccess { item ->
+                        app.cloudAuthAlertMonitor.clearProviderAlert("baidu")
+                        app.openListApiClient.listStorages(token).onSuccess {
+                            _cloudStorageMounts.value = it
+                            app.cloudAuthAlertMonitor.applyStorageSnapshot(it)
+                        }
+                        app.notifyRemoteChannels(pushSchedules = false)
+                        _toastMessage.value = "百度网盘挂载成功（${item.mountPath}）"
+                    }
+                    .onFailure { err ->
+                        _toastMessage.value = "百度网盘挂载失败：${err.message}"
+                    }
+            } finally {
+                _cloudMountBusy.value = false
+            }
+        }
+    }
+
+    fun unmountCloudStorage(storageId: Long, label: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _cloudMountBusy.value = true
+            try {
+                val auth = authenticateLocalOpenList().getOrElse {
+                    _toastMessage.value = it.message ?: "OpenList 登录失败"
+                    return@launch
+                }
+                val token = auth.first
+                app.openListApiClient.deleteStorage(token, storageId)
+                    .onSuccess {
+                        app.openListApiClient.listStorages(token).onSuccess { _cloudStorageMounts.value = it }
+                        app.notifyRemoteChannels(pushSchedules = false)
+                        _toastMessage.value = "已解绑 $label（不影响网盘源文件）"
+                    }
+                    .onFailure { err ->
+                        _toastMessage.value = "解绑失败：${err.message}"
+                    }
+            } finally {
+                _cloudMountBusy.value = false
+            }
+        }
+    }
+
+    fun refreshCacheStats() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _cacheStats.value = app.cacheLruEvictor.inspectStats()
+        }
+    }
+
+    fun setCacheLimitMb(limitMb: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.preferences.setCacheLimitMb(limitMb)
+            _cacheStats.value = app.cacheLruEvictor.inspectStats()
+            app.notifyRemoteChannels(pushSchedules = false)
+            val label = if (limitMb <= 0) "不限" else "${limitMb / 1024} GB"
+            _toastMessage.value = "缓存上限已设为 $label"
+        }
+    }
+
+    fun setDailyTargetMinutes(minutes: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                app.preferences.setDailyTargetMinutes(minutes)
+            }.onSuccess { saved ->
+                app.notifyRemoteChannels(pushSchedules = false)
+                app.autoBackupManager.requestAutoBackup("daily_target")
+                _toastMessage.value = "每日熏听目标已设为 $saved 分钟"
+            }.onFailure { err ->
+                _toastMessage.value = err.message ?: "每日目标需在 5～600 分钟之间"
+            }
+        }
+    }
+
+    fun setLockScreenPlayerEnabled(enabled: Boolean) {        viewModelScope.launch(Dispatchers.IO) {
+            app.preferences.setLockScreenPlayerEnabled(enabled)
+            _toastMessage.value = if (enabled) "已开启全屏锁屏播控页" else "已关闭全屏锁屏播控页"
+        }
+    }
+
+    fun setBtSpeakerContinueOnDisconnect(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.preferences.setBtSpeakerContinueOnDisconnect(enabled)
+            _toastMessage.value = if (enabled) "蓝牙音箱断开时将继续播放" else "蓝牙音箱断开时将暂停播放"
+        }
+    }
+
+    fun setBtSpeakerAutoResumeOnConnect(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.preferences.setBtSpeakerAutoResumeOnConnect(enabled)
+            _toastMessage.value = if (enabled) "已开启蓝牙音箱连接自动续播" else "已关闭蓝牙音箱连接自动续播"
+        }
+    }
+
+    // ==================== 居家 Wi-Fi 与指定蓝牙音箱无缝续播 ====================
+
+    fun captureCurrentWifiAsHome() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val fp = runCatching { app.deviceEnvironmentDetector.captureCurrentWifiFingerprint() }.getOrNull()
+            if (fp == null) {
+                _toastMessage.value = "当前未连接 Wi-Fi，请先连接家庭 Wi-Fi"
+                return@launch
+            }
+            app.preferences.setHomeNetworkFingerprint(fp.ssid, fp.bssid, fp.gatewayIp, fp.subnetPrefix)
+            app.notifyRemoteChannels(pushSchedules = false)
+            _toastMessage.value = "已将当前 Wi-Fi 设为居家网络"
+        }
+    }
+
+    fun setHomeBtAutoConnectEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.preferences.setHomeBtAutoConnectEnabled(enabled)
+            _toastMessage.value = if (enabled) "已开启回家自动连接指定音箱" else "已关闭回家自动连接指定音箱"
+        }
+    }
+
+    fun setHomeBtSpeaker(mac: String, name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.preferences.setHomeBtSpeaker(mac, name)
+            val normalized = BluetoothPlaybackPolicy.normalizeMac(mac)
+            _homeSpeakerTestMessage.value = null
+            _toastMessage.value = if (normalized.isBlank()) {
+                "已清除指定居家蓝牙音箱"
+            } else {
+                "已指定居家蓝牙音箱：${name.ifBlank { normalized }}"
+            }
+        }
+    }
+
+    fun testConnectHomeSpeaker() {
+        viewModelScope.launch {
+            if (_homeSpeakerTestBusy.value) return@launch
+            _homeSpeakerTestBusy.value = true
+            try {
+                val svc = awaitPlaybackServiceForHomeSpeakerTest()
+                if (svc == null) {
+                    val msg = "播放服务暂未就绪，请稍后重试"
+                    _homeSpeakerTestMessage.value = msg
+                    _toastMessage.value = msg
+                    return@launch
+                }
+                val result = runCatching {
+                    withContext(Dispatchers.Main.immediate) { svc.testConnectHomeSpeaker() }
+                }.getOrElse { HomeSpeakerConnectResult.SYSTEM_RESTRICTED }
+                val msg = result.userMessage
+                _homeSpeakerTestMessage.value = msg
+                _toastMessage.value = msg
+            } finally {
+                _homeSpeakerTestBusy.value = false
+            }
+        }
+    }
+
+    private suspend fun awaitPlaybackServiceForHomeSpeakerTest(): XuntingPlaybackService? {
+        PlaybackHub.activeService?.let { return it }
+        val intent = Intent(app, XuntingPlaybackService::class.java)
+        runCatching { ContextCompat.startForegroundService(app, intent) }
+        repeat(25) {
+            delay(100L)
+            PlaybackHub.activeService?.let { return it }
+        }
+        return PlaybackHub.activeService
+    }
+
+    fun onBluetoothPermissionGranted() {
+        refreshBluetoothAudioDevices()
+        PlaybackHub.activeService?.ensureBluetoothA2dpProxyBound()
+    }
+
+    fun clearHomeSpeakerTestMessage() {
+        _homeSpeakerTestMessage.value = null
+    }
+
+    fun setBtDeviceCategory(macAddress: String, category: BluetoothDeviceCategory) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.preferences.setBtDeviceCategoryOverride(macAddress, category)
+            val label = if (category == BluetoothDeviceCategory.SPEAKER) "蓝牙音箱" else "蓝牙耳机"
+            _toastMessage.value = "已将该设备标记为「$label」"
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    fun refreshBluetoothAudioDevices(showFeedback: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val btMgr = app.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                val adapter = btMgr?.adapter
+                val bonded = adapter?.bondedDevices.orEmpty()
+                bonded.mapNotNull { dev ->
+                    val mac = runCatching { dev.address }.getOrNull().orEmpty()
+                    if (mac.isBlank()) return@mapNotNull null
+                    val majorClass = runCatching { dev.bluetoothClass?.majorDeviceClass ?: 0 }.getOrDefault(0)
+                    val devClass = runCatching { dev.bluetoothClass?.deviceClass ?: 0 }.getOrDefault(0)
+                    val name = runCatching { dev.name }.getOrNull().orEmpty()
+                    val isAudioMajor = majorClass == BluetoothClass.Device.Major.AUDIO_VIDEO ||
+                        majorClass == BluetoothClass.Device.Major.UNCATEGORIZED
+                    val looksLikeSpeakerByName = BluetoothPlaybackPolicy.inferDefaultCategory(devClass, name) ==
+                        BluetoothDeviceCategory.SPEAKER
+                    val normalizedMac = BluetoothPlaybackPolicy.normalizeMac(mac)
+                    val alreadyKnown = settings.value.btDeviceCategoryOverrides.containsKey(normalizedMac) ||
+                        settings.value.btKnownDevices.any {
+                            BluetoothPlaybackPolicy.normalizeMac(it.macAddress) == normalizedMac
+                        }
+                    if (!isAudioMajor && !looksLikeSpeakerByName && !alreadyKnown) {
+                        return@mapNotNull null
+                    }
+                    TrackedBluetoothDevice(
+                        macAddress = normalizedMac,
+                        name = name,
+                        deviceClass = devClass,
+                        lastSeenAtMs = 0L
+                    )
+                }
+            }
+            result.onSuccess { list ->
+                _bondedBtDevices.value = list
+                if (showFeedback) {
+                    _toastMessage.value = if (list.isEmpty()) "未发现新的已配对蓝牙音频设备" else "已刷新 ${list.size} 台已配对蓝牙音频设备"
+                }
+            }.onFailure {
+                if (showFeedback) {
+                    _toastMessage.value = "读取系统蓝牙配对列表受限（请检查附近设备权限或蓝牙开关）"
+                }
+            }
+        }
+    }
+
+    fun evictCacheLruNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _cacheEvicting.value = true
+            try {
+                val res = app.cacheLruEvictor.evictIfNeeded()
+                _cacheStats.value = app.cacheLruEvictor.inspectStats()
+                app.notifyRemoteChannels(pushSchedules = false)
+                _toastMessage.value = if (res.evictedFiles > 0) {
+                    val freedMb = (res.freedBytes / (1024L * 1024L)).coerceAtLeast(1L)
+                    "已清理 ${res.evictedFiles} 个最久没听的本地副本，释放约 ${freedMb} MB"
+                } else {
+                    "当前缓存未超上限，无需清理"
+                }
+            } finally {
+                _cacheEvicting.value = false
+            }
+        }
+    }
+
+    // ==================== 多孩角色管理 ====================
+
+    /** 新增/编辑角色：校验落盘 → 刷新远端状态与排课快照 → 触发防抖外置自动备份 */
+    fun upsertChildRole(role: com.xunting.data.model.ChildRole) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.preferences.upsertChildRole(role) }
+                .onSuccess { saved ->
+                    app.notifyRemoteChannels(pushSchedules = false)
+                    app.autoBackupManager.requestAutoBackup("child_role_upsert")
+                    _toastMessage.value = "已保存角色「${saved.name}」"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.message ?: "角色保存失败"
+                }
+        }
+    }
+
+    /** 删除角色配置（绝不删除任何历史 play_logs）→ 刷新远端与自动备份 */
+    fun deleteChildRole(roleId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.preferences.deleteChildRole(roleId) }
+                .onSuccess {
+                    app.notifyRemoteChannels(pushSchedules = false)
+                    app.autoBackupManager.requestAutoBackup("child_role_delete")
+                    _toastMessage.value = "已删除角色，历史播放记录完整保留"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.message ?: "角色删除失败"
+                }
+        }
+    }
+
+    /** 整表保存角色（兼容批量编辑/同步场景） */
+    fun saveChildRoles(roles: List<com.xunting.data.model.ChildRole>) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.preferences.saveChildRoles(roles) }
+                .onSuccess {
+                    app.notifyRemoteChannels(pushSchedules = false)
+                    app.autoBackupManager.requestAutoBackup("child_roles_save")
+                    _toastMessage.value = "已保存 ${it.size} 个角色"
+                }
+                .onFailure { err ->
+                    _toastMessage.value = err.message ?: "角色保存失败"
+                }
+        }
+    }
+
+    // ==================== 三模式排课（Step 3） ====================
+
+    private val planRepository get() = ListeningPlanRepository(app.database)
+    private val controlRepository get() = ScheduleControlRepository(app.preferences)
+
+    /** 兼容旧调用点：排课数据由统一快照流实时推送，这里只兜底默认配置 */
+    fun refreshScheduleUi() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { planRepository.ensureDefaultConfigs() }
+        }
+    }
+
+    fun setSchedulePaused(paused: Boolean, untilEpochSec: Long? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            controlRepository.setPaused(paused, untilEpochSec)
+            if (paused) {
+                // 暂停立即生效：取消闹钟并停掉正在执行的自动串播（手动点播不受影响）
+                app.slotScheduler.cancelAlarm()
+                // ExoPlayer 只能在主线程访问，切回主线程再操作播放器
+                withContext(Dispatchers.Main.immediate) {
+                    PlaybackHub.activeService?.pauseIfAutoSchedule(saveDailySnapshot = true)
+                }
+            }
+            app.slotScheduler.scheduleNext()
+            _toastMessage.value = if (!paused) "已恢复排课" else if (untilEpochSec == null) "已暂停排课" else "已暂停排课，到点自动恢复"
+            refreshScheduleUi()
+        }
+    }
+
+    fun setLongHoliday(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val current = controlRepository.read()
+            controlRepository.setLongHoliday(enabled, current)
+            app.slotScheduler.scheduleNext()
+            _toastMessage.value = if (enabled) "已进入长假期模式" else "已退出长假期模式"
+            refreshScheduleUi()
+        }
+    }
+
+    /** 自定义模式改名：标准化落盘并立即同步远端排课快照与自动备份 */
+    fun setCustomModeName(name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = app.preferences.setCustomModeName(name)
+            app.notifyRemoteChannels(pushSchedules = true)
+            app.autoBackupManager.requestAutoBackup("custom_mode_name")
+            _toastMessage.value = "自定义模式名称已设为「$saved」"
+            refreshScheduleUi()
+        }
+    }
+
+    fun toggleWeekday(mode: ScheduleMode, dayIndex: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val configs = planRepository.loadConfigs()
+            val bit = 1 shl dayIndex.coerceIn(0, 6)
+            val newMask = (configs[mode] ?: 0) xor bit
+            planRepository.updateWeekdays(mode, newMask)
+            app.slotScheduler.scheduleNext()
+            refreshScheduleUi()
+        }
+    }
+
+    fun addSlot(
+        mode: ScheduleMode,
+        startTime: String,
+        label: String,
+        speakerVolOverride: Int? = null,
+        headsetVolOverride: Int? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val normalized = startTime.trim()
+            if (!Regex("^([01]\\d|2[0-3]):[0-5]\\d$").matches(normalized)) {
+                _toastMessage.value = "时间格式应为 HH:mm，例如 16:25"
+                return@launch
+            }
+            val existing = app.database.scheduleSlotDao().find(mode, normalized)
+            if (existing != null) {
+                _toastMessage.value = "该模式已有 ${normalized} 的时间槽"
+                return@launch
+            }
+            val newSlotId = app.database.scheduleSlotDao().insert(
+                ScheduleSlotEntity(
+                    mode = mode,
+                    startTime = normalized,
+                    label = label.trim(),
+                    speakerVolOverride = speakerVolOverride?.coerceIn(0, 100),
+                    headsetVolOverride = headsetVolOverride?.coerceIn(0, 100)
+                )
+            )
+            app.slotScheduler.scheduleNext()
+            precacheSlotAsync(newSlotId)
+            refreshScheduleUi()
+            _toastMessage.value = "已添加时间槽 $normalized"
+        }
+    }
+
+    fun updateSlot(
+        slotId: Long,
+        startTime: String,
+        label: String,
+        speakerVolOverride: Int? = null,
+        headsetVolOverride: Int? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val normalized = startTime.trim()
+            if (!Regex("^([01]\\d|2[0-3]):[0-5]\\d$").matches(normalized)) {
+                _toastMessage.value = "时间格式应为 HH:mm，例如 16:25"
+                return@launch
+            }
+            val slot = app.database.scheduleSlotDao().getById(slotId) ?: return@launch
+            val duplicate = app.database.scheduleSlotDao().find(slot.mode, normalized)
+            if (duplicate != null && duplicate.id != slotId) {
+                _toastMessage.value = "该模式已有 $normalized 的时间槽"
+                return@launch
+            }
+            app.database.scheduleSlotDao().update(
+                slot.copy(
+                    startTime = normalized,
+                    label = label.trim(),
+                    speakerVolOverride = speakerVolOverride?.coerceIn(0, 100),
+                    headsetVolOverride = headsetVolOverride?.coerceIn(0, 100)
+                )
+            )
+            app.slotScheduler.scheduleNext()
+            precacheSlotAsync(slotId)
+            refreshScheduleUi()
+            _toastMessage.value = "已更新时间槽 $normalized"
+        }
+    }
+
+    fun deleteSlot(slotId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            planRepository.deleteSlot(slotId)
+            app.slotScheduler.scheduleNext()
+            refreshScheduleUi()
+            _toastMessage.value = "已删除时间槽"
+        }
+    }
+
+    fun setSlotEnabled(slotId: Long, enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val slot = app.database.scheduleSlotDao().getById(slotId) ?: return@launch
+            app.database.scheduleSlotDao().update(slot.copy(enabled = enabled))
+            app.slotScheduler.scheduleNext()
+            refreshScheduleUi()
+        }
+    }
+
+    private fun modeLabel(mode: ScheduleMode): String =
+        com.xunting.domain.schedule.ScheduleModeResolver.displayName(mode, settings.value.customModeName)
+
+    fun addStepFromPlan(slotId: Long, planId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val steps = app.database.scheduleStepDao().getBySlot(slotId)
+            val stepId = app.database.scheduleStepDao().insert(
+                ScheduleStepEntity(
+                    slotId = slotId,
+                    orderIndex = PlanBinding.nextOrderIndex(steps),
+                    planId = planId,
+                    stopType = StepStopType.BY_DURATION,
+                    repeatCount = 1,
+                    durationLimitMin = 20
+                )
+            )
+            // 新增后立即弹出该步骤的参数设置
+            _pendingStepEdit.value = stepId
+            app.slotScheduler.scheduleNext()
+            precacheSlotAsync(slotId)
+            refreshScheduleUi()
+            _toastMessage.value = "已添加播放步骤"
+        }
+    }
+
+    /** 新建计划并立即挂到当前时间槽（添加步骤「新建音频计划」入口） */
+    fun createPlanForSlot(slotId: Long, folder: FolderEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            createPlanForSlotInternal(slotId, folder)
+        }
+    }
+
+    fun createPlanForSlotFromCloud(slotId: Long, remotePath: String, name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val source = app.webDavClient.getDefaultSource()
+            if (source == null) {
+                _toastMessage.value = "请先在「系统设置」里启动网盘服务"
+                return@launch
+            }
+            _toastMessage.value = "正在同步网盘目录…"
+            runCatching {
+                val folder = app.webDavClient.syncPlanFolder(source, remotePath)
+                if (folder == null) {
+                    _toastMessage.value = "该网盘目录下没有可用音频"
+                    return@launch
+                }
+                createPlanForSlotInternal(slotId, folder, name)
+            }.onFailure {
+                _toastMessage.value = "网盘同步失败：${it.message ?: "网络异常"}"
+            }
+        }
+    }
+
+    private suspend fun createPlanForSlotInternal(
+        slotId: Long,
+        folder: FolderEntity,
+        planName: String = folder.name
+    ) {
+        val planId = app.database.listeningPlanDao().insert(
+            ListeningPlanEntity(
+                name = planName.ifBlank { folder.name },
+                sourceUri = folder.relativePath,
+                playMode = PlaybackMode.ALL
+            )
+        )
+        val steps = app.database.scheduleStepDao().getBySlot(slotId)
+        val stepId = app.database.scheduleStepDao().insert(
+            ScheduleStepEntity(
+                slotId = slotId,
+                orderIndex = PlanBinding.nextOrderIndex(steps),
+                planId = planId,
+                stopType = StepStopType.BY_DURATION,
+                repeatCount = 1,
+                durationLimitMin = 20
+            )
+        )
+        _pendingStepEdit.value = stepId
+        app.slotScheduler.scheduleNext()
+        precacheSlotAsync(slotId)
+        refreshScheduleUi()
+        _toastMessage.value = "已新建计划并添加到当前时间槽"
+    }
+
+    /** 复制单个时间槽到其他模式；overwrite=true 时覆盖目标模式同时段 */
+    fun copySlotToMode(slotId: Long, targetMode: ScheduleMode, overwrite: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val targetId = planRepository.copySlot(slotId, targetMode, overwrite)
+                app.slotScheduler.scheduleNext()
+                precacheSlotAsync(targetId)
+                app.notifyRemoteChannels(pushSchedules = true)
+                app.autoBackupManager.requestAutoBackup("copy_slot")
+                refreshScheduleUi()
+                _toastMessage.value = "已复制到${modeLabel(targetMode)}"
+            }.onFailure {
+                _toastMessage.value = it.message ?: "复制时间槽失败"
+            }
+        }
+    }
+
+    /** 复制整套模式到目标模式；目标模式旧排课在事务内被替换 */
+    fun copyMode(sourceMode: ScheduleMode, targetMode: ScheduleMode) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val targetIds = planRepository.copyMode(sourceMode, targetMode)
+                app.slotScheduler.scheduleNext()
+                targetIds.forEach { precacheSlotAsync(it) }
+                app.notifyRemoteChannels(pushSchedules = true)
+                app.autoBackupManager.requestAutoBackup("copy_mode")
+                refreshScheduleUi()
+                _toastMessage.value = "已复制${modeLabel(sourceMode)}到${modeLabel(targetMode)}"
+            }.onFailure {
+                _toastMessage.value = it.message ?: "复制模式失败"
+            }
+        }
+    }
+
+    fun deleteStep(stepId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            planRepository.deleteStep(stepId)
+            app.slotScheduler.scheduleNext()
+            refreshScheduleUi()
+            _toastMessage.value = "已删除步骤"
+        }
+    }
+
+    fun deletePlan(planId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            planRepository.deletePlan(planId)
+            app.slotScheduler.scheduleNext()
+            refreshScheduleUi()
+            _toastMessage.value = "已删除计划，引用它的步骤一并移除"
+        }
+    }
+
+    fun updateStep(step: ScheduleStepEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            app.database.scheduleStepDao().update(
+                step.copy(
+                    stopType = step.stopType.takeIf { it in StepStopType.ALL } ?: StepStopType.BY_DURATION,
+                    repeatCount = if (step.stopType == StepStopType.BY_DURATION) 1 else step.repeatCount.coerceAtLeast(1),
+                    durationLimitMin = if (step.stopType == StepStopType.BY_DURATION) step.durationLimitMin.coerceAtLeast(1) else 0,
+                    speed = step.speed?.coerceIn(0.5f, 2.0f)
+                )
+            )
+            precacheSlotAsync(step.slotId)
+            refreshScheduleUi()
+            _toastMessage.value = "步骤参数已保存"
+        }
+    }
+
+    fun moveStep(stepId: Long, up: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val step = app.database.scheduleStepDao().getById(stepId) ?: return@launch
+            val siblings = app.database.scheduleStepDao().getBySlot(step.slotId)
+            val index = siblings.indexOfFirst { it.id == stepId }
+            val swapWith = if (up) index - 1 else index + 1
+            if (index < 0 || swapWith !in siblings.indices) return@launch
+            val other = siblings[swapWith]
+            app.database.scheduleStepDao().update(step.copy(orderIndex = other.orderIndex))
+            app.database.scheduleStepDao().update(other.copy(orderIndex = step.orderIndex))
+            refreshScheduleUi()
+        }
+    }
+
+    fun createPlanFromFolder(folder: FolderEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val id = app.database.listeningPlanDao().insert(
+                ListeningPlanEntity(
+                    name = folder.name,
+                    sourceUri = folder.relativePath,
+                    playMode = PlaybackMode.ALL
+                )
+            )
+            // 独立事件流：不参与 refreshScheduleUi 的整体状态覆盖
+            _pendingPlanEdit.value = id
+            refreshScheduleUi()
+            _toastMessage.value = "已创建计划「${folder.name}」，请选择播放模式"
+        }
+    }
+
+    fun updatePlan(plan: ListeningPlanEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = planRepository.savePlanEdit(plan)
+            // 先用落库结果更新 UI，避免刷新完成前重新打开计划设置看到旧值
+            if (saved != null) {
+                _scheduleUi.value = _scheduleUi.value.copy(
+                    plans = _scheduleUi.value.plans.map { if (it.id == saved.id) saved else it }
+                )
+            }
+            precachePlanAsync(plan.id)
+            refreshScheduleUi()
+            _toastMessage.value = "计划参数已保存"
+        }
+    }
+
+    fun resetEbbinghausProgress(planId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = planRepository.resetEbbinghausProgress(planId)
+            if (saved != null) {
+                _scheduleUi.value = _scheduleUi.value.copy(
+                    plans = _scheduleUi.value.plans.map { if (it.id == saved.id) saved else it }
+                )
+            }
+            app.slotScheduler.scheduleNext()
+            refreshScheduleUi()
+            _toastMessage.value = "已重置学习进度"
+        }
+    }
+
+    fun changeStepSource(stepId: Long, sourceUri: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val newPlanId = planRepository.changeStepSource(stepId, sourceUri)
+            if (newPlanId == null) {
+                _toastMessage.value = "步骤或计划已删除"
+                return@launch
+            }
+            app.slotScheduler.scheduleNext()
+            precachePlanAsync(newPlanId)
+            refreshScheduleUi()
+            _toastMessage.value = "已为当前步骤更换目录；共享计划的其他时间槽不受影响"
+        }
+    }
+
+    fun changeStepSourceFromCloud(stepId: Long, remotePath: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val source = app.webDavClient.getDefaultSource()
+            if (source == null) {
+                _toastMessage.value = "请先在「系统设置」里启动网盘服务"
+                return@launch
+            }
+            _toastMessage.value = "正在同步网盘目录…"
+            runCatching {
+                val folder = app.webDavClient.syncPlanFolder(source, remotePath)
+                if (folder == null) {
+                    _toastMessage.value = "该网盘目录下没有可用音频"
+                    return@launch
+                }
+                changeStepSource(stepId, folder.relativePath)
+            }.onFailure {
+                _toastMessage.value = "网盘同步失败：${it.message ?: "网络异常"}"
+            }
+        }
+    }
+
+    fun changePlanSource(planId: Long, sourceUri: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = planRepository.changePlanSource(planId, sourceUri)
+            if (saved == null) {
+                _toastMessage.value = "目录不存在或计划已删除"
+                return@launch
+            }
+            _scheduleUi.value = _scheduleUi.value.copy(
+                plans = _scheduleUi.value.plans.map { if (it.id == saved.id) saved else it }
+            )
+            app.slotScheduler.scheduleNext()
+            precachePlanAsync(planId)
+            refreshScheduleUi()
+            _toastMessage.value = "已更换目录，进度与内容选择已重置"
+        }
+    }
+
+    fun changePlanSourceFromCloud(planId: Long, remotePath: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val source = app.webDavClient.getDefaultSource()
+            if (source == null) {
+                _toastMessage.value = "请先在「系统设置」里启动网盘服务"
+                return@launch
+            }
+            _toastMessage.value = "正在同步网盘目录…"
+            runCatching {
+                val folder = app.webDavClient.syncPlanFolder(source, remotePath)
+                if (folder == null) {
+                    _toastMessage.value = "该网盘目录下没有可用音频"
+                    return@launch
+                }
+                changePlanSource(planId, folder.relativePath)
+            }.onFailure {
+                _toastMessage.value = "网盘同步失败：${it.message ?: "网络异常"}"
+            }
+        }
+    }
+
+    fun advancePlanCursor(planId: Long, delta: Int) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val plan = app.database.listeningPlanDao().getById(planId) ?: return@launch
+            val next = (plan.cursorIndex + delta).coerceAtLeast(0)
+            planRepository.markManualProgressChange(planId, next)
+            refreshScheduleUi()
+            _toastMessage.value = "起始集数已调整为第 ${next + 1} 集"
+        }
+    }
+
+    fun startSlotNow(slotId: Long) {
+        withPlaybackService { it.startSlotNow(slotId) }
+        _toastMessage.value = "正在执行时间槽"
+    }
+
+    fun startStepNow(slotId: Long, stepId: Long) {
+        withPlaybackService { it.startStepNow(slotId, stepId) }
+        _toastMessage.value = "正在试播步骤"
+    }
+
+    fun precacheSlot(slotId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.downloadManager.packScheduleOffline(slotId) }
+                .onSuccess { added ->
+                    _toastMessage.value = if (added > 0) {
+                        "已将 $added 首曲目加入离线缓存队列"
+                    } else {
+                        "该时段曲目均已离线就绪"
+                    }
+                }
+                .onFailure {
+                    _toastMessage.value = "离线缓存触发失败：${it.message ?: "请检查网盘连接"}"
+                }
+        }
+    }
+
+    private fun precacheSlotAsync(slotId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.downloadManager.packScheduleOffline(slotId) }
+        }
+    }
+
+    private fun precachePlanAsync(planId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.downloadManager.packSlotsForPlan(planId) }
+        }
+    }
+
+    fun consumePendingPlanEdit() {
+        _pendingPlanEdit.value = null
+    }
+
+    fun consumePendingStepEdit() {
+        _pendingStepEdit.value = null
+    }
+
+    /** 新建计划：浏览网盘目录（只列子目录） */
+    suspend fun loadCloudFolders(remotePath: String): List<CloudFolderEntry> =
+        withContext(Dispatchers.IO) {
+            val source = app.webDavClient.getDefaultSource() ?: return@withContext emptyList()
+            app.webDavClient.listDirectory(source, remotePath)
+                .filter { it.isDirectory }
+                .sortedBy { it.name }
+                .map { CloudFolderEntry(name = it.name, path = it.remotePath) }
+        }
+
+    /** 新建计划：把网盘目录同步入库（只同步元数据，不下载音频）并创建计划 */
+    fun createPlanFromCloudFolder(remotePath: String, name: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val source = app.webDavClient.getDefaultSource()
+            if (source == null) {
+                _toastMessage.value = "请先在「系统设置」里启动网盘服务"
+                return@launch
+            }
+            _toastMessage.value = "正在同步网盘目录…"
+            runCatching {
+                val folder = app.webDavClient.syncPlanFolder(source, remotePath)
+                if (folder == null) {
+                    _toastMessage.value = "该网盘目录下没有可用音频"
+                    return@launch
+                }
+                val id = app.database.listeningPlanDao().insert(
+                    ListeningPlanEntity(
+                        name = name.ifBlank { folder.name },
+                        sourceUri = folder.relativePath,
+                        playMode = PlaybackMode.ALL
+                    )
+                )
+                _pendingPlanEdit.value = id
+                refreshScheduleUi()
+                _toastMessage.value = "已创建计划「${folder.name}」，请选择播放模式"
+            }.onFailure {
+                _toastMessage.value = "网盘同步失败：${it.message ?: "网络异常"}"
+            }
+        }
+    }
+
+    /** 计划设置里的音频勾选列表（目录内全部可播曲目） */
+    suspend fun loadPlanTracks(planId: Long): List<PlanTrackItem> = withContext(Dispatchers.IO) {
+        val plan = app.database.listeningPlanDao().getById(planId) ?: return@withContext emptyList()
+        val folder = app.database.folderDao().getByRelativePath(plan.sourceUri.trim('/'))
+            ?: return@withContext emptyList()
+        com.xunting.domain.compiler.PlanTrackSelection
+            .playable(app.database.trackDao().getByFolder(folder.id))
+            .map { PlanTrackItem(id = it.id, title = it.title, durationMs = it.durationMs) }
+    }
+
+    /** 步骤参数弹窗的实时预览数据：计划 + 可播曲目（只读一次，改动在本地即时计算） */
+    suspend fun loadStepPreviewSource(planId: Long): StepPreviewSource? = withContext(Dispatchers.IO) {
+        val plan = app.database.listeningPlanDao().getById(planId) ?: return@withContext null
+        val folder = app.database.folderDao().getByRelativePath(plan.sourceUri.trim('/'))
+            ?: return@withContext null
+        val tracks = com.xunting.domain.compiler.PlanTrackSelection.apply(
+            plan,
+            app.database.trackDao().getByFolder(folder.id)
+        )
+        val state = app.database.strategyStateDao().getByItemId(plan.id)
+        val context = com.xunting.domain.compiler.StepPreviewPlanner.context(
+            plan = plan,
+            tracks = tracks,
+            today = java.time.LocalDate.now().toString(),
+            ebbinghausHistoryJson = state?.ebbinghausHistoryJson,
+            ebbinghausCursorIndex = state?.cursorIndex,
+            ebbinghausLastAdvanceDate = state?.lastAdvanceDate
+        )
+        StepPreviewSource(
+            plan = context.plan,
+            tracks = tracks,
+            folderDefaultSpeed = folder.defaultSpeed ?: 1.0f,
+            pendingCrossDay = context.pendingCrossDay,
+            ebbinghausTracks = context.ebbinghausTracks
+        )
+    }
+}
+
+/** 计划设置里可勾选的音频 */
+data class PlanTrackItem(val id: Long, val title: String, val durationMs: Long)
+
+/** 网盘目录条目（新建计划用） */
+data class CloudFolderEntry(val name: String, val path: String)
+
+/** 步骤预览数据源（计划 + 曲目；已含跨日虚拟推进结果） */
+data class StepPreviewSource(
+    val plan: com.xunting.data.db.ListeningPlanEntity,
+    val tracks: List<com.xunting.data.db.TrackEntity>,
+    val folderDefaultSpeed: Float = 1.0f,
+    val pendingCrossDay: Boolean = false,
+    val ebbinghausTracks: List<com.xunting.data.db.TrackEntity>? = null
+)
+
+/** 排课页 UI 状态快照 */
+data class ScheduleUiState(
+    val control: ScheduleControlState = ScheduleControlState(),
+    val configs: Map<ScheduleMode, Int> = emptyMap(),
+    val slots: List<ScheduleSlotEntity> = emptyList(),
+    val stepsBySlot: Map<Long, List<ScheduleStepEntity>> = emptyMap(),
+    val plans: List<ListeningPlanEntity> = emptyList(),
+    val slidingRoundsByPlan: Map<Long, com.xunting.domain.schedule.SlidingRoundsRuntime> = emptyMap(),
+    val nextTriggerAt: LocalDateTime? = null,
+    val nextSlotId: Long? = null,
+    val nextSlotCachedReady: String? = null,
+    val playableAlbumIds: Set<Long> = emptySet(),
+    val visibleFolderIds: Set<Long> = emptySet(),
+    val customModeName: String = "自定义"
+)

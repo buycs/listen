@@ -1,0 +1,113 @@
+package com.xunting.domain.compiler
+
+import com.xunting.data.db.ListeningPlanEntity
+import com.xunting.data.db.PlaybackMode
+import com.xunting.data.db.ScheduleStepEntity
+import com.xunting.data.db.StepStopType
+import com.xunting.data.db.TrackEntity
+import com.xunting.data.db.WindowAdvance
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class StepPreviewTest {
+
+    private fun track(id: Long) = TrackEntity(
+        id = id,
+        folderId = 1L,
+        title = "曲目$id",
+        fileName = "t$id.mp3",
+        localPath = "/sdcard/Xunting/t$id.mp3",
+        sortOrder = id.toInt(),
+        durationMs = 60_000L
+    )
+
+    private val tracks = (0L until 10L).map { track(it) }
+
+    private fun slidingPlan(
+        lastPlayedDate: String? = "2026-12-12",
+        windowPlayedDays: Int = 1,
+        advanceEveryNDays: Int = 1
+    ) = ListeningPlanEntity(
+        id = 1L,
+        name = "滑动窗口",
+        sourceUri = "test",
+        playMode = PlaybackMode.SLIDING_WINDOW,
+        windowSize = 3,
+        stepSize = 2,
+        windowAdvance = WindowAdvance.DAILY,
+        advanceEveryNDays = advanceEveryNDays,
+        windowPlayedDays = windowPlayedDays,
+        cursorIndex = 0,
+        lastPlayedDate = lastPlayedDate
+    )
+
+    private fun ebbinghausPlan() = ListeningPlanEntity(
+        id = 2L,
+        name = "艾宾浩斯",
+        sourceUri = "test",
+        playMode = PlaybackMode.EBBINGHAUS,
+        modeParamsJson = """{"dailyNew":2,"intervals":[1]}"""
+    )
+
+    private fun step(planId: Long) = ScheduleStepEntity(
+        slotId = 1L,
+        orderIndex = 0,
+        planId = planId,
+        stopType = StepStopType.BY_ROUNDS,
+        repeatCount = 1
+    )
+
+    @Test
+    fun `daily sliding preview advances virtually and marks pending`() {
+        val plan = slidingPlan()
+        val preview = StepPreviewPlanner.build(
+            plan = plan,
+            step = step(plan.id),
+            tracks = tracks,
+            folderDefaultSpeed = 1.0f,
+            today = "2026-12-13"
+        )!!
+        assertTrue(preview.pendingCrossDay)
+        assertEquals(listOf("曲目2", "曲目3", "曲目4"), preview.items.map { it.title })
+        // 纯内存：原计划游标不变
+        assertEquals(0, plan.cursorIndex)
+    }
+
+    @Test
+    fun `sliding preview waits when N day threshold is not reached`() {
+        val plan = slidingPlan(windowPlayedDays = 1, advanceEveryNDays = 2)
+        val preview = StepPreviewPlanner.build(
+            plan = plan,
+            step = step(plan.id),
+            tracks = tracks,
+            folderDefaultSpeed = 1.0f,
+            today = "2026-12-13"
+        )!!
+        assertFalse(preview.pendingCrossDay)
+        assertEquals("曲目0", preview.items.first().title)
+    }
+
+    @Test
+    fun `ebbinghaus preview includes cross day virtual review queue`() {
+        val plan = ebbinghausPlan()
+        val preview = StepPreviewPlanner.build(
+            plan = plan,
+            step = step(2L),
+            tracks = tracks,
+            folderDefaultSpeed = 1.0f,
+            today = "2026-12-13",
+            ebbinghausHistoryJson = """{"0":"2026-12-12"}""",
+            ebbinghausCursorIndex = 0,
+            ebbinghausLastAdvanceDate = "2026-12-12"
+        )!!
+        assertTrue(preview.pendingCrossDay)
+        assertEquals("曲目0", preview.items.first().title)
+        assertTrue(preview.totalCount >= 1)
+        // 纯内存：原计划学习日不被预览改写
+        assertEquals(0, plan.ebbinghausDayIndex)
+        assertNull(plan.lastPlayedDate)
+    }
+}

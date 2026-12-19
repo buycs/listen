@@ -1,0 +1,204 @@
+package com.xunting
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.KeyEvent
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.activity.viewModels
+import androidx.core.content.ContextCompat
+import com.xunting.media.XuntingPlaybackService
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Icon
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import com.xunting.media.HardwareKeyHandler
+import com.xunting.ui.CloudLoginWebViewDialog
+import com.xunting.ui.HomeScreen
+import com.xunting.ui.LibraryScreen
+import com.xunting.ui.MainViewModel
+import com.xunting.ui.ScheduleScreen
+import com.xunting.ui.SettingsScreen
+import com.xunting.ui.theme.XuntingTheme
+
+class MainActivity : ComponentActivity() {
+
+    private val viewModel: MainViewModel by viewModels()
+
+    // 前台音量键长按盲操：长按音量键 >= 600ms 触发回退 8 秒复读
+    private val hardwareKeyHandler by lazy {
+        HardwareKeyHandler(onRewindRepeat8s = { viewModel.rewind8s() })
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        // 启动时自动拉起常驻前台守护服务，确保通知栏常驻状态与后台保活
+        runCatching {
+            val daemonIntent = Intent(this, XuntingPlaybackService::class.java).apply {
+                action = XuntingPlaybackService.ACTION_START_DAEMON
+            }
+            ContextCompat.startForegroundService(this, daemonIntent)
+        }
+        setContent {
+            XuntingTheme {
+                XuntingMainApp(viewModel = viewModel)
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        viewModel.onAppForegrounded()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (hardwareKeyHandler.handleActivityVolumeKey(event)) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+}
+
+@Composable
+private fun XuntingMainApp(viewModel: MainViewModel) {
+    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    // 二级设置页时再次点击「系统设置」Tab，回到分组入口
+    var settingsResetSignal by rememberSaveable { mutableIntStateOf(0) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val toastMsg by viewModel.toastMessage.collectAsState()
+    val pendingRestore by viewModel.pendingRestoreDialog.collectAsState()
+    val restoreBusy by viewModel.restoreBusy.collectAsState()
+    val pendingCloudLogin by viewModel.pendingCloudLoginProvider.collectAsState()
+
+    LaunchedEffect(toastMsg) {
+        val msg = toastMsg
+        if (!msg.isNullOrBlank()) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearToast()
+        }
+    }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = selectedTab == 0,
+                    onClick = { selectedTab = 0 },
+                    icon = { Icon(Icons.Default.PlayCircle, contentDescription = "播控") },
+                    label = { Text("播控首页") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 1,
+                    onClick = { selectedTab = 1 },
+                    icon = { Icon(Icons.Default.DateRange, contentDescription = "播放计划") },
+                    label = { Text("播放计划") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 2,
+                    onClick = { selectedTab = 2 },
+                    icon = { Icon(Icons.Default.Folder, contentDescription = "资源库") },
+                    label = { Text("资源库") }
+                )
+                NavigationBarItem(
+                    selected = selectedTab == 3,
+                    onClick = {
+                        if (selectedTab == 3) settingsResetSignal++
+                        selectedTab = 3
+                    },
+                    icon = { Icon(Icons.Default.Settings, contentDescription = "系统设置") },
+                    label = { Text("系统设置") }
+                )
+            }
+        }
+    ) { innerPadding ->
+        Box(modifier = Modifier.padding(innerPadding)) {
+            when (selectedTab) {
+                0 -> HomeScreen(
+                    viewModel,
+                    onOpenSchedules = { selectedTab = 1 },
+                    onNavigateToSettings = { selectedTab = 3 }
+                )
+                1 -> ScheduleScreen(viewModel)
+                2 -> LibraryScreen(viewModel)
+                else -> SettingsScreen(
+                    viewModel = viewModel,
+                    resetToRootSignal = settingsResetSignal
+                )
+            }
+        }
+    }
+
+    pendingCloudLogin?.let { provider ->
+        CloudLoginWebViewDialog(
+            provider = provider,
+            onDismiss = { viewModel.dismissCloudLogin() },
+            onCredentialCaptured = { viewModel.onCloudCredentialCaptured(provider, it) }
+        )
+    }
+
+    pendingRestore?.let { summary ->
+        val timeText = remember(summary.exportedAtMs) {
+            runCatching {
+                val dt = java.time.Instant.ofEpochMilli(summary.exportedAtMs)
+                    .atZone(java.time.ZoneId.systemDefault())
+                java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").format(dt)
+            }.getOrDefault("")
+        }
+        AlertDialog(
+            onDismissRequest = { if (!restoreBusy) viewModel.dismissPendingRestore() },
+            title = { Text("发现外置进度备份") },
+            text = {
+                Text(
+                    buildString {
+                        append("检测到共享目录中的自动备份")
+                        if (timeText.isNotBlank()) append("（$timeText）")
+                        append("：\n")
+                        append("• 播放计划：${summary.planCount} 个，时间槽：${summary.slotCount} 个\n")
+                        append("• 曲目/目录进度：${summary.progressFolderCount} 个目录，${summary.progressTrackCount} 首曲目\n")
+                        append("• 熏听账本：${summary.playLogCount} 条（今日 ${summary.todayMinutes} 分钟）\n\n")
+                        append("是否立即按路径与文件名还原全部进度、计划与账本？")
+                    }
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.confirmRestoreFromAutoBackup() },
+                    enabled = !restoreBusy
+                ) {
+                    Text(if (restoreBusy) "恢复中…" else "立即恢复进度")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.dismissPendingRestore() },
+                    enabled = !restoreBusy
+                ) {
+                    Text("暂不恢复")
+                }
+            }
+        )
+    }
+}
