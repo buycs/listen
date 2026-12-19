@@ -188,9 +188,9 @@ class OpenListProcessManager(
                     phase = if (externalAlive) OpenListPhase.RUNNING else OpenListPhase.MISSING_BINARY,
                     alive = externalAlive,
                     message = if (externalAlive) {
-                        "检测到外部 OpenList 正在 5244 端口运行（未内置 libopenlist.so）"
+                        "检测到外部 OpenList 正在 5244 端口运行（当前安装包未内置 OpenList）"
                     } else {
-                        "未内置 libopenlist.so（请参考 README 放置 openlist-android-arm64 后重新打包）"
+                        "当前安装包未内置 OpenList（请参考 README 放置对应 ABI 的 openlist 二进制后重新打包）"
                     },
                     binaryFound = false,
                     initialPasswordHint = cachedPasswordHint
@@ -205,7 +205,7 @@ class OpenListProcessManager(
                         _state.value.copy(
                             phase = if (nowExternal) OpenListPhase.RUNNING else OpenListPhase.MISSING_BINARY,
                             alive = nowExternal,
-                            message = if (nowExternal) "检测到外部 OpenList 运行中 (5244)" else "未内置 libopenlist.so"
+                            message = if (nowExternal) "检测到外部 OpenList 运行中 (5244)" else "当前安装包未内置 OpenList"
                         )
                     )
                 }
@@ -452,7 +452,7 @@ class OpenListProcessManager(
         return OpenListProcessState(
             phase = if (exists) OpenListPhase.STOPPED else OpenListPhase.MISSING_BINARY,
             alive = false,
-            message = if (exists) "准备启动内嵌 OpenList..." else "未内置 libopenlist.so",
+            message = if (exists) "准备启动内嵌 OpenList..." else "当前安装包未内置 OpenList",
             binaryFound = exists
         )
     }

@@ -42,16 +42,14 @@ android {
         applicationId = "com.xunting"
         minSdk = 26
         targetSdk = 34
-        versionCode = 9
-        versionName = "1.0.5"
+        versionCode = 10
+        versionName = "1.0.6"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
             useSupportLibrary = true
         }
-        ndk {
-            abiFilters += listOf("arm64-v8a")
-        }
+        // ABI 过滤由下方 splits.abi.include 统一管理（AGP 不允许 ndk.abiFilters 与 splits 同时设置）
     }
 
     signingConfigs {
@@ -62,6 +60,17 @@ android {
                 keyAlias = fixedKeyAlias
                 keyPassword = fixedKeyPassword
             }
+        }
+    }
+
+    // ABI 分包：分别产出 arm64-v8a 与 armeabi-v7a 两个独立 Release APK，不生成超大 universal 包。
+    // 不加 versionCode 偏移：双包保持同一 versionCode（10），确保 version.json 检查更新双架构一致。
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("arm64-v8a", "armeabi-v7a")
+            isUniversalApk = false
         }
     }
 

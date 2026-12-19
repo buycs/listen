@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=206" />
+  <link rel="stylesheet" href="css/style.css?v=207" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=206"></script>
-  <script src="js/transport.js?v=206"></script>
-  <script src="js/qr-decoder.js?v=206"></script>
-  <script src="js/app.js?v=206"></script>
+  <script src="js/crypto.js?v=207"></script>
+  <script src="js/transport.js?v=207"></script>
+  <script src="js/qr-decoder.js?v=207"></script>
+  <script src="js/app.js?v=207"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -128,15 +128,6 @@
                 </span>
               </button>
             </template>
-          </div>
-        </template>
-        <!-- 多孩「今日总计」：各角色格可能因共享播放重复计时，这里保留设备实际总时长（每条记录只计一次）；
-             存在未绑角色步骤的播放时追加「含未分配 X 分钟」，避免全员 0 分钟被误判为没播或丢数据 -->
-        <template x-if="isMultiRoleEnabled()">
-          <div class="today-total-row" @click="openTodayTotalStats()">
-            <span class="today-total-label" x-text="'今日总计 ' + todayTotalMinutes() + ' 分钟'"></span>
-            <span class="today-total-unassigned truncate" x-show="todayUnassignedMinutes() > 0"
-                  x-text="'含未分配 ' + todayUnassignedMinutes() + ' 分钟'"></span>
           </div>
         </template>
       </div>

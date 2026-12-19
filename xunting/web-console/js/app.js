@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v206',
+    webShellVersion: 'v207',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -938,12 +938,6 @@ function xuntingApp() {
       if (id) this.selectStatsRoleFilter(id);
     },
 
-    /** 多孩首页「今日总计」行 → 账本「全部」视角（设备实际总时长，不按角色筛选） */
-    openTodayTotalStats() {
-      this.switchTab('stats');
-      this.selectStatsRoleFilter('ALL');
-    },
-
     stepRoleBadges(step) {
       return this.validRolesForIds(step && step.roleIds);
     },
@@ -960,18 +954,6 @@ function xuntingApp() {
     /** 多孩模式下未绑定任何有效角色的步骤：展示淡灰色条与「未指定角色」小标签；单孩模式恒为 false */
     stepUnassigned(step) {
       return !!step && this.isMultiRoleEnabled() && this.stepRoleBadges(step).length === 0;
-    },
-
-    /** 多孩首页「今日总计」：每条播放记录只计一次（不随角色数重复累加），与各角色分钟数一样向下取整 */
-    todayTotalMinutes() {
-      const n = Math.floor(Number(this.status && this.status.todayTotalSeconds) / 60);
-      return Number.isFinite(n) && n > 0 ? n : 0;
-    },
-
-    /** 今日未分配到任何有效角色的分钟数（未绑角色的步骤播放记录不计入任何孩子） */
-    todayUnassignedMinutes() {
-      const n = Math.floor(Number(this.status && this.status.todayUnassignedSeconds) / 60);
-      return Number.isFinite(n) && n > 0 ? n : 0;
     },
 
     showStepRoleTip(step) {

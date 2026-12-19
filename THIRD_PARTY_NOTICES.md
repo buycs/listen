@@ -13,16 +13,17 @@ GPLv3 与 AGPLv3 依 AGPLv3 第 13 条互相兼容，Apache-2.0 与 GPLv3/AGPLv3
 | 组件 | 版本 | 许可证 | 上游官方源码仓库 | 打包方式 |
 | --- | --- | --- | --- | --- |
 | Jellyfin Media3 FFmpeg Decoder（`org.jellyfin.media3:media3-ffmpeg-decoder`，内含 `libffmpegJNI.so`） | 1.5.0+1 | **GPL-3.0** | <https://github.com/jellyfin/jellyfin-androidx-media>（对应版本 tag / release：`1.5.0+1`） | Gradle 依赖，用于 WMA/APE/ALAC 软解回落 |
-| OpenList（`libopenlist.so`，OpenListTeam/OpenList） | 以实际放入的 release 版本为准 | **AGPL-3.0** | <https://github.com/OpenListTeam/OpenList>（Releases 对应版本 tag） | 可选内置可执行文件，不放置该二进制时应用仍可纯本地曲库运行或连接外部 OpenList；该文件已在 `.gitignore` 中排除 |
+| OpenList（`libopenlist.so`，OpenListTeam/OpenList） | v4.2.10（按 ABI 分包内置） | **AGPL-3.0** | <https://github.com/OpenListTeam/OpenList>（Releases 对应版本 tag） | 可选内置可执行文件：`arm64-v8a` 与 `armeabi-v7a` 分包各自内置对应架构的上游未修改二进制；不放置该二进制时应用仍可纯本地曲库运行或连接外部 OpenList；该文件已在 `.gitignore` 中排除 |
 
 合规说明：
 
 - **Jellyfin Media3 FFmpeg Decoder**：公开发行包中 `libffmpegJNI.so` 为未修改的上游构建产物，对应源码可从上游仓库
   <https://github.com/jellyfin/jellyfin-androidx-media> 的对应版本 tag（`1.5.0+1`）及其构建脚本引用的 FFmpeg 源码获取；
   GPL-3.0 许可证全文见 <https://www.gnu.org/licenses/gpl-3.0.html>。
-- **OpenList**：公开发行包中 `libopenlist.so` 为未修改的上游 release 二进制，对应源码可从
+- **OpenList**：公开发行包中 `libopenlist.so` 为未修改的上游 release 二进制（`arm64-v8a` 与 `armeabi-v7a` 两个分包各自内置对应架构，版本均为 v4.2.10），对应源码可从
   <https://github.com/OpenListTeam/OpenList> 的对应版本 tag 获取；AGPL-3.0 许可证全文见
   <https://www.gnu.org/licenses/agpl-3.0.html>。
+- **ABI 分包说明**：Release 产物按 CPU 架构分包为 `arm64-v8a` 与 `armeabi-v7a` 两个独立 APK（64 位设备选 `arm64-v8a`，老旧 32 位设备选 `armeabi-v7a`），每个包仅包含对应架构的 `libffmpegJNI.so` 与 `libopenlist.so`。
 - 本项目的完整对应源码即本仓库（<https://github.com/buycs/listen>）；依据 AGPL-3.0 第 13 条，通过网络提供本应用服务时同样向用户提供对应源码的获取方式。
 
 ## Android 应用直接依赖
