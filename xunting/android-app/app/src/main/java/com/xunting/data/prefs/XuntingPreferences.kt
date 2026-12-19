@@ -144,8 +144,8 @@ class XuntingPreferences(private val context: Context) {
             AudioBoostLevel.fromStored(raw)
 
         /**
-         * 规范化公网控制页地址：
-         * - 空值/全空白返回空串（优先走局域网配对，不再回退个人域名或示例域名）；
+         * 规范化公网控制页地址（用户手动填写的值）：
+         * - 空值/全空白返回空串，表示未自定义，由 [resolveEffectivePublicWebUrl] 回退内置默认地址；
          * - 仅接受 http:// 或 https:// 地址，去掉末尾斜杠后保存。
          */
         fun normalizePublicWebBaseUrl(raw: String?): String {
@@ -154,6 +154,23 @@ class XuntingPreferences(private val context: Context) {
             val lower = trimmed.lowercase()
             if (!lower.startsWith("http://") && !lower.startsWith("https://")) return ""
             return trimmed.trimEnd('/')
+        }
+
+        /**
+         * 解析当前生效的公网控制页地址（App 配对码、/api/info、/api/pairing 与状态推送共用同一口径）：
+         * 1. 用户在设置页手动填写的地址优先（支持自建）；
+         * 2. 未填写时使用内置默认公网地址 [DEFAULT_PUBLIC_WEB_BASE_URL]；
+         * 3. 仅当内置默认也为空（开发期未配置）时才回退局域网地址，保证局域网内仍能完成配对。
+         * [brandDefault] 仅供单测注入，用于验证三级回退顺序。
+         */
+        fun resolveEffectivePublicWebUrl(
+            configured: String?,
+            lanUrl: String? = "",
+            brandDefault: String? = DEFAULT_PUBLIC_WEB_BASE_URL
+        ): String {
+            normalizePublicWebBaseUrl(configured).takeIf { it.isNotBlank() }?.let { return it }
+            normalizePublicWebBaseUrl(brandDefault).takeIf { it.isNotBlank() }?.let { return it }
+            return normalizePublicWebBaseUrl(lanUrl)
         }
     }
 

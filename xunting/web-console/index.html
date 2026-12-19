@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=204" />
+  <link rel="stylesheet" href="css/style.css?v=205" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=204"></script>
-  <script src="js/transport.js?v=204"></script>
-  <script src="js/qr-decoder.js?v=204"></script>
-  <script src="js/app.js?v=204"></script>
+  <script src="js/crypto.js?v=205"></script>
+  <script src="js/transport.js?v=205"></script>
+  <script src="js/qr-decoder.js?v=205"></script>
+  <script src="js/app.js?v=205"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -1967,14 +1967,18 @@
             <div class="row" style="gap:6px;">
               <button type="button" class="sm" :disabled="qrDecoding" @click="triggerQrImagePick()"
                       x-text="qrDecoding ? '正在识别…' : '📷 拍照 / 相册扫码'"></button>
-              <button type="button" class="sm outline" x-show="canLiveQrScan()" :disabled="qrDecoding"
+              <!-- 实时扫码：不可用时（如局域网 http:// 被浏览器禁用摄像头）在原位置置灰并在下方说明原因与替代方式，绝不静默消失 -->
+              <button type="button" class="sm outline" :disabled="qrDecoding || !canLiveQrScan()" :title="liveQrScanHint()"
                       @click="qrScanning ? stopQrScan() : startQrScan()"
                       x-text="qrScanning ? '关闭摄像头' : '实时扫码'"></button>
             </div>
             <input type="file" accept="image/*" x-ref="qrFileInput" @change="onQrImageSelected($event)" style="display:none;" />
           </div>
-          <div class="small muted" x-show="!canLiveQrScan()">
-            点击「拍照 / 相册扫码」可拉起系统相机拍屏或从相册选图离线识别，支持局域网无外网使用。
+          <div class="small muted qr-scan-hint" x-show="!canLiveQrScan()">
+            <span x-text="liveQrScanHint()"></span>
+            <button type="button" class="qr-hint-link"
+                    x-show="transportMode === 'LOCAL' && !!remoteSwitchTargetUrl()"
+                    @click="switchBackToRemote()">切回外出地址 ›</button>
           </div>
           <div x-show="qrScanning" class="col">
             <video x-ref="qrVideo" class="qr-video"></video>
@@ -2010,7 +2014,7 @@
           </div>
           <div class="form-grid-2">
             <div class="field"><label>局域网直连地址</label><input type="text" x-model="pairForm.lan" placeholder="http://192.168.x.x:8080" /></div>
-            <div class="field"><label>远程控制地址（可改为自建）</label><input type="text" x-model="pairForm.pub" placeholder="https://listen.example.com" /></div>
+            <div class="field"><label>远程控制地址（可改为自建）</label><input type="text" x-model="pairForm.pub" placeholder="https://listen.xunting.workers.dev" /></div>
           </div>
           <button type="button" class="sm" :disabled="isPending('pairSave')" @click="savePairingAndConnect()"
                   x-text="isPending('pairSave') ? '连接中…' : '保存并连接播放端'"></button>
@@ -2039,7 +2043,7 @@
         <button type="button" class="sm outline" @click="cancelLanSwitchConfirm()">关闭</button>
       </div>
       <div class="col" style="gap:6px;">
-        <div class="small" x-show="lanSwitchConfirm.kind === 'MISMATCH'">检测到当前网络与播放端不一致（可能不在家中 Wi-Fi，或本机正开启代理/VPN），切到局域网可能导致页面无法打开，是否仍要切换？</div>
+        <div class="small" x-show="lanSwitchConfirm.kind === 'MISMATCH'">检测到当前网络与播放端不一致（可能不在居家WiFi，或本机正开启代理/VPN），切到局域网可能导致页面无法打开，是否仍要切换？</div>
         <div class="small" x-show="lanSwitchConfirm.kind === 'UNKNOWN'">当前无法检测外网环境，若确认已连接家中 Wi-Fi 可继续尝试直连</div>
         <div class="small muted truncate" x-show="lanSwitchConfirm.targetUrl" x-text="'目标地址：' + lanSwitchConfirm.targetUrl"></div>
       </div>

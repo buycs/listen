@@ -107,4 +107,62 @@ class LocalFallbackServerSecurityTest {
         assertEquals("secret_mqtt_user", decoded.b?.u)
         assertEquals("secret_mqtt_password", decoded.b?.w)
     }
+
+    // ==================== 公网地址口径：手动填写 > 内置默认 > 局域网 ====================
+
+    private val lanUrl = "http://192.168.1.50:8080"
+    private val builtInDefault = com.xunting.data.prefs.XuntingPreferences.DEFAULT_PUBLIC_WEB_BASE_URL
+
+    /** 公共池模式且用户未手动填写公网地址的常见配置 */
+    private fun unconfiguredPoolSettings(): AppSettings = AppSettings(
+        deviceId = "xt-pair001",
+        pin = "2468",
+        remoteAesKey = sampleAesKey,
+        publicWebBaseUrl = ""
+    )
+
+    @Test
+    fun `api info reports built-in default public url when user has not configured one`() {
+        val settings = unconfiguredPoolSettings()
+        val infoDto = LocalFallbackServer.buildSafeInfo(
+            settings = settings,
+            deviceId = settings.deviceId,
+            lanUrl = lanUrl
+        )
+        assertEquals(lanUrl, infoDto.lanUrl)
+        // 未手动填写时下发内置默认公网地址；严禁把局域网地址当作公网地址，否则 Web「切回外出」会原地跳回局域网页
+        assertEquals(builtInDefault, infoDto.remoteUrl)
+        assertEquals(builtInDefault, infoDto.publicWebUrl)
+        assertTrue(infoDto.remoteUrl.startsWith("https://"))
+    }
+
+    @Test
+    fun `api info prefers manually configured public url over built-in default`() {
+        val settings = unconfiguredPoolSettings().copy(publicWebBaseUrl = " https://remote.example.com/ ")
+        val infoDto = LocalFallbackServer.buildSafeInfo(settings, settings.deviceId, lanUrl)
+        assertEquals("https://remote.example.com", infoDto.remoteUrl)
+        assertEquals("https://remote.example.com", infoDto.publicWebUrl)
+    }
+
+    @Test
+    fun `api pairing url targets built-in default public url when user has not configured one`() {
+        val settings = unconfiguredPoolSettings()
+        val (authorized, resp) = LocalFallbackServer.resolvePairingResponse(
+            rawBody = """{"pin":"2468"}""",
+            settings = settings,
+            deviceId = settings.deviceId,
+            aesKey = sampleAesKey,
+            lanUrl = lanUrl
+        )
+        assertTrue(authorized)
+        // 配对码直达 HTTPS 公网页，浏览器打开后才能调用摄像头做实时扫码
+        assertTrue(resp.pairingUrl.startsWith("$builtInDefault/#cfg="))
+        assertEquals(builtInDefault, resp.remoteUrl)
+        assertEquals(lanUrl, resp.lanUrl)
+        val decoded = PairingLinkCodec.decodeFromUrlOrHash(resp.pairingUrl).getOrNull()
+        assertNotNull(decoded)
+        assertEquals(builtInDefault, decoded!!.pub)
+        assertEquals(lanUrl, decoded.lan)
+        assertEquals(MqttNodePool.MODE_POOL, decoded.m)
+    }
 }

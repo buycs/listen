@@ -2,6 +2,7 @@ package com.xunting.data.db
 
 import android.util.Log
 import com.xunting.data.prefs.XuntingPreferences
+import com.xunting.diagnostics.DiagnosticsSanitizer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -152,19 +153,33 @@ class AutoBackupManager(
 
     suspend fun latestBackupFile(): File = File(backupDirProvider(), LATEST_FILE_NAME)
 
-    /** 仅当存在有效变更时请求节流自动备份（2 秒防抖合并高频写入） */
+    /**
+     * 仅当存在有效变更时请求节流自动备份（2 秒防抖合并高频写入）。
+     * 整个执行过程包在 [AutoBackupSentry.guard] 里：外置存储读写 / 目录创建 / 重命名任一环节异常都只记录脱敏日志并跳过本次备份，
+     * 协程本身不会带着未捕获异常结束，避免打崩进程、影响主播放服务与闹钟调度。
+     */
     fun requestAutoBackup(reason: String) {
         debounceJob?.cancel()
         debounceJob = scope.launch(Dispatchers.IO) {
             delay(DEBOUNCE_MS)
-            performAutoBackupInternal(reason = reason, force = false)
+            when (val outcome = AutoBackupSentry.guard { performAutoBackupInternal(reason = reason, force = false) }) {
+                is AutoBackupSentry.Outcome.Done -> Unit
+                is AutoBackupSentry.Outcome.Failed ->
+                    Log.w(TAG, "自动备份失败已安全跳过($reason)，留待下次重试：${outcome.diagnostic}")
+            }
         }
     }
 
-    /** 立即执行一次受守卫保护的备份（供设置页手动“立即备份”或关键落盘使用） */
+    /** 立即执行一次受守卫保护的备份（供设置页手动“立即备份”或关键落盘使用）；异常收敛为 Result.failure，协程取消照常传播 */
     suspend fun backupNow(reason: String = "manual", force: Boolean = false): Result<File?> =
         withContext(Dispatchers.IO) {
-            runCatching { performAutoBackupInternal(reason = reason, force = force) }
+            when (val outcome = AutoBackupSentry.guard { performAutoBackupInternal(reason = reason, force = force) }) {
+                is AutoBackupSentry.Outcome.Done -> Result.success(outcome.value)
+                is AutoBackupSentry.Outcome.Failed -> {
+                    Log.w(TAG, "手动备份失败($reason)：${outcome.diagnostic}")
+                    Result.failure(IllegalStateException("外置备份写入失败：${outcome.diagnostic}"))
+                }
+            }
         }
 
     /**
@@ -181,8 +196,14 @@ class AutoBackupManager(
                 return@withLock null
             }
 
-            val file = latestBackupFile()
-            if (!file.exists() || !file.isFile || file.length() <= 2L) {
+            val file = runCatching { latestBackupFile() }.getOrNull() ?: return@withLock null
+            // 外置存储暂不可读（权限被收回 / 存储未就绪）：保持现状跳过本次检查，不改动待恢复决策
+            val fileLength = runCatching { if (file.exists() && file.isFile) file.length() else -1L }
+                .getOrElse {
+                    Log.w(TAG, "外置备份暂不可读，跳过待恢复检查: ${AutoBackupSentry.describe(it)}")
+                    return@withLock null
+                }
+            if (fileLength <= 2L) {
                 pendingRestoreLock = false
                 runCatching { prefs.setAutoBackupRestoreResolved(true) }
                 return@withLock null
@@ -212,8 +233,10 @@ class AutoBackupManager(
     /** 检查外置备份文件概要（供设置页随时查看/手动恢复，不受 resolved 标记限制） */
     suspend fun inspectLatestBackupInfo(): PendingRestoreSummary? = withContext(Dispatchers.IO) {
         ioMutex.withLock {
-            val file = latestBackupFile()
-            if (!file.exists() || !file.isFile || file.length() <= 2L) return@withLock null
+            // 外置存储暂不可读时按「暂无备份」处理，不向调用方抛异常
+            val file = runCatching { latestBackupFile() }.getOrNull() ?: return@withLock null
+            val readable = runCatching { file.exists() && file.isFile && file.length() > 2L }.getOrDefault(false)
+            if (!readable) return@withLock null
             val payload = readDiskPayload(file) ?: return@withLock null
             AutoBackupGuard.summarize(payload, file.absolutePath)
         }
@@ -272,8 +295,10 @@ class AutoBackupManager(
             }
 
             val dir = file.parentFile ?: return@withLock null
-            if (!dir.exists() && !dir.mkdirs()) {
-                Log.w(TAG, "无法创建外置备份目录（可能尚未授予存储权限）: ${dir.absolutePath}")
+            // 先探一次目录可用性，外置存储未就绪时省去一次整库导出；真正的目录创建与异常收敛在写入器内完成
+            if (!runCatching { dir.exists() || dir.mkdirs() }.getOrDefault(false)) {
+                Log.w(TAG, "跳过自动备份($reason)：无法创建外置备份目录（可能尚未授予存储权限）: " +
+                    DiagnosticsSanitizer.maskFilePaths(dir.absolutePath))
                 return@withLock null
             }
 
@@ -283,26 +308,35 @@ class AutoBackupManager(
                 return@withLock null
             }
 
-            val tmpFile = File(dir, "$LATEST_FILE_NAME.tmp")
-            val prevFile = File(dir, PREV_FILE_NAME)
-            tmpFile.writeText(rawJson, Charsets.UTF_8)
-
-            // 保留上一版有效备份作双保险
-            if (file.exists() && file.length() > 32L) {
-                runCatching { file.copyTo(prevFile, overwrite = true) }
+            // 目录创建、清理残留 .tmp、写入、保留上一版、原子重命名全链路的 IO / 安全异常都在写入器内收敛为
+            // 「跳过本次备份」，原备份文件不受影响；日志只含脱敏原因，不含本地路径
+            when (val result = AtomicBackupFileWriter.write(
+                dir = dir,
+                fileName = LATEST_FILE_NAME,
+                content = rawJson,
+                prevFileName = PREV_FILE_NAME,
+                log = { message -> Log.w(TAG, "外置备份附带步骤($reason)：$message") }
+            )) {
+                is BackupWriteResult.Written -> {
+                    lastWrittenFingerprint = fingerprint
+                    if (!resolved) {
+                        runCatching { prefs.setAutoBackupRestoreResolved(true) }
+                    }
+                    Log.i(TAG, "外置自动备份写入成功($reason): ${DiagnosticsSanitizer.maskFilePaths(file.absolutePath)} (${result.bytes} bytes)")
+                    file
+                }
+                is BackupWriteResult.DirectoryUnavailable -> {
+                    // 尚未授予存储权限或外置存储未挂载：安全跳过，留待下次触发重试
+                    Log.w(TAG, "跳过自动备份($reason)：外置备份目录不可用 ${result.diagnostic}")
+                    null
+                }
+                is BackupWriteResult.Skipped -> {
+                    // EPERM / 临时文件被占用或残留：安全跳过本次备份，不影响主播放服务与闹钟调度，留待下次触发重试
+                    val leftover = if (result.tmpLeftover) "，临时文件残留待下次清理" else ""
+                    Log.w(TAG, "跳过自动备份($reason)：外置写入失败[${result.stage}] ${result.diagnostic}$leftover")
+                    null
+                }
             }
-            if (!tmpFile.renameTo(file)) {
-                // 部分外置存储文件系统不支持跨覆盖 renameTo，先拷后删兜底
-                tmpFile.copyTo(file, overwrite = true)
-                tmpFile.delete()
-            }
-
-            lastWrittenFingerprint = fingerprint
-            if (!resolved) {
-                runCatching { prefs.setAutoBackupRestoreResolved(true) }
-            }
-            Log.i(TAG, "外置自动备份写入成功($reason): ${file.absolutePath} (${file.length()} bytes)")
-            file
         }
     }
 

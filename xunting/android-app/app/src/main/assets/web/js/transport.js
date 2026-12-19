@@ -8,9 +8,11 @@
   const STORAGE_KEY = 'xunting_pairing_v1';
   const LAN_URL_STORAGE_KEY = 'xunting_saved_lan_url';
   const REMOTE_URL_STORAGE_KEY = 'xunting_saved_remote_url';
+  /** 品牌与内置默认端点（与 Android AppBrandConfig 保持一致） */
   const BRAND_CONFIG = Object.freeze({
-    defaultRemoteUrl: '', // 开源默认留空，发版前可单点替换为公开部署域名
-    remoteUrlPlaceholder: 'https://listen.example.com',
+    // 内置默认公网控制页地址：未手动填写、或配对 / 缓存被清除时自动以此地址兜底
+    defaultRemoteUrl: 'https://listen.xunting.workers.dev',
+    remoteUrlPlaceholder: 'https://listen.xunting.workers.dev',
   });
   const DEFAULT_REMOTE_URL = BRAND_CONFIG.defaultRemoteUrl;
   const AUTH_ERROR_MSG = '节点认证失败，请核对账密或重新配对';
@@ -95,6 +97,47 @@
     return text.replace(/\/+$/, '');
   }
 
+  /**
+   * 「切回外出」的目标公网地址（纯函数，便于 Node 单测）：
+   * 已记忆地址 > 配对表单地址 > 内置默认地址；局域网直连地址一律跳过，避免原地跳回局域网页。
+   * 未手动填写、或配对 / 缓存被清除时都会自动落到内置默认公网地址，不会停留在局域网页。
+   */
+  function resolveRemoteUrl(savedUrl, formUrl) {
+    const candidates = [savedUrl, formUrl, DEFAULT_REMOTE_URL];
+    for (const raw of candidates) {
+      const clean = normalizeRemoteUrl(raw);
+      if (clean) return clean;
+    }
+    return '';
+  }
+
+  /** 局域网直连地址（http + 私网 / 本机主机名）不能被当作公网远控地址记忆，否则「切回外出」会原地跳回局域网页 */
+  function isLanUrl(raw) {
+    const text = String(raw || '').trim();
+    if (!/^http:\/\//i.test(text)) return false;
+    let host = '';
+    try {
+      host = new URL(text).hostname.toLowerCase();
+    } catch (_) {
+      return false;
+    }
+    if (!host) return false;
+    return host === 'localhost' || host.endsWith('.local') || host.endsWith('.lan') ||
+      host === '[::1]' || /^\[f[cd]/.test(host) || /^\[fe[89ab]/.test(host) ||
+      /^127\./.test(host) || /^10\./.test(host) || /^192\.168\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host) || /^169\.254\./.test(host);
+  }
+
+  /**
+   * 规范化可记忆的公网远控地址：去掉首尾空白与末尾斜杠；局域网直连地址一律视为无效（返回空串）。
+   * 用于清理旧版本在「默认公网地址为空」期间把局域网地址误存为远控地址的缓存。
+   */
+  function normalizeRemoteUrl(raw) {
+    const clean = normalizeUrlBase(raw);
+    if (!clean || isLanUrl(clean)) return '';
+    return clean;
+  }
+
   function loadSavedLanUrl() {
     try {
       if (typeof localStorage === 'undefined') return '';
@@ -127,17 +170,18 @@
   function loadSavedRemoteUrl() {
     try {
       if (typeof localStorage === 'undefined') return DEFAULT_REMOTE_URL;
-      const direct = normalizeUrlBase(localStorage.getItem(REMOTE_URL_STORAGE_KEY));
+      // 旧版本可能把局域网地址误存为远控地址：一律忽略，回退内置默认公网地址
+      const direct = normalizeRemoteUrl(localStorage.getItem(REMOTE_URL_STORAGE_KEY));
       if (direct) return direct;
       const cfg = loadSavedConfig();
-      return normalizeUrlBase(cfg && cfg.pub) || DEFAULT_REMOTE_URL;
+      return normalizeRemoteUrl(cfg && cfg.pub) || DEFAULT_REMOTE_URL;
     } catch (_) {
       return DEFAULT_REMOTE_URL;
     }
   }
 
   function saveRemoteUrl(url) {
-    const clean = normalizeUrlBase(url);
+    const clean = normalizeRemoteUrl(url);
     if (!clean || typeof localStorage === 'undefined') return '';
     try {
       localStorage.setItem(REMOTE_URL_STORAGE_KEY, clean);
@@ -444,7 +488,7 @@
       d: String(src.d || src.deviceId || '').trim(),
       k: String(src.k || src.aesKey || '').trim(),
       lan: normalizeUrlBase(src.lan || src.lanUrl || ''),
-      pub: normalizeUrlBase(src.pub || src.remoteUrl || src.publicWebUrl || ''),
+      pub: normalizeRemoteUrl(src.pub || src.remoteUrl || src.publicWebUrl || ''),
       wss: String(wss || '').trim(),
       u: String(u || '').trim(),
       p: String(p || ''),
@@ -1470,6 +1514,9 @@
     PUBLIC_POOL,
     resolvePoolNodeOrDefault,
     nodeShortLabel,
+    resolveRemoteUrl,
+    isLanUrl,
+    normalizeRemoteUrl,
     BRAND_CONFIG,
     DEFAULT_REMOTE_URL,
     PRIVATE_CONNECT_TIMEOUT_MS,

@@ -46,7 +46,7 @@ function xuntingApp() {
       lastAlert: null,
       nextTrigger: null,
       download: { active: false, fileName: '', percent: 0, pendingCount: 0, failedCount: 0 },
-      health: { batteryPct: 0, charging: false, batteryTempC: 0, freeStorageGb: 0, openListAlive: false, localWebEnabled: false, localWebUrl: '', expiredCloudProviders: [] },
+      health: { batteryPct: 0, charging: false, batteryTempC: 0, freeStorageGb: 0, openListAlive: false, localWebEnabled: false, localWebUrl: '', lanUrl: '', publicIp: '', remoteUrl: '', expiredCloudProviders: [] },
       deviceEnv: '',
       deviceNetworkLabel: '',
       currentWifiSsid: '',
@@ -677,7 +677,8 @@ function xuntingApp() {
       const localInfo = await window.XuntingTransport.detectLocalFallback();
       if (localInfo) {
         this.transportMode = 'LOCAL';
-        const remoteFromServer = localInfo.remoteUrl || localInfo.publicWebUrl || '';
+        // 播放端当前生效的公网地址（手动填写 > 内置默认）：居家模式下据此记忆「切回外出」目标；局域网地址不得当作公网地址
+        const remoteFromServer = window.XuntingTransport.normalizeRemoteUrl(localInfo.remoteUrl || localInfo.publicWebUrl);
         const lanFromServer = localInfo.lanUrl || window.location.origin || '';
         // /api/info 仅返回非敏感基础信息；同步设备 ID、局域网与公网地址，配对密钥改由切换外出时经 PIN 鉴权按需换取
         this.pairForm.d = localInfo.deviceId || this.pairForm.d;
@@ -780,6 +781,14 @@ function xuntingApp() {
                 this.savedLanUrl = savedLan;
                 this.pairForm.lan = savedLan;
               }
+            }
+            // 局域网直连模式下，播放端经状态推送实时同步当前生效的公网地址（手动填写 > 内置默认）：
+            // 在播放端改过公网地址后无需刷新页面，「切回外出」也始终指向最新公网页，不会停留在局域网页。
+            // 配对表单展开期间不同步，避免覆盖用户正在手动填写的地址
+            const reportedRemote = snapshot.health && snapshot.health.remoteUrl;
+            if (this.transportMode === 'LOCAL' && reportedRemote && String(reportedRemote).trim() &&
+                !this.pairingFormExpanded && !this.pairingOpen) {
+              this.applyReportedRemoteUrl(reportedRemote);
             }
             // 仅更新全局每日目标；绝不覆盖当前角色筛选态下的角色目标分母
             const settingsSnap = snapshot.settings || {};
@@ -1162,7 +1171,7 @@ function xuntingApp() {
 
     deviceEnvShort() {
       switch (this._deviceEnvCode()) {
-        case 'HOME_WIFI': return '在家(WIFI)';
+        case 'HOME_WIFI': return '居家WiFi';
         case 'CELLULAR': return '外出(流量)';
         case 'OUTSIDE_WIFI': return '外出(Wi-Fi)';
         case 'WIFI_UNSET': return 'Wi-Fi(未设家)';
@@ -1224,7 +1233,7 @@ function xuntingApp() {
       if (subnet) parts.push(subnet);
       const detail = parts.length ? ` (${parts.join(' / ')})` : '';
       switch (env) {
-        case 'HOME_WIFI': return '在家 · 居家Wi-Fi' + detail;
+        case 'HOME_WIFI': return '居家WiFi' + detail;
         case 'OUTSIDE_WIFI': return '外出 · 外部Wi-Fi' + detail;
         case 'CELLULAR': return '外出 · 移动网络';
         case 'WIFI_UNSET': return 'Wi-Fi · 未设居家' + detail;
@@ -1353,9 +1362,7 @@ function xuntingApp() {
 
     /** 局域网直连 -> 切回远程控制：已有密钥直接带 #cfg= 跳转；缺密钥时经 POST /api/pairing 校验 PIN 换取 */
     async switchBackToRemote() {
-      const remoteBase = String(
-        this.savedRemoteUrl || this.pairForm.pub || window.XuntingTransport.DEFAULT_REMOTE_URL
-      ).trim().replace(/\/+$/, '');
+      const remoteBase = this.remoteSwitchTargetUrl();
       if (!remoteBase) {
         this.toast('尚未配置公网控制页地址，请先在播放端「远程控制」填写公网地址，或通过公网地址扫码一次后自动记忆');
         this.openPairing();
@@ -1389,9 +1396,30 @@ function xuntingApp() {
       this.remotePinPrompt = { open: false, pin: '', error: '', busy: false, remoteBase: '' };
     },
 
+    /**
+     * 「切回外出」的目标公网地址：已记忆地址 > 配对表单地址 > 内置默认地址。
+     * 未手动填写、或配对 / 缓存被清除时都会自动落到内置默认公网地址，不会停留在局域网页。
+     */
+    remoteSwitchTargetUrl() {
+      return window.XuntingTransport.resolveRemoteUrl(this.savedRemoteUrl, this.pairForm.pub);
+    },
+
+    /**
+     * 记住播放端上报的当前生效公网地址（/api/info、/api/pairing、状态推送同源），
+     * 保证居家模式下随时能一键切回外出；局域网地址不会被当作公网地址记忆。
+     */
+    applyReportedRemoteUrl(rawUrl) {
+      const clean = window.XuntingTransport.normalizeRemoteUrl(rawUrl);
+      if (!clean) return '';
+      if (this.savedRemoteUrl !== clean || this.pairForm.pub !== clean) {
+        this.pairForm.pub = clean;
+        this.savedRemoteUrl = window.XuntingTransport.saveRemoteUrl(clean) || clean;
+      }
+      return clean;
+    },
+
     skipRemotePinAndOpen() {
-      const remoteBase = (this.remotePinPrompt && this.remotePinPrompt.remoteBase)
-        || String(this.savedRemoteUrl || this.pairForm.pub || window.XuntingTransport.DEFAULT_REMOTE_URL).trim().replace(/\/+$/, '');
+      const remoteBase = (this.remotePinPrompt && this.remotePinPrompt.remoteBase) || this.remoteSwitchTargetUrl();
       this.cancelRemotePinPrompt();
       if (!remoteBase) {
         this.toast('尚未配置公网控制页地址，请先在播放端「远程控制」填写公网地址，或通过公网地址扫码一次后自动记忆');
@@ -1436,7 +1464,9 @@ function xuntingApp() {
       try {
         const parsed = window.XuntingTransport.parsePairingInput(res.pairingUrl);
         const lanFromServer = res.lanUrl || this.savedLanUrl || window.location.origin || '';
-        const remoteFromServer = String(res.remoteUrl || parsed.pub || fallbackRemoteBase || '').trim().replace(/\/+$/, '');
+        // 局域网地址不得当作公网地址：播放端未上报有效公网地址时沿用本次切换的目标地址
+        const remoteFromServer = window.XuntingTransport.normalizeRemoteUrl(res.remoteUrl || parsed.pub) ||
+          window.XuntingTransport.normalizeRemoteUrl(fallbackRemoteBase);
         this.pairForm = window.XuntingTransport.normalizeConfig({
           ...this.pairForm,
           ...parsed,
@@ -5212,7 +5242,7 @@ onWheelScroll(e) {
       if (this.transport) this.transport.disconnect();
       this.transport = null;
       window.XuntingTransport.clearConfig();
-      this.pairForm = { v: 2, m: 'pool', d: '', k: '', lan: this.savedLanUrl || '', pub: this.savedRemoteUrl || '', wss: '', u: '', p: '', pin: '' };
+      this.pairForm = { v: 2, m: 'pool', d: '', k: '', lan: this.savedLanUrl || '', pub: this.savedRemoteUrl || window.XuntingTransport.DEFAULT_REMOTE_URL || '', wss: '', u: '', p: '', pin: '' };
       this.deviceOnline = false;
       this.connPhase = 'offline';
       this.connText = '已清除配对';
@@ -5234,12 +5264,33 @@ onWheelScroll(e) {
       }
     },
 
+    /**
+     * 实时扫码不可用的原因（空串表示可用）：
+     * - insecure：页面经局域网 http:// 等非安全上下文打开，浏览器禁止网页调用摄像头；
+     * - unsupported：当前浏览器不提供 getUserMedia。
+     */
+    liveQrScanBlockReason() {
+      if (typeof window !== 'undefined' && !window.isSecureContext) return 'insecure';
+      if (!(navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function')) return 'unsupported';
+      return '';
+    },
+
     canLiveQrScan() {
-      return !!(
-        window.isSecureContext &&
-        navigator.mediaDevices &&
-        typeof navigator.mediaDevices.getUserMedia === 'function'
-      );
+      return this.liveQrScanBlockReason() === '';
+    },
+
+    /** 实时扫码不可用时在原位置展示的引导：说明原因，并引导用系统相机扫码或切回 HTTPS 外出地址 */
+    liveQrScanHint() {
+      switch (this.liveQrScanBlockReason()) {
+        case 'insecure':
+          return '当前经局域网 http:// 地址打开，浏览器安全限制不允许网页调用摄像头，「实时扫码」已置灰。' +
+            '可点「拍照 / 相册扫码」用系统相机拍屏识别，或直接用系统相机扫播放端配对码、切回 HTTPS 外出地址后再实时扫码。';
+        case 'unsupported':
+          return '当前浏览器不支持网页调用摄像头，「实时扫码」已置灰。' +
+            '可点「拍照 / 相册扫码」用系统相机拍屏识别，或改用系统浏览器 / Chrome / Safari。';
+        default:
+          return '';
+      }
     },
 
     triggerQrImagePick() {

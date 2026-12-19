@@ -2,7 +2,6 @@ package com.xunting.remote
 
 import android.content.Context
 import android.util.Log
-import com.xunting.AppBrandConfig
 import com.xunting.data.prefs.XuntingPreferences
 import com.xunting.media.PlaybackHub
 import io.ktor.http.ContentType
@@ -91,21 +90,18 @@ class LocalFallbackServer(
         }
 
         /**
-         * 解析对外使用的遥控页地址：
-         * - 优先使用已配置的公网地址；
-         * - 未配置公网地址时回退当前局域网地址；
-         * - 两者均未就绪时返回空串，绝不拼出无效示例域名。
+         * 解析对外使用的遥控页地址（与 App 配对码、状态推送共用同一口径）：
+         * - 优先使用用户在设置页手动填写的公网地址；
+         * - 未填写时使用内置默认公网地址；
+         * - 仅当内置默认也为空（开发期未配置）时才回退当前局域网地址。
          */
         private fun resolveRemoteBaseUrl(
             settings: com.xunting.data.prefs.AppSettings,
             lanUrl: String
-        ): String {
-            val configured = settings.publicWebBaseUrl.trim().trimEnd('/')
-            val brandDefault = AppBrandConfig.DEFAULT_PUBLIC_WEB_BASE_URL.trim().trimEnd('/')
-            val publicUrl = configured.ifBlank { brandDefault }
-            if (publicUrl.isNotBlank()) return publicUrl
-            return lanUrl.trim().trimEnd('/')
-        }
+        ): String = com.xunting.data.prefs.XuntingPreferences.resolveEffectivePublicWebUrl(
+            configured = settings.publicWebBaseUrl,
+            lanUrl = lanUrl
+        )
 
         /**
          * 构造零敏感字段的 /api/info 响应对象：

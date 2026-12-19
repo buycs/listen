@@ -331,6 +331,7 @@ fun WebSlider(
 /**
  * 与网页 button.sm 同款的小号按钮（12sp 半粗、深绿文字、9dp 圆角）：
  * tonal=true 为浅绿底（网页 .tonal），否则为透明底 + 浅灰绿 1dp 描边（网页 .outline）。
+ * 上下留白 4dp：配合播控标题行局部关闭 M3 48dp 最小交互高度，避免按钮撑高标题行后与滑条之间出现宽缝。
  */
 @Composable
 fun WebSmallButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, tonal: Boolean = false) {
@@ -344,7 +345,7 @@ fun WebSmallButton(label: String, onClick: () -> Unit, modifier: Modifier = Modi
     ) {
         Text(
             text = label,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
             fontSize = 12.sp,
             lineHeight = 17.sp,
             fontWeight = FontWeight.SemiBold,

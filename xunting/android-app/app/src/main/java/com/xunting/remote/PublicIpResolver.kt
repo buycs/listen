@@ -92,7 +92,12 @@ class PublicIpResolver(
         if (!refreshing.compareAndSet(false, true)) return
         scope.launch(Dispatchers.IO) {
             try {
-                val remoteBaseUrl = runCatching { prefs.getSettings().publicWebBaseUrl }.getOrDefault("")
+                // 与配对码 / 局域网服务同一口径：手动填写 > 内置默认公网地址，优先经同一公网域名探测出口 IP
+                val remoteBaseUrl = runCatching {
+                    com.xunting.data.prefs.XuntingPreferences.resolveEffectivePublicWebUrl(
+                        configured = prefs.getSettings().publicWebBaseUrl
+                    )
+                }.getOrDefault("")
                 val urls = buildTraceUrls(remoteBaseUrl)
                 var resolved = ""
                 for (url in urls) {

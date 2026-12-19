@@ -1449,6 +1449,26 @@ input[type="range"]::-webkit-slider-thumb {
   background: #000;
   object-fit: cover;
 }
+/* 配对弹窗实时扫码不可用时的引导：说明原因（如局域网 http:// 被禁用摄像头）+「切回外出地址」行内文字按钮 */
+.qr-scan-hint {
+  line-height: 1.55;
+}
+.qr-hint-link {
+  min-height: 0;
+  padding: 0;
+  margin-left: 4px;
+  border: none;
+  border-radius: 0;
+  background: none;
+  color: var(--primary);
+  font-size: inherit;
+  font-weight: 600;
+  line-height: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  white-space: nowrap;
+}
+.qr-hint-link:active { transform: none; }
 
 /* ==================== 4 栏导航 / App 对齐令牌 ==================== */
 

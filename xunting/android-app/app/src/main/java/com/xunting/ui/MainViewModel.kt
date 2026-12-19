@@ -749,8 +749,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         app.preferences.setPublicWebBaseUrl(url)
         _toastMessage.value = when {
             clean.isNotBlank() -> "公网遥控页地址已保存"
-            url.isNotBlank() -> "地址无效，已清空并优先使用局域网配对"
-            else -> "已清空公网地址，优先使用局域网配对"
+            url.isNotBlank() -> "地址无效，已恢复内置默认公网地址"
+            else -> "已恢复内置默认公网地址"
         }
     }
 
@@ -807,8 +807,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val lanUrl = localWebState.value.url.ifBlank {
             app.telemetryBuilder.getLocalWifiIpv4()?.let { "http://$it:${LocalFallbackServer.DEFAULT_PORT}" }.orEmpty()
         }
-        // 未配置公网地址时优先使用局域网地址；两者均未就绪时交由编码器降级为 #cfg= 片段
-        val remoteUrl = s.publicWebBaseUrl.trim().trimEnd('/').ifBlank { lanUrl }
+        // 与 /api/info、/api/pairing 共用同一口径：手动填写 > 内置默认公网地址 > 局域网地址
+        val remoteUrl = com.xunting.data.prefs.XuntingPreferences.resolveEffectivePublicWebUrl(
+            configured = s.publicWebBaseUrl,
+            lanUrl = lanUrl
+        )
         val pin = s.pin.trim()
         if (pin.isEmpty()) return null
         val payload = com.xunting.remote.PairingQrPayloadV2(

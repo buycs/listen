@@ -1764,7 +1764,7 @@ private fun RemoteSection(
                 }
             }
             Text(
-                text = "留空时优先局域网配对，可填自建公网控制页地址",
+                text = "留空使用内置默认地址 ${AppBrandConfig.DEFAULT_PUBLIC_WEB_BASE_URL}，可填自建公网控制页地址",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 2,
@@ -1835,10 +1835,11 @@ private fun RemoteSection(
                             modifier = Modifier.size(200.dp)
                         )
                         Text(
-                            text = if (settings.publicWebBaseUrl.isNotBlank()) {
+                            // 配对码默认直达内置公网地址（或用户自建地址）；仅开发期两者皆空时才退化为局域网配对码
+                            text = if (pairingUrl.startsWith("https://")) {
                                 "扫码直达自动配对"
                             } else {
-                                "用遥控页扫码绑定"
+                                "局域网配对码，建议在「公网遥控页网址」填写 HTTPS 地址"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

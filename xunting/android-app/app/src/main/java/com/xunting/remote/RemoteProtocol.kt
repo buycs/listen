@@ -84,6 +84,11 @@ data class HealthTelemetryDto(
     val localWebUrl: String = "",
     /** 局域网直连地址（已连接 Wi-Fi 且局域网服务开启时上报，否则为空字符串） */
     val lanUrl: String = "",
+    /**
+     * 当前生效的公网控制页地址（手动填写 > 内置默认公网地址；两者皆空时为空字符串）。
+     * 局域网直连页据此同步「切回外出」的目标地址，保证居家模式下随时能一键切回公网。
+     */
+    val remoteUrl: String = "",
     /** 播放端公网出口 IP（由 /cdn-cgi/trace 异步解析并缓存，获取失败为空字符串） */
     val publicIp: String = "",
     /** 已失效的网盘授权告警列表（正常时为空列表） */

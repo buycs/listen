@@ -123,7 +123,6 @@ fun HomeScreen(
     val settings by viewModel.settings.collectAsState()
     val todaySec by viewModel.todayListenSeconds.collectAsState()
     val todayRoleMinutes by viewModel.todayRoleMinutes.collectAsState()
-    val todayListeningSummary by viewModel.todayListeningSummary.collectAsState()
     val localWebState by viewModel.localWebState.collectAsState()
     val scheduleUi by viewModel.scheduleUi.collectAsState()
     val keepAliveStatus by viewModel.keepAliveStatus.collectAsState()
@@ -285,8 +284,9 @@ fun HomeScreen(
         }
 
         // 顶部状态：外出免打扰总开关 + 今日熏听时长
+        // 紧凑布局：卡片上下内边距 6dp、标题行与进度区仅隔 2dp，给下方计划卡腾出首屏空间
         Card(modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -321,10 +321,10 @@ fun HomeScreen(
                     )
                 }
                 if (settings.isMultiRoleEnabled) {
-                    // 多孩模式：原位替换为等宽双列角色进度格，并在下方保留一条紧凑的今日总计
+                    // 多孩模式：原位替换为等宽双列角色进度格（今日总计 / 未分配秒数仍由统计接口下发给 Web 端，首页不再单独展示）
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         settings.childRoles.chunked(2).forEach { rowRoles ->
                             Row(
@@ -344,8 +344,9 @@ fun HomeScreen(
                                             .clickable {
                                                 viewModel.showToast("${role.name} 今日已听 $roleTodayMin/$roleTarget 分钟")
                                             }
-                                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            // 角色格内部收紧：上下留白 4dp、名称与进度条间距 3dp（文字行高 16dp 不裁切）
+                                            .padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -390,34 +391,6 @@ fun HomeScreen(
                                     Spacer(Modifier.weight(1f))
                                 }
                             }
-                        }
-                    }
-                    // 今日总计：未绑角色的播放不计入任何孩子，这里始终保留设备实际总时长，避免全员 0 分钟被误判为没播或丢数据
-                    // 总计与未分配统一向下取整，保证「含未分配」不会大于「今日总计」
-                    val todayTotalMin = todayListeningSummary.totalSeconds / 60
-                    val todayUnassignedMin = todayListeningSummary.unassignedSeconds / 60
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "今日总计 $todayTotalMin 分钟",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        if (todayUnassignedMin > 0) {
-                            Text(
-                                text = "含未分配 $todayUnassignedMin 分钟",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
                         }
                     }
                 } else {
@@ -855,154 +828,161 @@ fun HomeScreen(
                     )
                 }
 
-                // 精听四合一单行等宽胶囊：退10秒 | A-B 三态 | 停5分 | 停10分
+                // 精听四合一 + 倍速 + 音量 + 外放扩音 + 盲操提示：整组收紧到 8dp 间距；
+                // 统一关闭 M3 默认 48dp 最小交互高度，避免标题行右侧小按钮把标题行撑到 48dp 后在滑条上方留出宽缝
                 val canTempPause = pb.playing || pb.tempPauseResumeAtMs != null
                 val tempPauseActive = pb.tempPauseResumeAtMs != null
                 val abLoopActive = pb.abLoop.active
                 val abLoopArmed = pb.abLoop.aMs > 0L
                 CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SlimActionPill(
-                            text = "退10秒",
-                            icon = Icons.Default.Replay10,
-                            active = false,
-                            enabled = true,
-                            onClick = { viewModel.rewind10s() },
-                            modifier = Modifier.weight(1f)
-                        )
-                        SlimActionPill(
-                            text = when {
-                                abLoopActive -> "复读中"
-                                abLoopArmed -> "定B点"
-                                else -> "A-B"
-                            },
-                            icon = if (abLoopActive) Icons.Rounded.RepeatOn else Icons.Rounded.Repeat,
-                            active = abLoopActive || abLoopArmed,
-                            enabled = true,
-                            onClick = { viewModel.toggleAbLoop() },
-                            modifier = Modifier.weight(1f)
-                        )
-                        SlimActionPill(
-                            text = "停5分",
-                            icon = Icons.Rounded.HourglassBottom,
-                            active = tempPauseActive && pb.tempPauseMinutes == 5,
-                            enabled = canTempPause,
-                            onClick = { viewModel.pauseTemporarily(5) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        SlimActionPill(
-                            text = "停10分",
-                            icon = Icons.Rounded.HourglassBottom,
-                            active = tempPauseActive && pb.tempPauseMinutes == 10,
-                            enabled = canTempPause,
-                            onClick = { viewModel.pauseTemporarily(10) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                // 倍速与音量组合容器：收紧「倍速刻度 → 音量行」间距至 8dp，同时保持卡片外层 12dp 的舒展节奏
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    // 倍速控制区：标题行 → 2dp → 28dp 滑条 → 0dp 紧贴 7 点细刻度
-                    var dragSpeed by remember { mutableStateOf<Float?>(null) }
-                    val shownSpeed = dragSpeed ?: pb.speed
-                    Column(modifier = Modifier.fillMaxWidth()) {
+                        // 精听四合一单行等宽胶囊：退10秒 | A-B 三态 | 停5分 | 停10分
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = "播放倍速：%.2fx".format(shownSpeed),
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                            SlimActionPill(
+                                text = "退10秒",
+                                icon = Icons.Default.Replay10,
+                                active = false,
+                                enabled = true,
+                                onClick = { viewModel.rewind10s() },
+                                modifier = Modifier.weight(1f)
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                WebSmallButton(label = "-0.05", onClick = { viewModel.adjustSpeed(-0.05f) })
-                                // 与网页一致：一键恢复 1.0x 常驻显示，倍速回到 1.0 时按钮不消失
-                                WebSmallButton(label = "1.0x", onClick = { viewModel.setSpeed(1.0f) })
-                                WebSmallButton(label = "+0.05", onClick = { viewModel.adjustSpeed(0.05f) })
+                            SlimActionPill(
+                                text = when {
+                                    abLoopActive -> "复读中"
+                                    abLoopArmed -> "定B点"
+                                    else -> "A-B"
+                                },
+                                icon = if (abLoopActive) Icons.Rounded.RepeatOn else Icons.Rounded.Repeat,
+                                active = abLoopActive || abLoopArmed,
+                                enabled = true,
+                                onClick = { viewModel.toggleAbLoop() },
+                                modifier = Modifier.weight(1f)
+                            )
+                            SlimActionPill(
+                                text = "停5分",
+                                icon = Icons.Rounded.HourglassBottom,
+                                active = tempPauseActive && pb.tempPauseMinutes == 5,
+                                enabled = canTempPause,
+                                onClick = { viewModel.pauseTemporarily(5) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            SlimActionPill(
+                                text = "停10分",
+                                icon = Icons.Rounded.HourglassBottom,
+                                active = tempPauseActive && pb.tempPauseMinutes == 10,
+                                enabled = canTempPause,
+                                onClick = { viewModel.pauseTemporarily(10) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        // 倍速与音量组合容器：收紧「倍速 → 音量」间距至 6dp
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            // 倍速控制区：标题行（紧凑小按钮）→ 2dp → 28dp 滑条 → 紧贴 7 点细刻度
+                            var dragSpeed by remember { mutableStateOf<Float?>(null) }
+                            val shownSpeed = dragSpeed ?: pb.speed
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "播放倍速：%.2fx".format(shownSpeed),
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        WebSmallButton(label = "-0.05", onClick = { viewModel.adjustSpeed(-0.05f) })
+                                        // 与网页一致：一键恢复 1.0x 常驻显示，倍速回到 1.0 时按钮不消失
+                                        WebSmallButton(label = "1.0x", onClick = { viewModel.setSpeed(1.0f) })
+                                        WebSmallButton(label = "+0.05", onClick = { viewModel.adjustSpeed(0.05f) })
+                                    }
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                WebSlider(
+                                    value = shownSpeed.coerceIn(0.5f, 2.0f),
+                                    onValueChange = { snapped -> dragSpeed = snapped },
+                                    onValueChangeFinished = {
+                                        dragSpeed?.let { viewModel.setSpeed(it) }
+                                        dragSpeed = null
+                                    },
+                                    valueRange = 0.5f..2.0f,
+                                    step = 0.05f,
+                                    allowTapToJump = false,
+                                    containerHeight = 28.dp
+                                )
+                                SpeedScaleRuler(speed = shownSpeed, onPick = { viewModel.setSpeed(it) })
+                            }
+
+                            // 音量控制区：与倍速区严格对称（标题行 → 2dp → 28dp 滑条）
+                            var dragVolume by remember { mutableStateOf<Int?>(null) }
+                            val shownVolume = dragVolume ?: pb.audioOutput.currentVolumePercent
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "音量：$shownVolume%",
+                                        modifier = Modifier.weight(1f),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    WebSmallButton(
+                                        label = if (settings.loudnessNormEnabled) "响度均衡：开" else "响度均衡：关",
+                                        tonal = settings.loudnessNormEnabled,
+                                        onClick = { viewModel.setLoudnessNorm(!settings.loudnessNormEnabled) }
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(2.dp))
+                                WebSlider(
+                                    value = shownVolume.toFloat(),
+                                    onValueChange = { snapped -> dragVolume = kotlin.math.round(snapped).toInt().coerceIn(0, 100) },
+                                    onValueChangeFinished = {
+                                        dragVolume?.let { viewModel.setVolume(it) }
+                                        dragVolume = null
+                                    },
+                                    valueRange = 0f..100f,
+                                    step = 5f,
+                                    allowTapToJump = false,
+                                    containerHeight = 28.dp
+                                )
                             }
                         }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        WebSlider(
-                            value = shownSpeed.coerceIn(0.5f, 2.0f),
-                            onValueChange = { snapped -> dragSpeed = snapped },
-                            onValueChangeFinished = {
-                                dragSpeed?.let { viewModel.setSpeed(it) }
-                                dragSpeed = null
-                            },
-                            valueRange = 0.5f..2.0f,
-                            step = 0.05f,
-                            allowTapToJump = false,
-                            containerHeight = 28.dp
-                        )
-                        SpeedScaleRuler(speed = shownSpeed, onPick = { viewModel.setSpeed(it) })
-                    }
 
-                    // 音量控制区：与倍速区严格对称（标题行 → 2dp → 28dp 滑条）
-                    var dragVolume by remember { mutableStateOf<Int?>(null) }
-                    val shownVolume = dragVolume ?: pb.audioOutput.currentVolumePercent
-                    Column(modifier = Modifier.fillMaxWidth()) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "音量：$shownVolume%",
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            WebSmallButton(
-                                label = if (settings.loudnessNormEnabled) "响度均衡：开" else "响度均衡：关",
-                                tonal = settings.loudnessNormEnabled,
-                                onClick = { viewModel.setLoudnessNorm(!settings.loudnessNormEnabled) }
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        WebSlider(
-                            value = shownVolume.toFloat(),
-                            onValueChange = { snapped -> dragVolume = kotlin.math.round(snapped).toInt().coerceIn(0, 100) },
-                            onValueChangeFinished = {
-                                dragVolume?.let { viewModel.setVolume(it) }
-                                dragVolume = null
-                            },
-                            valueRange = 0f..100f,
-                            step = 5f,
-                            allowTapToJump = false,
-                            containerHeight = 28.dp
+                        // 本机外放扩音：极紧凑单行 4 档胶囊（关 | 轻度 | 户外 | 强力）
+                        SpeakerBoostControl(
+                            selectedLevel = settings.speakerBoostLevel,
+                            bypassedByExternalDevice = pb.audioOutput.speakerBoostBypassedByExternalDevice &&
+                                settings.speakerBoostLevel != AudioBoostLevel.OFF,
+                            onSelect = { viewModel.setSpeakerBoostLevel(it) }
+                        )
+
+                        Text(
+                            text = "盲操提示：长按音量键或双击耳机线控回退 8 秒",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-
-                // 本机外放扩音：极紧凑单行 4 档胶囊（关 | 轻度 | 户外 | 强力）
-                SpeakerBoostControl(
-                    selectedLevel = settings.speakerBoostLevel,
-                    bypassedByExternalDevice = pb.audioOutput.speakerBoostBypassedByExternalDevice &&
-                        settings.speakerBoostLevel != AudioBoostLevel.OFF,
-                    onSelect = { viewModel.setSpeakerBoostLevel(it) }
-                )
-
-                Text(
-                    text = "盲操提示：长按音量键或双击耳机线控回退 8 秒",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
             }
         }
     }

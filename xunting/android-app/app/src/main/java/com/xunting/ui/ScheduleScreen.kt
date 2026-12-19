@@ -52,6 +52,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -61,6 +62,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -203,35 +205,41 @@ fun ScheduleScreen(viewModel: MainViewModel) {
             .padding(horizontal = 14.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        StatusCard(
-            ui = ui,
-            customModeName = customModeName,
-            onTogglePause = { showPauseDialog = true },
-            onToggleLongHoliday = { viewModel.setLongHoliday(!ui.control.isLongHoliday) }
-        )
+        // 顶部两张卡片成组：卡片之间只留 6dp，配合各自收紧后的内边距，为下方时间槽列表腾出首屏空间
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            StatusCard(
+                ui = ui,
+                customModeName = customModeName,
+                onTogglePause = { showPauseDialog = true },
+                onToggleLongHoliday = { viewModel.setLongHoliday(!ui.control.isLongHoliday) }
+            )
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    "排课音量",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.weight(1f))
-                OutlinedButton(
-                    onClick = { volumeEditKind = "speaker" },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) { Text("外放 ${settings.speakerDefaultVolPercent}%", fontSize = 12.sp) }
-                OutlinedButton(
-                    onClick = { volumeEditKind = "headset" },
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) { Text("耳机 ${settings.scheduleHeadsetVolPercent}%", fontSize = 12.sp) }
+            // 排课音量：紧凑单行（上下内边距 2dp + 32dp 高的胶囊按钮）
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "排课音量",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Spacer(modifier = Modifier.weight(1f))
+                    OutlinedButton(
+                        onClick = { volumeEditKind = "speaker" },
+                        modifier = Modifier.height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) { Text("外放 ${settings.speakerDefaultVolPercent}%", fontSize = 12.sp) }
+                    OutlinedButton(
+                        onClick = { volumeEditKind = "headset" },
+                        modifier = Modifier.height(32.dp),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
+                    ) { Text("耳机 ${settings.scheduleHeadsetVolPercent}%", fontSize = 12.sp) }
+                }
             }
         }
 
@@ -716,10 +724,11 @@ private fun StatusCard(
     }
     val nextText = ui.nextTriggerAt?.format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))
         ?.let { "下一场：$it" } ?: "暂无待触发"
+    // 紧凑布局：卡片上下内边距 6dp、标题行 / 分割线 / 开关行之间各留 4dp
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             // 第 1 行：左侧运行状态，右侧下一场时间
             Row(
@@ -746,54 +755,59 @@ private fun StatusCard(
             }
             HorizontalDivider()
             // 第 2 行：暂停排课 & 长假期左右并排紧凑双列，移除冗长副标题
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+            CompositionLocalProvider(
+                // 适度缩小开关：交互最小高度 48dp -> 36dp。整块子框本身就是点击热区（42dp 高），点击仍然友好
+                LocalMinimumInteractiveComponentSize provides 36.dp
             ) {
                 Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                        .clickable { onTogglePause() }
-                        .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "暂停排课",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                    Switch(
-                        checked = paused,
-                        onCheckedChange = { onTogglePause() },
-                        modifier = Modifier.scale(0.8f)
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                        .clickable { onToggleLongHoliday() }
-                        .padding(start = 10.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "长假期",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
-                    )
-                    Switch(
-                        checked = ui.control.isLongHoliday,
-                        onCheckedChange = { onToggleLongHoliday() },
-                        modifier = Modifier.scale(0.8f)
-                    )
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .clickable { onTogglePause() }
+                            .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "暂停排课",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Switch(
+                            checked = paused,
+                            onCheckedChange = { onTogglePause() },
+                            modifier = Modifier.scale(0.8f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .clickable { onToggleLongHoliday() }
+                            .padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "长假期",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Switch(
+                            checked = ui.control.isLongHoliday,
+                            onCheckedChange = { onToggleLongHoliday() },
+                            modifier = Modifier.scale(0.8f)
+                        )
+                    }
                 }
             }
         }

@@ -173,6 +173,10 @@ class DeviceTelemetryBuilder(
                 localWebEnabled = settings.localWebEnabled,
                 localWebUrl = lanUrl,
                 lanUrl = lanUrl,
+                // 局域网直连页经状态推送实时同步「切回外出」目标地址（不回退局域网地址，两者皆空时留空由 Web 用内置默认兜底）
+                remoteUrl = com.xunting.data.prefs.XuntingPreferences.resolveEffectivePublicWebUrl(
+                    configured = settings.publicWebBaseUrl
+                ),
                 publicIp = publicIp,
                 expiredCloudProviders = runCatching { expiredCloudProvidersProvider() }
                     .getOrDefault(emptyList())
