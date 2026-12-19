@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v208',
+    webShellVersion: 'v209',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -112,6 +112,7 @@ function xuntingApp() {
     copyModeTarget: '',
     copyModePickRole: 'target', // target = 已固定源模式选择目标；source = 已固定目标模式选择源
     copyModeStep: 'pick', // pick | confirm
+    modeMenuOpen: false,
     modeLongPressTimer: null,
     modeLongPressTriggered: false,
     _modeLongPressPointerId: null,
@@ -309,6 +310,7 @@ function xuntingApp() {
 
     closeTopmostModal() {
       const layers = [
+        { open: this.modeMenuOpen, close: () => this.closeModeMenu() },
         { open: !!(this.remotePinPrompt && this.remotePinPrompt.open), close: () => this.cancelRemotePinPrompt() },
         { open: !!(this.lanSwitchConfirm && this.lanSwitchConfirm.open), close: () => this.cancelLanSwitchConfirm() },
         { open: this.roleManageOpen, close: () => this.closeRoleManage() },
@@ -995,6 +997,7 @@ function xuntingApp() {
     },
 
     switchTab(nextTab) {
+      this.closeModeMenu();
       const valid = ['player', 'schedules', 'library', 'stats'];
       this.tab = valid.includes(nextTab) ? nextTab : 'player';
       this.persistActiveTab();
@@ -2735,6 +2738,7 @@ function xuntingApp() {
 
     openCopyModeFromSource(mode) {
       if (!mode) return;
+      this.closeModeMenu();
       this.cancelModeLongPress();
       this.copyModeSource = mode;
       this.copyModeTarget = '';
@@ -2744,6 +2748,7 @@ function xuntingApp() {
     },
 
     openCopyModeFromEmpty() {
+      this.closeModeMenu();
       this.cancelModeLongPress();
       this.copyModeSource = '';
       this.copyModeTarget = this.schedMode;
@@ -2754,6 +2759,14 @@ function xuntingApp() {
 
     openCopyModeFromCurrent() {
       this.openCopyModeFromSource(this.schedMode);
+    },
+
+    toggleModeMenu() {
+      this.modeMenuOpen = !this.modeMenuOpen;
+    },
+
+    closeModeMenu() {
+      this.modeMenuOpen = false;
     },
 
     copyModeTitle() {
@@ -2821,6 +2834,7 @@ function xuntingApp() {
     },
 
     switchScheduleMode(mode) {
+      this.modeMenuOpen = false;
       this.schedModeInitialized = true;
       if (this.modeLongPressTriggered) {
         this.modeLongPressTriggered = false;

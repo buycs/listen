@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.AlertDialog
@@ -48,6 +49,8 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -214,9 +217,9 @@ fun ScheduleScreen(viewModel: MainViewModel) {
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // 顶部两张卡片成组：卡片之间只留 6dp，配合各自收紧后的内边距，为下方时间槽列表腾出首屏空间
+        // 第一块：排课控制 / 状态区（运行状态、暂停与长假期开关、排课音量）
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             StatusCard(
                 ui = ui,
@@ -230,7 +233,7 @@ fun ScheduleScreen(viewModel: MainViewModel) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 2.dp),
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -254,35 +257,34 @@ fun ScheduleScreen(viewModel: MainViewModel) {
             }
         }
 
-
+        // 第二块：模式与生效说明区（四模式标签 + 生效星期/模式提示，层级对齐 Web）
         val modeSlots = ui.slots.filter { it.mode == selectedMode }.sortedBy { it.startTime }
-        ModeTabs(
-            selected = selectedMode,
-            customModeName = customModeName,
-            longHolidayActive = ui.control.isLongHoliday,
-            showCopy = modeSlots.isNotEmpty(),
-            onSelect = { selectedModeName = it.name },
-            onLongPress = { copyModeSource = it },
-            onCopy = { copyModeSource = it }
-        )
-        if (selectedMode == ScheduleMode.LONG_HOLIDAY) {
-            LongHolidayHintCard(active = ui.control.isLongHoliday)
-        } else {
-            WeekdayRow(
-                mode = selectedMode,
-                mask = ui.configs[selectedMode] ?: 0,
-                onToggle = { viewModel.toggleWeekday(selectedMode, it) }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            ModeTabs(
+                selected = selectedMode,
+                customModeName = customModeName,
+                longHolidayActive = ui.control.isLongHoliday,
+                hasSlots = modeSlots.isNotEmpty(),
+                onSelect = { selectedModeName = it.name },
+                onLongPress = { copyModeSource = it },
+                onCopyCurrent = { copyModeSource = it },
+                onCopyFromOther = { copyModeIntoMode = it }
             )
-            if (ui.configs.isNotEmpty()) {
-                unassignedWeekdayHint(ui.configs)?.let { hint ->
-                    Text(
-                        text = hint,
-                        fontSize = 11.sp,
-                        lineHeight = 14.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            if (selectedMode == ScheduleMode.LONG_HOLIDAY) {
+                LongHolidayModeHint()
+            } else {
+                WeekdayRow(
+                    mask = ui.configs[selectedMode] ?: 0,
+                    onToggle = { viewModel.toggleWeekday(selectedMode, it) }
+                )
+                if (ui.configs.isNotEmpty()) {
+                    unassignedWeekdayHint(ui.configs)?.let { hint ->
+                        ModeHintLine(text = hint)
+                    }
+                }
+                ModeHintLine(text = "上学日、休息日与自定义互斥，勾选会自动取消其他模式同一天")
+                if (ui.control.isLongHoliday) {
+                    ModeTakeoverHint()
                 }
             }
         }
@@ -824,12 +826,12 @@ private fun StatusCard(
         else -> "今日无排课"
     }
     val nextText = ui.nextTriggerAt?.format(DateTimeFormatter.ofPattern("MM-dd HH:mm"))
-        ?.let { "下一场：$it" } ?: "暂无待触发"
-    // 紧凑布局：卡片上下内边距 6dp、标题行 / 分割线 / 开关行之间各留 4dp
+        ?.let { "下一场：$it" } ?: "下一场：暂无"
+    // 紧凑布局：卡片上下内边距 8dp、标题行与开关行间距 6dp（对齐 Web 顶部状态卡）
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             // 第 1 行：左侧运行状态，右侧下一场时间
             Row(
@@ -854,15 +856,14 @@ private fun StatusCard(
                     maxLines = 1
                 )
             }
-            HorizontalDivider()
-            // 第 2 行：暂停排课 & 长假期左右并排紧凑双列，移除冗长副标题
+            // 第 2 行：暂停排课 & 长假期左右并排紧凑双列
             CompositionLocalProvider(
-                // 适度缩小开关：交互最小高度 48dp -> 36dp。整块子框本身就是点击热区（42dp 高），点击仍然友好
+                // 适度缩小开关：交互最小高度 48dp -> 36dp。整块子框本身就是点击热区，点击仍然友好
                 LocalMinimumInteractiveComponentSize provides 36.dp
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
@@ -923,11 +924,13 @@ private fun ModeTabs(
     selected: ScheduleMode,
     customModeName: String,
     longHolidayActive: Boolean,
-    showCopy: Boolean,
+    hasSlots: Boolean,
     onSelect: (ScheduleMode) -> Unit,
     onLongPress: (ScheduleMode) -> Unit,
-    onCopy: (ScheduleMode) -> Unit
+    onCopyCurrent: (ScheduleMode) -> Unit,
+    onCopyFromOther: (ScheduleMode) -> Unit
 ) {
+    var menuExpanded by remember { mutableStateOf(false) }
     Row(
         horizontalArrangement = Arrangement.spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -971,84 +974,103 @@ private fun ModeTabs(
                 )
             }
         }
-        if (showCopy) {
+        // 模式级操作扩展菜单：窄竖向三点，尽量把横向空间留给左侧模式标签
+        Box {
             Box(
                 modifier = Modifier
-                    .height(34.dp)
+                    .size(width = 34.dp, height = 42.dp)
                     .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
-                    .clickable { onCopy(selected) }
-                    .padding(horizontal = 7.dp),
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f))
+                    .clickable { menuExpanded = true },
                 contentAlignment = Alignment.Center
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "复制当前模式排课",
-                        modifier = Modifier.size(12.dp),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "复制",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.primary,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-        }
-    }
-}
-
-/** 长假期顶层接管说明卡（仅展示状态与说明，开关统一收口在顶部总控卡） */
-@Composable
-private fun LongHolidayHintCard(active: Boolean) {
-    Card(modifier = Modifier.fillMaxWidth()) {
-        Column(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Text(
-                    text = "长假期 · 顶层接管",
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
+                Icon(
+                    imageVector = Icons.Default.MoreVert,
+                    contentDescription = "更多模式操作",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
                 )
-                if (active) {
-                    Text(
-                        text = "接管中",
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color(0xFF2E7D32).copy(alpha = 0.12f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp),
-                        color = Color(0xFF2E7D32),
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
+            }
+            DropdownMenu(
+                expanded = menuExpanded,
+                onDismissRequest = { menuExpanded = false }
+            ) {
+                if (hasSlots) {
+                    DropdownMenuItem(
+                        text = { Text("复制当前模式排课…") },
+                        onClick = {
+                            menuExpanded = false
+                            onCopyCurrent(selected)
+                        }
+                    )
+                } else {
+                    DropdownMenuItem(
+                        text = { Text("从其他模式复制排课…") },
+                        onClick = {
+                            menuExpanded = false
+                            onCopyFromOther(selected)
+                        }
                     )
                 }
             }
-            Text(
-                text = "开启后将优先接管全部排课，适合寒暑假、国庆、调休等阶段性安排",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
     }
 }
 
+/** 长假期模式下的紧凑说明行（对齐 Web 模式栏提示） */
 @Composable
-private fun WeekdayRow(mode: ScheduleMode, mask: Int, onToggle: (Int) -> Unit) {
+private fun LongHolidayModeHint() {
+    Text(
+        text = "打开上方「长假期」开关后将接管全周排课",
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f))
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        fontSize = 11.5.sp,
+        lineHeight = 15.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+/** 星期互斥 / 未分配星期的轻量说明行 */
+@Composable
+private fun ModeHintLine(text: String) {
+    Text(
+        text = text,
+        modifier = Modifier.fillMaxWidth(),
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+/** 长假期接管中的紧凑提示（对齐 Web 模式栏提示） */
+@Composable
+private fun ModeTakeoverHint() {
+    Text(
+        text = "长假期接管中，当前全周排课由长假期优先执行",
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+            .padding(horizontal = 9.dp, vertical = 6.dp),
+        fontSize = 11.sp,
+        lineHeight = 14.sp,
+        color = MaterialTheme.colorScheme.primary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
+private fun WeekdayRow(mask: Int, onToggle: (Int) -> Unit) {
     val labels = listOf("一", "二", "三", "四", "五", "六", "日")
-    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         labels.forEachIndexed { index, label ->
             val active = (mask and (1 shl index)) != 0
             Text(
@@ -1067,16 +1089,6 @@ private fun WeekdayRow(mode: ScheduleMode, mask: Int, onToggle: (Int) -> Unit) {
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center
             )
         }
-    }
-    if (mode in ScheduleModeResolver.WEEKLY_MODES) {
-        Text(
-            text = "上学日、休息日与自定义互斥，勾选会自动取消其他模式同一天",
-            fontSize = 11.sp,
-            lineHeight = 14.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 

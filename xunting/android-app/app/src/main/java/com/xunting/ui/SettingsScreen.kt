@@ -605,11 +605,11 @@ private fun PlaybackSecuritySection(
             infoBody = "连上居家 Wi-Fi 时自动尝试连接指定蓝牙音箱；原本正在外放则无缝切到音箱，原本暂停或临时暂停绝不开播。",
             onShowInfo = onShowInfo
         )
-        Column(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            verticalAlignment = Alignment.CenterVertically
         ) {
             OutlinedButton(
                 onClick = { runWithBluetoothPermission { viewModel.testConnectHomeSpeaker() } },
@@ -626,8 +626,10 @@ private fun PlaybackSecuritySection(
                 )
             }
             if (!homeTestMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.width(10.dp))
                 Text(
                     text = homeTestMessage.orEmpty(),
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                     maxLines = 2,

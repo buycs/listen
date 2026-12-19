@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=208" />
+  <link rel="stylesheet" href="css/style.css?v=209" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=208"></script>
-  <script src="js/transport.js?v=208"></script>
-  <script src="js/qr-decoder.js?v=208"></script>
-  <script src="js/app.js?v=208"></script>
+  <script src="js/crypto.js?v=209"></script>
+  <script src="js/transport.js?v=209"></script>
+  <script src="js/qr-decoder.js?v=209"></script>
+  <script src="js/app.js?v=209"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -390,9 +390,18 @@
             </button>
           </template>
         </div>
-        <button type="button" class="sm tonal sched-copy-btn" x-show="modeSlots().length > 0"
-                title="复制当前模式排课" aria-label="复制当前模式排课"
-                @click="openCopyModeFromCurrent()">复制</button>
+        <div class="sched-more-wrap" @click.outside="closeModeMenu()">
+          <button type="button" class="sched-more-btn"
+                  title="更多模式操作" aria-label="更多模式操作"
+                  :aria-expanded="modeMenuOpen ? 'true' : 'false'"
+                  @click="toggleModeMenu()">⋮</button>
+          <div class="sched-more-menu" x-show="modeMenuOpen" :hidden="!modeMenuOpen" hidden>
+            <button type="button" class="sched-more-item" x-show="modeSlots().length > 0"
+                    @click="closeModeMenu(); openCopyModeFromCurrent()">复制当前模式排课</button>
+            <button type="button" class="sched-more-item" x-show="modeSlots().length === 0"
+                    @click="closeModeMenu(); openCopyModeFromEmpty()">从其他模式复制排课</button>
+          </div>
+        </div>
       </div>
 
       <template x-if="schedMode === 'LONG_HOLIDAY'">
