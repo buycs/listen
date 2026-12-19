@@ -208,6 +208,34 @@ html, body {
   height: 100%;
   border-radius: 999px;
 }
+/* 多孩「今日总计」行：单行紧凑文字（非进度条），各角色格可能因共享播放重复计时，这里始终是设备实际总时长 */
+.today-total-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-top: 6px;
+  line-height: 1.25;
+  cursor: pointer;
+}
+.today-total-label {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.today-total-unassigned {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
 .next-slot-card {
   padding: 6px 12px;
   background: #fff;
@@ -1919,6 +1947,38 @@ input[type="range"]::-webkit-slider-thumb {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* 步骤摘要行容器：默认块级（0/1 角色时与原结构渲染完全一致），仅多孩模式变为单行弹性布局以容纳「未指定角色」小标签 */
+.step-meta-line {
+  min-width: 0;
+}
+.step-row.multi-role .step-meta-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.step-row.multi-role .step-meta {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+/* 摘要行的上边距在弹性布局下不再外边距合并，改挂到容器上，保证行高与原来一致 */
+.slot-card .step-row.multi-role .step-meta-line {
+  margin-top: 2px;
+}
+.slot-card .step-row.multi-role .step-meta {
+  margin-top: 0;
+}
+/* 多孩模式下未绑定角色的步骤：摘要行右侧灰色小标签（行高与摘要一致，不增加步骤卡片高度） */
+.step-role-unassigned {
+  flex-shrink: 0;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--surface-alt);
+  color: var(--muted);
+  font-size: var(--font-caption);
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+}
 
 .switch {
   position: relative;
@@ -2870,6 +2930,10 @@ input[type="range"]::-webkit-slider-thumb {
   min-height: 2px;
   width: 100%;
   border-radius: 999px;
+}
+/* 未绑定角色的步骤：淡灰单段色条（颜色由行内样式给出），点击进入步骤参数补绑 */
+.step-role-bar.unassigned {
+  cursor: pointer;
 }
 .step-index.clickable {
   cursor: pointer;

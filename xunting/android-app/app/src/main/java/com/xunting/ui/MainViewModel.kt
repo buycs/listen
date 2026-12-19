@@ -187,6 +187,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
+    // 今日总计（每条记录只计一次）与未分配秒数：仅多角色模式的首页「今日总计」行使用，单孩模式不渲染
+    val todayListeningSummary: StateFlow<com.xunting.remote.TodayListeningSummary> = combine(
+        app.database.playLogDao().observeSince(
+            LocalDate.now().atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        ),
+        app.preferences.settingsFlow
+    ) { logs, currentSettings ->
+        com.xunting.remote.StatsAggregator.computeTodayListeningSummary(
+            logs = logs,
+            roles = currentSettings.childRoles,
+            // 查询本身已限定今日，这里不再按时间二次过滤
+            startMs = 0L,
+            endMs = Long.MAX_VALUE
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        com.xunting.remote.TodayListeningSummary()
+    )
+
     // 目录树当前浏览父节点（null 表示顶级目录）
     private val _currentFolderId = MutableStateFlow<Long?>(null)
     val currentFolderId: StateFlow<Long?> = _currentFolderId.asStateFlow()

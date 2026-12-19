@@ -64,6 +64,23 @@
     return PUBLIC_POOL.find((n) => n.id === clean) || PUBLIC_POOL[0];
   }
 
+  /** 公共池节点 ID → 顶栏短标签（与 Android ConnectionNodeLabels 保持一致） */
+  const POOL_NODE_SHORT_LABELS = { 'emqx-cn': 'EMQX 国内', 'emqx-global': 'EMQX 国际' };
+
+  /**
+   * 通信节点展示短标签（与 Android 端 ConnectionNodeLabels 保持完全一致的映射）。
+   * 纯函数：只依赖（传输模式, MQTT 模式, 节点 ID），不解析节点文案，
+   * 公共池故障切换到另一节点时随节点 ID 实时变化。
+   */
+  function nodeShortLabel(transportMode, mqttMode, nodeId) {
+    if (String(transportMode || '').trim().toUpperCase() === 'LOCAL') return '局域网';
+    if (String(mqttMode || '').trim().toLowerCase() === 'private') return '自建节点';
+    const id = String(nodeId || '').trim().toLowerCase();
+    if (POOL_NODE_SHORT_LABELS[id]) return POOL_NODE_SHORT_LABELS[id];
+    // 公共池尚未探测出具体节点（探测中 / 节点 ID 未知）时的兜底
+    return '公共节点';
+  }
+
   function getCrypto() {
     if (root && root.XuntingCrypto) return root.XuntingCrypto;
     if (typeof require === 'function') {
@@ -645,6 +662,8 @@
       this.lastOnlineReceivedAtMs = 0;
       this.lastStatusTs = 0;
       this.activeNodeLabel = '';
+      // 当前实际承载连接的节点 ID（emqx-cn / emqx-global / private），供顶栏精确展示节点短标签
+      this.activeNodeId = '';
       this.lastDisconnectDetail = '';
       this.lastConnackCode = null;
       this.reconnectTimer = null;
@@ -839,6 +858,7 @@
       const parsed = parsePrivateWssUrl(wss);
       const label = parsed ? `私有节点 ${parsed.h}` : '私有 EMQX';
       this.activeNodeLabel = label;
+      this.activeNodeId = 'private';
       this.connecting = true;
       this.lastConnackCode = null;
       this.lastDisconnectDetail = '';
@@ -968,6 +988,11 @@
       }, waitMs);
     }
 
+    /** 当前实际承载连接的节点 ID：emqx-cn / emqx-global / private；公共池探测中或未连接时为空串 */
+    getActiveNodeId() {
+      return this.activeNodeId || '';
+    }
+
     /**
      * 模式 1 公共节点池并发探活（仅 m === 'pool' 使用，私有模式绝不走此分支）：
      * - 并发探测全部 2 个主力公共节点（EMQX 国内 / EMQX 国际，单轮 3.5s 超时）；
@@ -977,11 +1002,14 @@
     async _probeAndConnectPool(seq) {
       if (this.closed || seq !== this.connectSeq) return;
       this.connecting = true;
+      // 重新探活期间节点未定：清空旧节点 ID，待锁定胜出节点后再回填，保证顶栏节点标签与实际连接一致
+      this.activeNodeId = '';
       this._destroyClientOnly();
       this._destroyProbes();
       this.cb.onConnState('connecting', '正在探测公共节点池…', '公共节点池');
 
       const candidates = PUBLIC_POOL.map((n) => ({
+        id: n.id,
         url: `wss://${n.host}:${n.wssPort}${n.path}`,
         label: n.label
       }));
@@ -1060,6 +1088,7 @@
           });
           const entry = {
             client: c,
+            id: cand.id,
             label: cand.label,
             order,
             connected: false,
@@ -1133,6 +1162,7 @@
       const label = winner.label;
       this.client = client;
       this.activeNodeLabel = label;
+      this.activeNodeId = winner.id || '';
       this.lastOnlineTs = 0;
       this.lastOnlineReceivedAtMs = 0;
       this.lastStatusTs = 0;
@@ -1439,6 +1469,7 @@
   const api = {
     PUBLIC_POOL,
     resolvePoolNodeOrDefault,
+    nodeShortLabel,
     BRAND_CONFIG,
     DEFAULT_REMOTE_URL,
     PRIVATE_CONNECT_TIMEOUT_MS,

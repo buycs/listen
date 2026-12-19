@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=203" />
+  <link rel="stylesheet" href="css/style.css?v=204" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=203"></script>
-  <script src="js/transport.js?v=203"></script>
-  <script src="js/qr-decoder.js?v=203"></script>
-  <script src="js/app.js?v=203"></script>
+  <script src="js/crypto.js?v=204"></script>
+  <script src="js/transport.js?v=204"></script>
+  <script src="js/qr-decoder.js?v=204"></script>
+  <script src="js/app.js?v=204"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -99,7 +99,7 @@
         </div>
       </div>
       <div class="health-goal-divider"></div>
-      <!-- 今日熏听进度：0/1 角色保持单条总进度；多孩时原位互斥替换为双列角色进度格，绝不叠加总进度条 -->
+      <!-- 今日熏听进度：0/1 角色保持单条总进度；多孩时原位互斥替换为双列角色进度格 + 一行文字版「今日总计」（绝不叠加总进度条） -->
       <div class="today-goal-strip">
         <template x-if="!isMultiRoleEnabled()">
           <div class="today-goal-single" @click="switchTab('stats')">
@@ -128,6 +128,15 @@
                 </span>
               </button>
             </template>
+          </div>
+        </template>
+        <!-- 多孩「今日总计」：各角色格可能因共享播放重复计时，这里保留设备实际总时长（每条记录只计一次）；
+             存在未绑角色步骤的播放时追加「含未分配 X 分钟」，避免全员 0 分钟被误判为没播或丢数据 -->
+        <template x-if="isMultiRoleEnabled()">
+          <div class="today-total-row" @click="openTodayTotalStats()">
+            <span class="today-total-label" x-text="'今日总计 ' + todayTotalMinutes() + ' 分钟'"></span>
+            <span class="today-total-unassigned truncate" x-show="todayUnassignedMinutes() > 0"
+                  x-text="'含未分配 ' + todayUnassignedMinutes() + ' 分钟'"></span>
           </div>
         </template>
       </div>
@@ -451,9 +460,13 @@
         <div class="step-list" x-show="slot.steps.length > 0">
         <template x-for="(step, idx) in slot.steps" :key="'st_' + step.id">
           <div class="step-row" :class="isMultiRoleEnabled() ? 'multi-role' : ''">
-            <template x-if="isMultiRoleEnabled() && stepRoleBarColors(step).length > 0">
-              <div class="step-role-bar" @click.stop="showStepRoleTip(step)" aria-label="听众角色">
-                <template x-for="(color, ci) in stepRoleBarColors(step)" :key="'srb_' + step.id + '_' + ci">
+            <!-- 多孩模式：已绑角色显示分段色条；未绑任何角色显示淡灰单段色条，点击进入步骤参数补绑 -->
+            <template x-if="isMultiRoleEnabled() && (stepRoleBarColors(step).length > 0 || stepUnassigned(step))">
+              <div class="step-role-bar" :class="stepUnassigned(step) ? 'unassigned' : ''"
+                   :title="stepUnassigned(step) ? '未指定角色，点击去设置' : '听众角色'"
+                   :aria-label="stepUnassigned(step) ? '未指定角色，点击去设置' : '听众角色'"
+                   @click.stop="stepUnassigned(step) ? openStepEditor(step, slot.id) : showStepRoleTip(step)">
+                <template x-for="(color, ci) in (stepUnassigned(step) ? ['#D4D8DD'] : stepRoleBarColors(step))" :key="'srb_' + step.id + '_' + ci">
                   <span class="step-role-bar-seg" :style="'background:' + color"></span>
                 </template>
               </div>
@@ -489,7 +502,11 @@
                   </button>
                 </div>
               </div>
-              <div class="step-meta" x-text="stepSummary(step)"></div>
+              <div class="step-meta-line">
+                <div class="step-meta" x-text="stepSummary(step)"></div>
+                <span class="step-role-unassigned" x-show="stepUnassigned(step)" title="未指定角色，点击去设置"
+                      @click.stop="openStepEditor(step, slot.id)">未指定角色</span>
+              </div>
             </div>
           </div>
         </template>

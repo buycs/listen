@@ -5,6 +5,7 @@ import com.xunting.data.db.PlayLogEntity
 import com.xunting.data.db.ScheduleMode
 import com.xunting.data.db.ScheduleSlotEntity
 import com.xunting.data.db.TrackEntity
+import com.xunting.data.model.ChildRole
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -302,5 +303,129 @@ class StatsAggregatorTest {
         assertTrue(encoded.contains("\"dailyTargetMinutes\":90"))
         val decoded = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(StatsResponseDto.serializer(), encoded)
         assertEquals(90, decoded.dailyTargetMinutes)
+    }
+
+    // ==================== 今日总计 / 未分配秒数（多孩首页「今日总计」行） ====================
+
+    private val summaryRoles = listOf(
+        ChildRole(id = "r_1", name = "角色甲", colorHex = "#4E8A6E", dailyTargetMinutes = 120),
+        ChildRole(id = "r_2", name = "角色乙", colorHex = "#5B7FA6", dailyTargetMinutes = 90)
+    )
+
+    private fun roleLog(
+        id: Long,
+        day: Int,
+        hour: Int,
+        seconds: Int,
+        roleIdsJson: String = "[]"
+    ) = PlayLogEntity(
+        id = id,
+        trackId = 1,
+        rootFolderName = "baidu",
+        playedAt = epoch(12, day, hour),
+        effectiveDurationSec = seconds,
+        roleIdsJson = roleIdsJson
+    )
+
+    @Test
+    fun `today summary counts shared multi-role record once in total while each role keeps full minutes`() {
+        val logs = listOf(
+            // 今日 15 分钟一起听（同时绑定两个角色）
+            roleLog(1, 13, 8, 900, """["r_1","r_2"]"""),
+            // 今日 5 分钟仅绑定角色甲
+            roleLog(2, 13, 9, 300, """["r_1"]"""),
+            // 昨日 40 分钟一起听（不属于今日）
+            roleLog(3, 12, 20, 2400, """["r_1","r_2"]""")
+        )
+
+        val summary = StatsAggregator.computeTodayListeningSummary(logs, summaryRoles, now, zone)
+        // 总计按设备实际播放每条只计一次：15 + 5 = 20 分钟，严禁随角色数翻倍（不是 15×2 + 5）
+        assertEquals(1200, summary.totalSeconds)
+        assertEquals(0, summary.unassignedSeconds)
+
+        // 各角色仍各自完整计入共享时长（归属规则不变）
+        val roleMinutes = StatsAggregator.computeTodayRoleMinutes(logs, summaryRoles, now, zone)
+        assertEquals(20, roleMinutes["r_1"])
+        assertEquals(15, roleMinutes["r_2"])
+
+        // 经统计接口透出，且与 todayRoleMinutes 一样基于今日全量账本，不随角色筛选变化
+        val statsAll = StatsAggregator.compute(logs, emptyList(), emptyList(), now, zone, roles = summaryRoles)
+        val statsRole2 = StatsAggregator.compute(
+            logs, emptyList(), emptyList(), now, zone, roles = summaryRoles, roleFilter = "r_2"
+        )
+        assertEquals(1200, statsAll.todayTotalSeconds)
+        assertEquals(0, statsAll.todayUnassignedSeconds)
+        assertEquals(1200, statsRole2.todayTotalSeconds)
+        assertEquals(0, statsRole2.todayUnassignedSeconds)
+    }
+
+    @Test
+    fun `today summary attributes unbound and stale role records to unassigned only`() {
+        val logs = listOf(
+            // 未绑定角色的步骤产生的记录（空标签）
+            roleLog(1, 13, 8, 600, "[]"),
+            // 标签只指向已删除的角色
+            roleLog(2, 13, 9, 300, """["r_deleted"]"""),
+            // 多选里含一个已删除角色 + 一个有效角色：仍归属有效角色，不算未分配
+            roleLog(3, 13, 10, 120, """["r_deleted","r_1"]"""),
+            // 正常绑定角色乙
+            roleLog(4, 13, 11, 180, """["r_2"]"""),
+            // 非法标签 JSON 按无标签处理
+            roleLog(5, 13, 12, 60, "not-json")
+        )
+
+        val summary = StatsAggregator.computeTodayListeningSummary(logs, summaryRoles, now, zone)
+        assertEquals(1260, summary.totalSeconds)
+        // 10 + 5 + 1 分钟未分配；未分配时长不计入任何具体角色
+        assertEquals(960, summary.unassignedSeconds)
+        val roleMinutes = StatsAggregator.computeTodayRoleMinutes(logs, summaryRoles, now, zone)
+        assertEquals(2, roleMinutes["r_1"])
+        assertEquals(3, roleMinutes["r_2"])
+    }
+
+    @Test
+    fun `today summary isolates midnight boundary clamps negative duration and matches pre-filtered overload`() {
+        val logs = listOf(
+            // 昨日 23:00 的 10 分钟未分配播放：不计入今日
+            roleLog(1, 12, 23, 600),
+            // 今日 00:00 的 1 分钟未分配播放
+            roleLog(2, 13, 0, 60),
+            // 今日 23:00 的 5 分钟一起听（仍在今日窗口内）
+            roleLog(3, 13, 23, 300, """["r_1","r_2"]"""),
+            // 异常负时长按 0 处理，不得拉低总计
+            roleLog(4, 13, 10, -30, """["r_1"]""")
+        )
+
+        val summary = StatsAggregator.computeTodayListeningSummary(logs, summaryRoles, now, zone)
+        assertEquals(TodayListeningSummary(totalSeconds = 360, unassignedSeconds = 60), summary)
+
+        // 首页实际使用的重载：数据库查询本身已限定今日（observeSince 今日零点），
+        // 因此对"仅含今日记录"的列表直接按 [0, +∞) 聚合，结果与按日期窗口聚合完全一致
+        val todayOnlyLogs = logs.drop(1)
+        assertEquals(
+            summary,
+            StatsAggregator.computeTodayListeningSummary(todayOnlyLogs, summaryRoles, 0L, Long.MAX_VALUE)
+        )
+        // 该重载不做时间过滤：混入昨日记录时会被计入，所以调用方必须先按今日取数
+        assertEquals(
+            TodayListeningSummary(totalSeconds = 960, unassignedSeconds = 660),
+            StatsAggregator.computeTodayListeningSummary(logs, summaryRoles, 0L, Long.MAX_VALUE)
+        )
+        // 指定时间窗只聚合窗口内记录：[今日 08:00, 明日 00:00)
+        val todayStart = LocalDate.of(2026, 12, 13).atStartOfDay(zone).toInstant().toEpochMilli()
+        val hourMs = 3_600_000L
+        assertEquals(
+            TodayListeningSummary(totalSeconds = 300, unassignedSeconds = 0),
+            StatsAggregator.computeTodayListeningSummary(
+                logs, summaryRoles, todayStart + hourMs * 8, todayStart + hourMs * 24
+            )
+        )
+        // 左闭右开：窗口起点处的记录计入，终点处的不计入
+        assertEquals(
+            TodayListeningSummary(totalSeconds = 60, unassignedSeconds = 60),
+            StatsAggregator.computeTodayListeningSummary(
+                logs, summaryRoles, todayStart, todayStart + hourMs * 8
+            )
+        )
     }
 }

@@ -123,6 +123,7 @@ fun HomeScreen(
     val settings by viewModel.settings.collectAsState()
     val todaySec by viewModel.todayListenSeconds.collectAsState()
     val todayRoleMinutes by viewModel.todayRoleMinutes.collectAsState()
+    val todayListeningSummary by viewModel.todayListeningSummary.collectAsState()
     val localWebState by viewModel.localWebState.collectAsState()
     val scheduleUi by viewModel.scheduleUi.collectAsState()
     val keepAliveStatus by viewModel.keepAliveStatus.collectAsState()
@@ -320,7 +321,7 @@ fun HomeScreen(
                     )
                 }
                 if (settings.isMultiRoleEnabled) {
-                    // 多孩模式：原位替换为等宽双列角色进度格，不额外保留总进度条
+                    // 多孩模式：原位替换为等宽双列角色进度格，并在下方保留一条紧凑的今日总计
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -389,6 +390,34 @@ fun HomeScreen(
                                     Spacer(Modifier.weight(1f))
                                 }
                             }
+                        }
+                    }
+                    // 今日总计：未绑角色的播放不计入任何孩子，这里始终保留设备实际总时长，避免全员 0 分钟被误判为没播或丢数据
+                    // 总计与未分配统一向下取整，保证「含未分配」不会大于「今日总计」
+                    val todayTotalMin = todayListeningSummary.totalSeconds / 60
+                    val todayUnassignedMin = todayListeningSummary.unassignedSeconds / 60
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "今日总计 $todayTotalMin 分钟",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        if (todayUnassignedMin > 0) {
+                            Text(
+                                text = "含未分配 $todayUnassignedMin 分钟",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
                         }
                     }
                 } else {

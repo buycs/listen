@@ -14,6 +14,7 @@ function xuntingApp() {
     connPhase: 'connecting',
     connText: '检测通道中...',
     activeNodeLabel: '',
+    activeNodeId: '', // 公网当前节点 ID（emqx-cn / emqx-global / private），局域网直连为空；顶栏节点短标签只依赖它
     transportMode: 'MQTT', // LOCAL | MQTT
     deviceOnline: false,
     transport: null,
@@ -56,7 +57,10 @@ function xuntingApp() {
       audioOutputDeviceName: '',
       settings: { headsetMaxVol: 45, softStopMaxOvertimeMin: 10, loudnessNorm: true, btSpeakerKeepAlive: false, rootDirPath: '/sdcard/Xunting', cacheLimitMb: 5120, cacheUsedMb: 0, dailyTargetMinutes: 60 },
       roles: [],
-      todayRoleMinutes: {}
+      todayRoleMinutes: {},
+      // 今日总计（每条记录只计一次）与未分配秒数：多孩首页「今日总计」行使用
+      todayTotalSeconds: 0,
+      todayUnassignedSeconds: 0
     },
     speedMarks: [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0],
 
@@ -300,7 +304,7 @@ function xuntingApp() {
         'lastAlert', 'nextTrigger', 'download', 'health', 'deviceEnv',
         'deviceNetworkLabel', 'currentWifiSsid', 'currentSubnet',
         'isHomeNetworkConfigured', 'audioOutputType', 'audioOutputLabel',
-        'audioOutputDeviceName', 'settings', 'roles', 'todayRoleMinutes', 'customModeName'
+        'audioOutputDeviceName', 'settings', 'roles', 'todayRoleMinutes', 'todayTotalSeconds', 'todayUnassignedSeconds', 'customModeName'
       ];
       const out = {};
       keys.forEach((k) => {
@@ -717,6 +721,10 @@ function xuntingApp() {
           this.connPhase = phase;
           this.connText = text;
           if (nodeLabel !== undefined) this.activeNodeLabel = nodeLabel;
+          // 每次连接状态变化都从传输层同步当前节点 ID：公共池故障切换后顶栏节点标签随之实时更新
+          this.activeNodeId = (this.transport && typeof this.transport.getActiveNodeId === 'function')
+            ? this.transport.getActiveNodeId()
+            : '';
           if (phase === 'connected' && this.transportMode === 'LOCAL') {
             this.deviceOnline = true;
           }
@@ -919,6 +927,12 @@ function xuntingApp() {
       if (id) this.selectStatsRoleFilter(id);
     },
 
+    /** 多孩首页「今日总计」行 → 账本「全部」视角（设备实际总时长，不按角色筛选） */
+    openTodayTotalStats() {
+      this.switchTab('stats');
+      this.selectStatsRoleFilter('ALL');
+    },
+
     stepRoleBadges(step) {
       return this.validRolesForIds(step && step.roleIds);
     },
@@ -930,6 +944,23 @@ function xuntingApp() {
       const toColor = (r) => (r && r.colorHex) || '#6B8E9B';
       if (roles.length <= 4) return roles.map(toColor);
       return roles.slice(0, 3).map(toColor).concat('#9AA5B1');
+    },
+
+    /** 多孩模式下未绑定任何有效角色的步骤：展示淡灰色条与「未指定角色」小标签；单孩模式恒为 false */
+    stepUnassigned(step) {
+      return !!step && this.isMultiRoleEnabled() && this.stepRoleBadges(step).length === 0;
+    },
+
+    /** 多孩首页「今日总计」：每条播放记录只计一次（不随角色数重复累加），与各角色分钟数一样向下取整 */
+    todayTotalMinutes() {
+      const n = Math.floor(Number(this.status && this.status.todayTotalSeconds) / 60);
+      return Number.isFinite(n) && n > 0 ? n : 0;
+    },
+
+    /** 今日未分配到任何有效角色的分钟数（未绑角色的步骤播放记录不计入任何孩子） */
+    todayUnassignedMinutes() {
+      const n = Math.floor(Number(this.status && this.status.todayUnassignedSeconds) / 60);
+      return Number.isFinite(n) && n > 0 ? n : 0;
     },
 
     showStepRoleTip(step) {
@@ -1159,14 +1190,18 @@ function xuntingApp() {
       }
     },
 
+    /** 当前公网 MQTT 模式（pool / private）：优先取传输层已规范化的配置 */
+    mqttNodeMode() {
+      const cfg = this.transport && this.transport.cfg;
+      return String((cfg && cfg.m) || this.pairForm.m || '').trim().toLowerCase();
+    },
+
+    /** 顶栏通信节点短标签：局域网 / EMQX 国内 / EMQX 国际 / 自建节点，只按节点 ID 映射，不解析节点文案 */
     topbarNodeShort() {
       if (this.transportMode === 'LOCAL') return '局域网';
-      const label = String(this.activeNodeLabel || '').trim();
-      if (!label) return '';
-      if (label.includes('国际')) return 'EMQX国际';
-      if (label.startsWith('私有')) return '私有EMQX';
-      if (label.includes('EMQX') || label.includes('节点') || label.includes('公共池')) return 'EMQX';
-      return label;
+      // 未配对时公网通道尚未建立，不展示节点
+      if (!this.isPaired()) return '';
+      return window.XuntingTransport.nodeShortLabel(this.transportMode, this.mqttNodeMode(), this.activeNodeId);
     },
 
     topbarSummaryTail() {
@@ -4380,6 +4415,11 @@ onWheelScroll(e) {
       if (Array.isArray(res.roles)) this.status.roles = res.roles;
       if (res.todayRoleMinutes && typeof res.todayRoleMinutes === 'object' && !Array.isArray(res.todayRoleMinutes)) {
         this.status.todayRoleMinutes = res.todayRoleMinutes;
+      }
+      // 同步今日总计 / 未分配秒数（多孩首页「今日总计」行；老版 App 未返回时不覆盖状态快照已有值）
+      if (res.todayTotalSeconds != null && Number.isFinite(Number(res.todayTotalSeconds))) {
+        this.status.todayTotalSeconds = Math.max(0, Number(res.todayTotalSeconds));
+        this.status.todayUnassignedSeconds = Math.max(0, Number(res.todayUnassignedSeconds) || 0);
       }
       if (!Array.isArray(this.status.roles)) this.status.roles = [];
       if (!this.status.todayRoleMinutes || typeof this.status.todayRoleMinutes !== 'object' || Array.isArray(this.status.todayRoleMinutes)) {

@@ -201,7 +201,11 @@ data class StatsResponseDto(
     /** 当前全部多孩角色配置 */
     val roles: List<com.xunting.data.model.ChildRole> = emptyList(),
     /** 今日各角色已听分钟数（按角色 ID 独立累加，例 {"r_1":45,"r_2":30}） */
-    val todayRoleMinutes: Map<String, Int> = emptyMap()
+    val todayRoleMinutes: Map<String, Int> = emptyMap(),
+    /** 今日设备实际播放总秒数（每条记录只计 1 次，多角色共听不翻倍；不随角色筛选变化） */
+    val todayTotalSeconds: Int = 0,
+    /** 今日未归入任何有效角色的播放秒数（未绑定角色的步骤产生） */
+    val todayUnassignedSeconds: Int = 0
 )
 
 @Serializable

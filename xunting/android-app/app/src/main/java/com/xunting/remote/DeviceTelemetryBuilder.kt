@@ -111,6 +111,13 @@ class DeviceTelemetryBuilder(
             startMs = todayStartMs,
             endMs = tomorrowStartMs
         )
+        // 今日总计（每条记录只计一次）与未分配秒数：供 App 首页与 Web 首页的多孩「今日总计」行使用
+        val todaySummary = StatsAggregator.computeTodayListeningSummary(
+            logs = todayLogs,
+            roles = settings.childRoles,
+            startMs = todayStartMs,
+            endMs = tomorrowStartMs
+        )
 
         StatusSnapshot(
             ts = System.currentTimeMillis() / 1000L,
@@ -186,6 +193,8 @@ class DeviceTelemetryBuilder(
             customModeName = settings.customModeName,
             roles = settings.childRoles,
             todayRoleMinutes = todayRoleMinutes,
+            todayTotalSeconds = todaySummary.totalSeconds,
+            todayUnassignedSeconds = todaySummary.unassignedSeconds,
             deviceEnv = environment.env.name,
             deviceNetworkLabel = environment.label,
             currentWifiSsid = environment.currentWifiSsid,

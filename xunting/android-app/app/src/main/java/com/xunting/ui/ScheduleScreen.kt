@@ -1082,7 +1082,10 @@ private fun SlotCard(
                 } else {
                     emptyList()
                 }
+                // 多孩模式下未绑定任何角色的步骤：淡灰单段色条 + 「未指定角色」小标签，提示可点进去补绑
+                val roleUnassigned = multiRoleEnabled && boundRoles.isEmpty()
                 val barColors = when {
+                    roleUnassigned -> listOf(Color(0xFFD4D8DD))
                     boundRoles.isEmpty() -> emptyList()
                     boundRoles.size <= 4 -> boundRoles.map { roleColorFromHex(it.colorHex) }
                     else -> boundRoles.take(3).map { roleColorFromHex(it.colorHex) } + Color(0xFF9AA5B1)
@@ -1096,7 +1099,9 @@ private fun SlotCard(
                                     .padding(start = 4.dp, top = 6.dp, bottom = 6.dp)
                                     .width(4.dp)
                                     .fillMaxHeight()
-                                    .clickable { onShowStepRoles(boundRoles) },
+                                    .clickable {
+                                        if (boundRoles.isNotEmpty()) onShowStepRoles(boundRoles) else onEditStep(step)
+                                    },
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 barColors.forEach { color ->
@@ -1173,13 +1178,34 @@ private fun SlotCard(
                                     danger = true
                                 )
                             }
-                            Text(
-                                text = plan?.let { planSummary(it, step, slidingRoundsByPlan[it.id]) } ?: "",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = plan?.let { planSummary(it, step, slidingRoundsByPlan[it.id]) } ?: "",
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (roleUnassigned) {
+                                    Text(
+                                        text = "未指定角色",
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                                            .clickable { onEditStep(step) }
+                                            // 不加纵向内边距：标签与摘要文字同为 labelSmall，高度一致，保证步骤卡片高度不变
+                                            .padding(horizontal = 6.dp),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                     }
                 }

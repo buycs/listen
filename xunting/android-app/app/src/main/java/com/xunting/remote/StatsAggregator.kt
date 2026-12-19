@@ -13,6 +13,17 @@ import java.time.YearMonth
 import java.time.ZoneId
 
 /**
+ * 今日时长汇总（按设备实际播放计一次）：
+ * - totalSeconds：今日全部有效播放秒数，一条绑定多个角色的记录只计 1 次，绝不翻倍；
+ * - unassignedSeconds：其中没有任何有效角色标签的秒数（未绑定角色的步骤产生，或标签只指向已删除角色）。
+ * 归属规则不变：未绑定角色的记录继续保持无标签，不强行计入任何具体角色。
+ */
+data class TodayListeningSummary(
+    val totalSeconds: Int = 0,
+    val unassignedSeconds: Int = 0
+)
+
+/**
  * 账本统计纯聚合器：全部从现有 play_logs / tracks / folders 现算，
  * 不新增数据库字段，不改变备份结构。
  */
@@ -47,6 +58,8 @@ object StatsAggregator {
 
         // 今日各角色独立分钟数永远基于今日全量有效账本（不随当前筛选变化）
         val todayRoleMinutes = computeTodayRoleMinutes(logs, roles, todayStart, tomorrowStart)
+        // 今日总计与未分配秒数同样基于今日全量账本，不随角色筛选变化
+        val todaySummary = computeTodayListeningSummary(logs, roles, todayStart, tomorrowStart)
         // 筛选「全部」按设备实际播放时长计一次（一条多角色记录绝不翻倍）；具体角色/未指定按标签匹配
         val filteredLogs = filterLogsByRole(logs, roleFilter, roles)
         val globalDailyTargetMinutes = com.xunting.data.prefs.XuntingPreferences
@@ -136,8 +149,44 @@ object StatsAggregator {
             /** 始终返回 App 本地全局每日目标，前端在任意角色筛选态都能同时拿到全局目标与当前筛选目标 */
             globalDailyTargetMinutes = globalDailyTargetMinutes,
             roles = roles,
-            todayRoleMinutes = todayRoleMinutes
+            todayRoleMinutes = todayRoleMinutes,
+            todayTotalSeconds = todaySummary.totalSeconds,
+            todayUnassignedSeconds = todaySummary.unassignedSeconds
         )
+    }
+
+    fun computeTodayListeningSummary(
+        logs: List<PlayLogEntity>,
+        roles: List<ChildRole>,
+        now: LocalDateTime = LocalDateTime.now(),
+        zone: ZoneId = ZoneId.systemDefault()
+    ): TodayListeningSummary {
+        val today = now.toLocalDate()
+        val startMs = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val endMs = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        return computeTodayListeningSummary(logs, roles, startMs, endMs)
+    }
+
+    /** 每条记录只累加 1 次总计；无任何有效角色标签的记录另行累加为未分配 */
+    fun computeTodayListeningSummary(
+        logs: List<PlayLogEntity>,
+        roles: List<ChildRole>,
+        startMs: Long,
+        endMs: Long
+    ): TodayListeningSummary {
+        val activeIds = roles.map { it.id }.toSet()
+        var totalSeconds = 0
+        var unassignedSeconds = 0
+        for (log in logs) {
+            if (log.playedAt !in startMs until endMs) continue
+            val seconds = log.effectiveDurationSec.coerceAtLeast(0)
+            totalSeconds += seconds
+            val roleIds = ChildRolePolicy.parseRoleIds(log.roleIdsJson)
+            if (roleIds.isEmpty() || roleIds.none { it in activeIds }) {
+                unassignedSeconds += seconds
+            }
+        }
+        return TodayListeningSummary(totalSeconds = totalSeconds, unassignedSeconds = unassignedSeconds)
     }
 
     /** 归一化角色筛选参数：空白/ALL -> null（全部）；UNASSIGNED -> 未指定；其余视为角色 ID */

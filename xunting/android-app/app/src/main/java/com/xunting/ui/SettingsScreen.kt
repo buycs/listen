@@ -1604,7 +1604,7 @@ private fun RemoteSection(
         ) {
             SwitchRow(
                 title = "公网远程控制（端到端加密）",
-                desc = if (settings.mqttMode == "private") "当前：私有 EMQX" else "当前：公共池",
+                desc = if (settings.mqttMode == "private") "当前：自建节点" else "当前：公共池",
                 checked = settings.remoteEnabled,
                 onCheckedChange = { viewModel.setRemoteEnabled(it) }
             )
@@ -1683,13 +1683,37 @@ private fun RemoteSection(
                         .weight(1f)
                         .padding(end = 12.dp)
                 ) {
-                    Text(
-                        text = "$statusDot 远程控制状态",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "$statusDot 远程控制状态",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        // 当前通信节点短标签：随公共池故障切换实时更新，与 Web 顶栏保持一致
+                        val nodeLabel = com.xunting.remote.ConnectionNodeLabels.forAppState(
+                            mqttMode = settings.mqttMode,
+                            activeNodeId = mqttState.activeNodeId,
+                            remoteEnabled = settings.remoteEnabled
+                        )
+                        Text(
+                            text = nodeLabel,
+                            modifier = Modifier
+                                // 窄屏时优先保证标题完整，节点标签按剩余空间收缩
+                                .weight(1f, fill = false)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .padding(horizontal = 6.dp, vertical = 1.dp),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                     Text(
                         text = mqttState.message,
                         style = MaterialTheme.typography.bodySmall,
