@@ -1,6 +1,8 @@
 package com.xunting.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -108,7 +110,10 @@ import java.time.format.DateTimeFormatter
  * 四模式排课页（上学日 / 休息日 / 自定义 / 长假期）：状态徽章、暂停/长假期顶层接管、三方星期互斥、时间槽与串播步骤、计划参数。
  */
 @Composable
-fun ScheduleScreen(viewModel: MainViewModel) {
+fun ScheduleScreen(
+    viewModel: MainViewModel,
+    onSelectionBarChange: (ScheduleSelectionBarState?) -> Unit = {}
+) {
     val ui by viewModel.scheduleUi.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val allFolders by viewModel.allFolders.collectAsState()
@@ -146,8 +151,11 @@ fun ScheduleScreen(viewModel: MainViewModel) {
     var newPlanSlotId by remember { mutableStateOf<Long?>(null) }
     var copySlotTarget by remember { mutableStateOf<ScheduleSlotEntity?>(null) }
     var copyOverwriteTarget by remember { mutableStateOf<Pair<ScheduleSlotEntity, ScheduleMode>?>(null) }
-    var copyModeSource by remember { mutableStateOf<ScheduleMode?>(null) }
-    var copyModeConfirm by remember { mutableStateOf<Pair<ScheduleMode, ScheduleMode>?>(null) }
+    var bulkCopyRequest by remember { mutableStateOf<BulkCopyDialogRequest?>(null) }
+    var showClearModeConfirm by remember { mutableStateOf<ScheduleMode?>(null) }
+    var selectionMode by remember { mutableStateOf<ScheduleMode?>(null) }
+    var selectedSlotIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var showPlanPicker by remember { mutableStateOf(false) }
     var showFolderPicker by remember { mutableStateOf(false) }
     var showCloudPicker by remember { mutableStateOf(false) }
@@ -157,7 +165,6 @@ fun ScheduleScreen(viewModel: MainViewModel) {
     var deletingPlan by remember { mutableStateOf<ListeningPlanEntity?>(null) }
     var deletingSlot by remember { mutableStateOf<ScheduleSlotEntity?>(null) }
     var deletingStep by remember { mutableStateOf<ScheduleStepEntity?>(null) }
-    var copyModeIntoMode by remember { mutableStateOf<ScheduleMode?>(null) }
     var resettingEbbinghausPlanId by remember { mutableStateOf<Long?>(null) }
     var pendingGlobalSourcePlanId by remember { mutableStateOf<Long?>(null) }
     var editingStep by remember { mutableStateOf<ScheduleStepEntity?>(null) }
@@ -212,6 +219,68 @@ fun ScheduleScreen(viewModel: MainViewModel) {
         viewModel.consumePendingStepEdit()
     }
 
+    val isSelectionMode = selectionMode != null
+    val exitSelectionMode: () -> Unit = {
+        selectionMode = null
+        selectedSlotIds = emptySet()
+        showBatchDeleteConfirm = false
+    }
+    val openImportFromOther: (ScheduleMode) -> Unit = { mode ->
+        if (ui.slots.none { it.mode != mode }) {
+            viewModel.showToast("其他模式暂无排课可导入")
+        } else {
+            bulkCopyRequest = BulkCopyDialogRequest(
+                entry = BulkCopyDialogEntry.IMPORT_TO_CURRENT,
+                currentMode = mode
+            )
+        }
+    }
+    val selectionSlots = selectionMode?.let { mode ->
+        ui.slots.filter { it.mode == mode }.sortedBy { it.startTime }
+    }.orEmpty()
+    val selectedModeSlots = ui.slots.filter { it.mode == selectedMode }.sortedBy { it.startTime }
+    val displayedMode = selectionMode ?: selectedMode
+    val displayedSlots = ui.slots.filter { it.mode == displayedMode }.sortedBy { it.startTime }
+
+    // 选择态下系统返回键优先退出选择，不触发 MainActivity 切回首页
+    BackHandler(enabled = isSelectionMode) { exitSelectionMode() }
+
+    // 数据刷新时自动与当前模式现有槽 ID 取交集，避免残留已删 ID
+    LaunchedEffect(selectionMode, selectionSlots.map { it.id }) {
+        val activeMode = selectionMode ?: return@LaunchedEffect
+        val validIds = selectionSlots.map { it.id }.toSet()
+        val filtered = selectedSlotIds.intersect(validIds)
+        if (filtered != selectedSlotIds) selectedSlotIds = filtered
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onSelectionBarChange(null) }
+    }
+
+    LaunchedEffect(selectionMode, selectedSlotIds, selectionSlots) {
+        val activeMode = selectionMode
+        if (activeMode == null) {
+            onSelectionBarChange(null)
+        } else {
+            val validIds = selectionSlots.map { it.id }.toSet()
+            val selectedCount = selectedSlotIds.count { it in validIds }
+            onSelectionBarChange(
+                ScheduleSelectionBarState(
+                    selectedCount = selectedCount,
+                    onCopyToOther = {
+                        bulkCopyRequest = BulkCopyDialogRequest(
+                            entry = BulkCopyDialogEntry.COPY_SELECTED,
+                            currentMode = activeMode,
+                            preselectedSlotIds = selectedSlotIds.intersect(validIds),
+                            exitSelectionOnConfirm = true
+                        )
+                    },
+                    onDelete = { showBatchDeleteConfirm = true }
+                )
+            )
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -258,38 +327,69 @@ fun ScheduleScreen(viewModel: MainViewModel) {
         }
 
         // 第二块：模式与生效说明区（四模式标签 + 生效星期/模式提示，层级对齐 Web）
-        val modeSlots = ui.slots.filter { it.mode == selectedMode }.sortedBy { it.startTime }
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            ModeTabs(
-                selected = selectedMode,
-                customModeName = customModeName,
-                longHolidayActive = ui.control.isLongHoliday,
-                hasSlots = modeSlots.isNotEmpty(),
-                onSelect = { selectedModeName = it.name },
-                onLongPress = { copyModeSource = it },
-                onCopyCurrent = { copyModeSource = it },
-                onCopyFromOther = { copyModeIntoMode = it }
-            )
-            if (selectedMode == ScheduleMode.LONG_HOLIDAY) {
-                LongHolidayModeHint()
-            } else {
-                WeekdayRow(
-                    mask = ui.configs[selectedMode] ?: 0,
-                    onToggle = { viewModel.toggleWeekday(selectedMode, it) }
-                )
-                if (ui.configs.isNotEmpty()) {
-                    unassignedWeekdayHint(ui.configs)?.let { hint ->
-                        ModeHintLine(text = hint)
+            if (isSelectionMode) {
+                ScheduleSelectionTopBar(
+                    selectedCount = displayedSlots.count { it.id in selectedSlotIds },
+                    totalCount = displayedSlots.size,
+                    onCancel = exitSelectionMode,
+                    onToggleSelectAll = {
+                        val allIds = displayedSlots.map { it.id }.toSet()
+                        selectedSlotIds = if (allIds.isNotEmpty() && selectedSlotIds.containsAll(allIds)) {
+                            emptySet()
+                        } else {
+                            allIds
+                        }
                     }
-                }
-                ModeHintLine(text = "上学日、休息日与自定义互斥，勾选会自动取消其他模式同一天")
-                if (ui.control.isLongHoliday) {
-                    ModeTakeoverHint()
+                )
+            } else {
+                ModeTabs(
+                    selected = selectedMode,
+                    customModeName = customModeName,
+                    longHolidayActive = ui.control.isLongHoliday,
+                    hasSlots = selectedModeSlots.isNotEmpty(),
+                    onSelect = { selectedModeName = it.name },
+                    onLongPress = { mode ->
+                        bulkCopyRequest = BulkCopyDialogRequest(
+                            entry = BulkCopyDialogEntry.COPY_FROM_CURRENT,
+                            currentMode = mode
+                        )
+                    },
+                    onBatchSelect = { mode ->
+                        selectionMode = mode
+                        selectedSlotIds = emptySet()
+                        showBatchDeleteConfirm = false
+                    },
+                    onCopyToOther = { mode ->
+                        bulkCopyRequest = BulkCopyDialogRequest(
+                            entry = BulkCopyDialogEntry.COPY_FROM_CURRENT,
+                            currentMode = mode
+                        )
+                    },
+                    onImportFromOther = openImportFromOther,
+                    onClearMode = { mode -> showClearModeConfirm = mode }
+                )
+                if (selectedMode == ScheduleMode.LONG_HOLIDAY) {
+                    LongHolidayModeHint()
+                } else {
+                    WeekdayRow(
+                        mask = ui.configs[selectedMode] ?: 0,
+                        onToggle = { viewModel.toggleWeekday(selectedMode, it) }
+                    )
+                    if (ui.configs.isNotEmpty()) {
+                        unassignedWeekdayHint(ui.configs)?.let { hint ->
+                            ModeHintLine(text = hint)
+                        }
+                    }
+                    ModeHintLine(text = "上学日、休息日与自定义互斥，勾选会自动取消其他模式同一天")
+                    if (ui.control.isLongHoliday) {
+                        ModeTakeoverHint()
+                    }
                 }
             }
         }
 
-        if (modeSlots.isEmpty()) {
+        if (!isSelectionMode && displayedSlots.isEmpty()) {
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column(
                     modifier = Modifier
@@ -305,7 +405,7 @@ fun ScheduleScreen(viewModel: MainViewModel) {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable { copyModeIntoMode = selectedMode }
+                            .clickable { openImportFromOther(selectedMode) }
                             .padding(horizontal = 2.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -326,7 +426,7 @@ fun ScheduleScreen(viewModel: MainViewModel) {
                 }
             }
         }
-        modeSlots.forEach { slot ->
+        displayedSlots.forEach { slot ->
             SlotCard(
                 slot = slot,
                 steps = ui.stepsBySlot[slot.id].orEmpty().sortedBy { it.orderIndex },
@@ -334,6 +434,15 @@ fun ScheduleScreen(viewModel: MainViewModel) {
                 slidingRoundsByPlan = ui.slidingRoundsByPlan,
                 roles = settings.childRoles,
                 multiRoleEnabled = settings.isMultiRoleEnabled,
+                selectionMode = isSelectionMode,
+                selected = slot.id in selectedSlotIds,
+                onToggleSelected = {
+                    selectedSlotIds = if (slot.id in selectedSlotIds) {
+                        selectedSlotIds - slot.id
+                    } else {
+                        selectedSlotIds + slot.id
+                    }
+                },
                 onToggleEnabled = { viewModel.setSlotEnabled(slot.id, it) },
                 onEditSlot = { editingSlot = it },
                 onDelete = { deletingSlot = slot },
@@ -356,26 +465,28 @@ fun ScheduleScreen(viewModel: MainViewModel) {
                 }
             )
         }
-        OutlinedButton(
-            onClick = { showAddSlot = true },
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text("添加时间槽")
-        }
+        if (!isSelectionMode) {
+            OutlinedButton(
+                onClick = { showAddSlot = true },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("添加时间槽")
+            }
 
-        PlanListCard(
-            plans = ui.plans,
-            slidingRoundsByPlan = ui.slidingRoundsByPlan,
-            onCreate = { showFolderPicker = true },
-            onEdit = {
-                editingPlanId = it.id
-                editingPlanStepId = null
-            },
-            onDelete = { deletingPlan = it },
-            onAdvance = { plan, delta -> viewModel.advancePlanCursor(plan.id, delta) }
-        )
+            PlanListCard(
+                plans = ui.plans,
+                slidingRoundsByPlan = ui.slidingRoundsByPlan,
+                onCreate = { showFolderPicker = true },
+                onEdit = {
+                    editingPlanId = it.id
+                    editingPlanStepId = null
+                },
+                onDelete = { deletingPlan = it },
+                onAdvance = { plan, delta -> viewModel.advancePlanCursor(plan.id, delta) }
+            )
+        }
     }
 
     if (showPauseDialog) {
@@ -732,70 +843,47 @@ fun ScheduleScreen(viewModel: MainViewModel) {
             }
         )
     }
-    copyModeSource?.let { source ->
-        AlertDialog(
-            onDismissRequest = { copyModeSource = null },
-            title = { Text("复制本模式到…") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ScheduleMode.entries.filter { it != source }.forEach { target ->
-                        TextButton(
-                            onClick = {
-                                copyModeSource = null
-                                copyModeConfirm = source to target
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text(modeLabel(target, customModeName)) }
-                    }
-                }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { copyModeSource = null }) { Text("取消") } }
+    showClearModeConfirm?.let { mode ->
+        val slots = ui.slots.filter { it.mode == mode }
+        val stepCount = slots.sumOf { ui.stepsBySlot[it.id].orEmpty().size }
+        ClearModeConfirmDialog(
+            modeLabel = modeLabel(mode, customModeName),
+            slotCount = slots.size,
+            stepCount = stepCount,
+            onDismiss = { showClearModeConfirm = null },
+            onConfirm = {
+                showClearModeConfirm = null
+                viewModel.clearMode(mode)
+            }
         )
     }
-    copyModeIntoMode?.let { target ->
-        AlertDialog(
-            onDismissRequest = { copyModeIntoMode = null },
-            title = { Text("从其他模式复制到「${modeLabel(target, customModeName)}」") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        "选择要复制的源模式，将覆盖当前模式原有时间槽：",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                    ScheduleMode.entries.filter { it != target }.forEach { source ->
-                        TextButton(
-                            onClick = {
-                                copyModeIntoMode = null
-                                copyModeConfirm = source to target
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text(modeLabel(source, customModeName)) }
-                    }
+    selectionMode?.let { activeMode ->
+        if (showBatchDeleteConfirm) {
+            val selectedSlots = ui.slots.filter { it.mode == activeMode && it.id in selectedSlotIds }
+            val stepCount = selectedSlots.sumOf { ui.stepsBySlot[it.id].orEmpty().size }
+            BatchDeleteSlotsConfirmDialog(
+                selectedCount = selectedSlots.size,
+                stepCount = stepCount,
+                onDismiss = { showBatchDeleteConfirm = false },
+                onConfirm = {
+                    showBatchDeleteConfirm = false
+                    viewModel.deleteSlots(activeMode, selectedSlots.map { it.id })
+                    exitSelectionMode()
                 }
-            },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { copyModeIntoMode = null }) { Text("取消") } }
-        )
+            )
+        }
     }
-    copyModeConfirm?.let { (source, target) ->
-        AlertDialog(
-            onDismissRequest = { copyModeConfirm = null },
-            title = { Text("覆盖整套排课？") },
-            text = {
-                Text(
-                    "将用【${modeLabel(source, customModeName)}】的排课覆盖【${modeLabel(target, customModeName)}】现有全部时间槽，" +
-                        "已关联的音频计划进度将继续共用，是否继续？"
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    copyModeConfirm = null
-                    viewModel.copyMode(source, target)
-                }) { Text("继续覆盖") }
-            },
-            dismissButton = {
-                TextButton(onClick = { copyModeConfirm = null }) { Text("取消") }
+    bulkCopyRequest?.let { request ->
+        UnifiedCopySlotsDialog(
+            request = request,
+            allSlots = ui.slots,
+            stepsBySlot = ui.stepsBySlot,
+            customModeName = customModeName,
+            onDismiss = { bulkCopyRequest = null },
+            onConfirm = { source, target, slotIds, strategy, conflictPolicy ->
+                bulkCopyRequest = null
+                viewModel.copySlots(source, target, slotIds, strategy, conflictPolicy)
+                if (request.exitSelectionOnConfirm) exitSelectionMode()
             }
         )
     }
@@ -927,8 +1015,10 @@ private fun ModeTabs(
     hasSlots: Boolean,
     onSelect: (ScheduleMode) -> Unit,
     onLongPress: (ScheduleMode) -> Unit,
-    onCopyCurrent: (ScheduleMode) -> Unit,
-    onCopyFromOther: (ScheduleMode) -> Unit
+    onBatchSelect: (ScheduleMode) -> Unit,
+    onCopyToOther: (ScheduleMode) -> Unit,
+    onImportFromOther: (ScheduleMode) -> Unit,
+    onClearMode: (ScheduleMode) -> Unit
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
     Row(
@@ -995,23 +1085,46 @@ private fun ModeTabs(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false }
             ) {
-                if (hasSlots) {
-                    DropdownMenuItem(
-                        text = { Text("复制当前模式排课…") },
-                        onClick = {
-                            menuExpanded = false
-                            onCopyCurrent(selected)
-                        }
-                    )
-                } else {
-                    DropdownMenuItem(
-                        text = { Text("从其他模式复制排课…") },
-                        onClick = {
-                            menuExpanded = false
-                            onCopyFromOther(selected)
-                        }
-                    )
-                }
+                DropdownMenuItem(
+                    text = { Text("批量选择…") },
+                    enabled = hasSlots,
+                    onClick = {
+                        menuExpanded = false
+                        onBatchSelect(selected)
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("复制到其他模式…") },
+                    enabled = hasSlots,
+                    onClick = {
+                        menuExpanded = false
+                        onCopyToOther(selected)
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text("从其他模式导入…") },
+                    onClick = {
+                        menuExpanded = false
+                        onImportFromOther(selected)
+                    }
+                )
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            text = "清空当前模式",
+                            color = if (hasSlots) {
+                                MaterialTheme.colorScheme.error
+                            } else {
+                                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                            }
+                        )
+                    },
+                    enabled = hasSlots,
+                    onClick = {
+                        menuExpanded = false
+                        onClearMode(selected)
+                    }
+                )
             }
         }
     }
@@ -1154,6 +1267,9 @@ private fun SlotCard(
     slidingRoundsByPlan: Map<Long, com.xunting.domain.schedule.SlidingRoundsRuntime> = emptyMap(),
     roles: List<ChildRole> = emptyList(),
     multiRoleEnabled: Boolean = false,
+    selectionMode: Boolean = false,
+    selected: Boolean = false,
+    onToggleSelected: () -> Unit = {},
     onToggleEnabled: (Boolean) -> Unit,
     onEditSlot: (ScheduleSlotEntity) -> Unit,
     onDelete: () -> Unit,
@@ -1168,6 +1284,57 @@ private fun SlotCard(
     onStartNow: () -> Unit,
     onShowStepRoles: (List<ChildRole>) -> Unit = {}
 ) {
+    if (selectionMode) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleSelected),
+            colors = if (selected) {
+                CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                )
+            } else {
+                CardDefaults.cardColors()
+            }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Checkbox(checked = selected, onCheckedChange = null)
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = slot.startTime,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = slot.label.ifBlank { "串播" },
+                            modifier = Modifier.weight(1f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        text = buildString {
+                            append("${steps.size} 个步骤")
+                            if (!slot.enabled) append(" · 已停用")
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        return
+    }
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
