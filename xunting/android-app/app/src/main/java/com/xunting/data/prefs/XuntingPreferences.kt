@@ -742,11 +742,11 @@ class XuntingPreferences(private val context: Context) {
             // 旧版备份无 childRolesJson 字段时回退 "[]"，不报错、不丢旧数据
             val restoredRoles = ChildRolePolicy.parseRolesJson(snapshot.childRolesJson)
             prefs[Keys.CHILD_ROLES_JSON] = ChildRolePolicy.encodeRolesJson(restoredRoles)
-            // 旧版备份无居家网络字段时默认空字符串，不报错、不误写
-            prefs[Keys.HOME_WIFI_SSID] = snapshot.homeWifiSsid
-            prefs[Keys.HOME_WIFI_BSSID] = snapshot.homeWifiBssid
-            prefs[Keys.HOME_GATEWAY_IP] = snapshot.homeGatewayIp
-            prefs[Keys.HOME_SUBNET_PREFIX] = snapshot.homeSubnetPrefix
+            // 居家网络属本机配置：备份里为空（脱敏导出或旧版备份）时保留本机现值，不误清空
+            if (snapshot.homeWifiSsid.isNotBlank()) prefs[Keys.HOME_WIFI_SSID] = snapshot.homeWifiSsid
+            if (snapshot.homeWifiBssid.isNotBlank()) prefs[Keys.HOME_WIFI_BSSID] = snapshot.homeWifiBssid
+            if (snapshot.homeGatewayIp.isNotBlank()) prefs[Keys.HOME_GATEWAY_IP] = snapshot.homeGatewayIp
+            if (snapshot.homeSubnetPrefix.isNotBlank()) prefs[Keys.HOME_SUBNET_PREFIX] = snapshot.homeSubnetPrefix
         }
     }
 

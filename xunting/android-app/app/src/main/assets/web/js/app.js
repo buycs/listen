@@ -204,7 +204,6 @@ function xuntingApp() {
     deletePlayLogOpen: false,
     deletePlayLogTarget: null,
     deletePlayLogDate: null,
-    backupCardOpen: false,
     pairForm: { v: 2, m: 'pool', d: '', k: '', lan: '', pub: '', wss: '', u: '', p: '', pin: '' },
     pairPasteText: '',
     qrScanning: false,
@@ -5147,43 +5146,6 @@ onWheelScroll(e) {
       } finally {
         this.pending.saveGoal = false;
       }
-    },
-
-    async exportBackupFile() {
-      if (this.pending.exportBackup) return;
-      this.pending.exportBackup = true;
-      try {
-        const res = await this.cmd('EXPORT_BACKUP');
-        if (!res || !res.backupJson) return;
-        const blob = new Blob([res.backupJson], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `xunting-backup-${new Date().toISOString().slice(0, 10)}.json`;
-        a.click();
-        URL.revokeObjectURL(url);
-        this.toast('全量配置与账本 JSON 已下载');
-      } finally {
-        this.pending.exportBackup = false;
-      }
-    },
-
-    async importBackupFile(event) {
-      const file = event.target.files && event.target.files[0];
-      if (!file) return;
-      const text = await file.text();
-      if (!confirm('导入备份将覆盖熏听机当前全部课表、进度与账本，确定继续吗？')) return;
-      this.pending.importBackup = true;
-      try {
-        const res = await this.cmd('IMPORT_BACKUP', { backupJson: text });
-        if (res !== null) {
-          this.toast('全量备份已恢复成功');
-          this.refreshStats();
-        }
-      } finally {
-        this.pending.importBackup = false;
-      }
-      event.target.value = '';
     },
 
     savePairingAndConnect() {

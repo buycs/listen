@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=202" />
+  <link rel="stylesheet" href="css/style.css?v=203" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=202"></script>
-  <script src="js/transport.js?v=202"></script>
-  <script src="js/qr-decoder.js?v=202"></script>
-  <script src="js/app.js?v=202"></script>
+  <script src="js/crypto.js?v=203"></script>
+  <script src="js/transport.js?v=203"></script>
+  <script src="js/qr-decoder.js?v=203"></script>
+  <script src="js/app.js?v=203"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -1489,25 +1489,6 @@
           </template>
           <div x-show="statsAlbums().length === 0" class="stats-empty">暂无专辑/目录听熟数据</div>
         </div>
-      </div>
-    </div>
-
-    <!-- 低调折叠收口：换机数据备份（导入/导出） -->
-    <div class="card col backup-collapse-card">
-      <button type="button" class="backup-collapse-toggle" @click="backupCardOpen = !backupCardOpen">
-        <span class="small bold">换机数据备份（导入/导出）</span>
-        <span class="small muted" x-text="backupCardOpen ? '▴ 收起' : '▾ 展开'"></span>
-      </button>
-      <div class="col" x-show="backupCardOpen" style="gap:6px;margin-top:6px;">
-        <div class="row">
-          <button type="button" class="tonal flex-1" :disabled="isPending('exportBackup')" @click="exportBackupFile()"
-                  x-text="isPending('exportBackup') ? '导出中…' : '导出 JSON 备份'"></button>
-          <label class="btn outline flex-1" style="text-align:center;display:flex;align-items:center;justify-content:center;">
-            <span x-text="isPending('importBackup') ? '导入中…' : '导入 JSON 恢复'"></span>
-            <input type="file" accept=".json,application/json" style="display:none;" @change="importBackupFile($event)" />
-          </label>
-        </div>
-        <div class="small muted">导入会覆盖当前全部课表、进度与账本，请谨慎操作。</div>
       </div>
     </div>
   </main>

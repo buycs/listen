@@ -87,13 +87,17 @@ import com.xunting.sync.OpenListProcessState
 import com.xunting.sync.OpenListStorageItem
 import com.xunting.ui.theme.XuntingDimens
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 private enum class SettingsSection(val title: String, val summary: String) {
     PLAYBACK("播放设置", "音量、防拖堂、蓝牙、锁屏"),
     FAMILY_SCHEDULE("角色管理", "多孩角色与排课命名"),
     REMOTE("远程控制", "配对、MQTT、局域网"),
     STORAGE("网盘缓存", "网盘登录与缓存清理"),
-    KEEP_ALIVE("后台保活", "权限自检与系统保活")
+    KEEP_ALIVE("后台保活", "权限自检与系统保活"),
+    BACKUP("数据备份与恢复", "导出、分享与导入恢复")
 }
 
 @Composable
@@ -204,6 +208,7 @@ fun SettingsScreen(viewModel: MainViewModel, resetToRootSignal: Int = 0) {
                         onShowInfo = showInfo
                     )
                     SettingsSection.KEEP_ALIVE -> KeepAliveSection(keepAlive, context, viewModel, showInfo)
+                    SettingsSection.BACKUP -> BackupRestoreSection(viewModel)
                 }
             }
         }
@@ -303,6 +308,12 @@ private fun SettingsOverview(
             summary = "$passedCount/4 项已就绪",
             status = if (passedCount == 4) "已完成" else "待处理",
             onClick = { onOpen(SettingsSection.KEEP_ALIVE) }
+        )
+        SettingsEntryCard(
+            title = SettingsSection.BACKUP.title,
+            summary = "本地导出 · 分享 · 导入恢复",
+            status = null,
+            onClick = { onOpen(SettingsSection.BACKUP) }
         )
     }
 }
@@ -1355,6 +1366,178 @@ private fun KeepAliveSection(
                 }
             }
         }
+    }
+}
+
+// ==================== 数据备份与恢复 ====================
+
+private fun formatBackupTime(epochMs: Long): String =
+    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(epochMs))
+
+@Composable
+private fun BackupRestoreSection(viewModel: MainViewModel) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val busy by viewModel.backupBusy.collectAsState()
+    val pendingRestore by viewModel.pendingBackupRestore.collectAsState()
+
+    val saveBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri ->
+        if (uri != null) viewModel.saveBackupTo(uri)
+    }
+    val pickBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.parseBackupFrom(uri)
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(XuntingDimens.CardPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "导出备份",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "备份含课表、进度与账本，不含任何密码与网盘凭据",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { saveBackupLauncher.launch(viewModel.defaultBackupFileName()) },
+                    enabled = !busy,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        "保存到本地",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            runCatching {
+                                val file = viewModel.exportBackupFileToCache()
+                                val uri = FileProvider.getUriForFile(
+                                    context,
+                                    "${context.packageName}.fileprovider",
+                                    file
+                                )
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "application/json"
+                                    putExtra(Intent.EXTRA_STREAM, uri)
+                                    putExtra(Intent.EXTRA_SUBJECT, file.name)
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "分享备份文件"))
+                            }.onFailure { err ->
+                                viewModel.showToast("分享备份失败：${err.message ?: "未知错误"}")
+                            }
+                        }
+                    },
+                    enabled = !busy,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 40.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        "分享备份文件",
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+
+    Card(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier.padding(XuntingDimens.CardPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "导入恢复备份",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "先校验并预览摘要，确认后才会覆盖当前排课与进度",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            OutlinedButton(
+                onClick = { pickBackupLauncher.launch(arrayOf("*/*")) },
+                enabled = !busy,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 40.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Text(
+                    "选择备份文件",
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+
+    pendingRestore?.let { preview ->
+        val restoreEnabled = !busy
+        AlertDialog(
+            onDismissRequest = { if (restoreEnabled) viewModel.dismissPendingBackupRestore() },
+            title = { Text("恢复此备份？") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("备份时间：${formatBackupTime(preview.exportedAtMs)}")
+                    Text("计划 ${preview.planCount} 个 · 时间槽 ${preview.slotCount} 个 · 步骤 ${preview.stepCount} 个")
+                    Text("音频目录 ${preview.folderCount} 个 · 曲目 ${preview.trackCount} 首 · 角色 ${preview.roleCount} 个")
+                    Text("账本记录 ${preview.playLogCount} 条")
+                    Spacer(Modifier.height(4.dp))
+                    Text(
+                        text = "恢复将覆盖当前排课与进度，是否继续？",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmBackupRestore, enabled = restoreEnabled) {
+                    Text("继续恢复", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissPendingBackupRestore, enabled = restoreEnabled) {
+                    Text("取消")
+                }
+            }
+        )
     }
 }
 

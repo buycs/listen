@@ -7,9 +7,9 @@ import com.xunting.media.PlaybackSessionSnapshot
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 
 /**
@@ -462,31 +462,47 @@ object BackupMergePlanner {
  * 纯 JSON 备份解析与版本校验（不依赖 Room，可单测旧版 3 模式备份兼容性）
  */
 internal object BackupPayloadCodec {
+    /** 单个备份文件允许的最大字符数（正常备份远小于此值，超限说明选错了文件） */
+    internal const val MAX_BACKUP_CHARS = 64 * 1024 * 1024
+
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
 
-    fun parseAndValidatePayload(rawJson: String): XuntingBackupPayload {
-        // 先做版本校验：旧备份没有 schemaVersion 字段，必须明确拦截，不能靠默认值蒙混
-        val root = runCatching {
-            json.parseToJsonElement(rawJson).jsonObject
-        }.getOrElse { throw IllegalArgumentException("备份文件格式无法识别，请重新配置后导出") }
-        val schemaVersion = root["schemaVersion"]?.jsonPrimitive?.intOrNull
-            ?: throw IllegalArgumentException("不支持旧版备份格式，请重新配置后导出")
-        if (schemaVersion !in XuntingBackupPayload.MIN_SUPPORTED_SCHEMA_VERSION..
-            XuntingBackupPayload.CURRENT_SCHEMA_VERSION
-        ) {
-            throw IllegalArgumentException("不支持旧版备份格式，请重新配置后导出")
+    /** 统一入口规范化：去 BOM 与首尾空白，并拦截空文件与异常超大文件 */
+    fun normalize(rawJson: String): String {
+        val text = rawJson.removePrefix("\uFEFF").trim()
+        if (text.isEmpty()) throw IllegalArgumentException("备份文件为空")
+        if (text.length > MAX_BACKUP_CHARS) throw IllegalArgumentException("备份文件过大，不是本应用的备份")
+        return text
+    }
+
+    /** 解析为（根对象, 载荷）：先做结构与版本校验，任何一项失败都给出具体原因 */
+    fun parse(rawJson: String): Pair<JsonObject, XuntingBackupPayload> {
+        val text = normalize(rawJson)
+        val rootElement = runCatching { json.parseToJsonElement(text) }
+            .getOrElse { throw IllegalArgumentException("不是有效的 JSON 文件（可能已损坏或下载不完整）") }
+        if (rootElement !is JsonObject) throw IllegalArgumentException("不是本应用的备份文件")
+        // 旧备份没有 schemaVersion 字段，必须明确拦截，不能靠默认值蒙混
+        val schemaVersion = (rootElement["schemaVersion"] as? JsonPrimitive)?.intOrNull
+            ?: throw IllegalArgumentException("不是本应用的备份文件（缺少版本信息）")
+        if (schemaVersion < XuntingBackupPayload.MIN_SUPPORTED_SCHEMA_VERSION) {
+            throw IllegalArgumentException("备份版本过旧（v$schemaVersion），请先在原设备升级 App 后重新导出")
         }
-        val payload = runCatching { json.decodeFromString<XuntingBackupPayload>(rawJson) }
-            .getOrElse { throw IllegalArgumentException("备份文件格式无法识别，请重新配置后导出") }
+        if (schemaVersion > XuntingBackupPayload.CURRENT_SCHEMA_VERSION) {
+            throw IllegalArgumentException("备份来自更新版本的 App（v$schemaVersion），请先升级本应用再导入")
+        }
+        val payload = runCatching { json.decodeFromString<XuntingBackupPayload>(text) }
+            .getOrElse { throw IllegalArgumentException("备份文件结构损坏，无法读取") }
         return if (schemaVersion < 3) {
-            payload.copy(steps = BackupSpeedCompat.normalizeV2(payload.steps))
+            rootElement to payload.copy(steps = BackupSpeedCompat.normalizeV2(payload.steps))
         } else {
-            payload
+            rootElement to payload
         }
     }
+
+    fun parseAndValidatePayload(rawJson: String): XuntingBackupPayload = parse(rawJson).second
 }
 
 /**
@@ -524,11 +540,48 @@ class BackupManager(
         BackupPayloadCodec.parseAndValidatePayload(rawJson)
 
     /**
+     * 手动导出：在自动备份载荷结构上剔除凭据与本机网络标识，序列化后再做一次凭据泄露兜底自检；
+     * 未通过则抛出异常，绝不把含凭据的内容交给调用方。
+     */
+    suspend fun exportPortableJson(): String {
+        val payload = exportPayload()
+        val text = json.encodeToString(PortableBackupSanitizer.sanitize(payload))
+        val leaks = PortableBackupSanitizer.findCredentialLeaks(text, collectCredentialValues(payload))
+        check(leaks.isEmpty()) { "备份内容校验未通过（${leaks.joinToString("、")}），已取消导出" }
+        return text
+    }
+
+    /** 手动导入专用：在通用解析之上追加本应用签名与空备份校验，失败时数据库零触碰 */
+    fun parseAndValidateForManualRestore(rawJson: String): XuntingBackupPayload {
+        val (root, payload) = BackupPayloadCodec.parse(rawJson)
+        BackupRestoreValidator.validate(payload, root)
+        return payload
+    }
+
+    private suspend fun collectCredentialValues(payload: XuntingBackupPayload): Map<String, String> {
+        val settings = prefs?.getSettings()
+        return buildMap {
+            payload.cloudSources.forEachIndexed { index, source ->
+                source.username?.takeIf { it.isNotBlank() }?.let { put("网盘源${index + 1}账号", it) }
+                source.password?.takeIf { it.isNotBlank() }?.let { put("网盘源${index + 1}密码", it) }
+            }
+            settings?.mqttUsername?.takeIf { it.isNotBlank() }?.let { put("MQTT 账号", it) }
+            settings?.mqttPassword?.takeIf { it.isNotBlank() }?.let { put("MQTT 密码", it) }
+            settings?.openListAdminPassword?.takeIf { it.isNotBlank() }?.let { put("OpenList 管理员口令", it) }
+            settings?.remoteAesKey?.takeIf { it.isNotBlank() }?.let { put("远程控制 AES 密钥", it) }
+        }
+    }
+
+    /**
      * 导入并按 relativePath / fileName 精准合并恢复（支持重装后先扫描出全新自增 ID 目录树再恢复）：
      * 接受 schemaVersion 2~3；v1 及更旧备份直接拒绝并给出明确提示。
      */
     suspend fun importJson(rawJson: String) {
-        val payload = parseAndValidatePayload(rawJson)
+        importPayload(parseAndValidatePayload(rawJson))
+    }
+
+    /** 对已通过校验的备份载荷执行事务覆盖恢复（校验失败不会走到这里） */
+    suspend fun importPayload(payload: XuntingBackupPayload) {
         var restoredPrefs: BackupPreferencesSnapshot? = null
         db.withTransaction {
             val existing = ExistingLibraryState(

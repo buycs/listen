@@ -2653,23 +2653,6 @@ input[type="range"]::-webkit-slider-thumb {
   color: var(--warn);
 }
 
-.backup-collapse-card {
-  padding-top: 10px;
-  padding-bottom: 10px;
-}
-.backup-collapse-toggle {
-  width: 100%;
-  background: transparent;
-  border: none;
-  padding: 2px 0;
-  min-height: 38px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  color: var(--text);
-  cursor: pointer;
-}
-
 /* 滑窗 4 等宽推进方式 + 步进器 + 续播回退快捷胶囊（360px 零折行） */
 .segmented-4 {
   display: grid;

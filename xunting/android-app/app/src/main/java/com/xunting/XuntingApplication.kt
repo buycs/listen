@@ -173,7 +173,6 @@ class XuntingApplication : Application() {
             prefs = preferences,
             scanner = mediaScanner,
             localMediaDeletionRepository = localMediaDeletionRepository,
-            backupManager = backupManager,
             telemetryBuilder = telemetryBuilder,
             deviceEnvironmentDetector = deviceEnvironmentDetector,
             webDavClient = webDavClient,

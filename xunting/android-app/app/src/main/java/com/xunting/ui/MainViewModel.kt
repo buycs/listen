@@ -6,15 +6,19 @@ import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.xunting.BuildConfig
 import com.xunting.XuntingApplication
+import com.xunting.data.db.BackupPayloadCodec
+import com.xunting.data.db.BackupRestorePreview
 import com.xunting.data.db.CloudSourceEntity
 import com.xunting.data.db.FolderEntity
 import com.xunting.data.db.ListeningPlanEntity
+import com.xunting.data.db.ManualBackupRestore
 import com.xunting.data.db.PendingRestoreSummary
 import com.xunting.data.db.PlaybackMode
 import com.xunting.data.db.ScheduleMode
@@ -873,6 +877,131 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             oldReports.drop(5).forEach { it.delete() }
         }
         file
+    }
+
+    // ==================== 数据备份与恢复 ====================
+
+    private val _backupBusy = MutableStateFlow(false)
+    val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
+
+    // 用户选中且校验通过、等待二次确认的备份；确认之前数据库零改动
+    private val _pendingBackupRestore = MutableStateFlow<BackupRestorePreview?>(null)
+    val pendingBackupRestore: StateFlow<BackupRestorePreview?> = _pendingBackupRestore.asStateFlow()
+
+    @Volatile
+    private var pendingBackupRestoreRaw: String? = null
+
+    fun defaultBackupFileName(): String =
+        "xunting-backup-${SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())}.json"
+
+    /** 导出脱敏备份并写入用户通过系统文件选择器选定的位置 */
+    fun saveBackupTo(uri: Uri) {
+        if (_backupBusy.value) return
+        _backupBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val text = app.backupManager.exportPortableJson()
+                app.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { it.write(text) }
+                    ?: error("无法写入所选位置")
+                _toastMessage.value = "备份已保存"
+            } catch (e: Exception) {
+                _toastMessage.value = "导出失败：${e.message ?: "未知错误"}"
+            } finally {
+                _backupBusy.value = false
+            }
+        }
+    }
+
+    /** 导出脱敏备份到缓存目录，供 FileProvider 拉起系统分享面板 */
+    suspend fun exportBackupFileToCache(): File = withContext(Dispatchers.IO) {
+        _backupBusy.value = true
+        try {
+            val text = app.backupManager.exportPortableJson()
+            val dir = File(app.cacheDir, "backups").apply { if (!exists()) mkdirs() }
+            val file = File(dir, defaultBackupFileName())
+            file.writeText(text, Charsets.UTF_8)
+            runCatching {
+                val oldBackups = dir.listFiles { f ->
+                    f.isFile && f.name.startsWith("xunting-backup-") && f.name.endsWith(".json")
+                }?.sortedByDescending { it.lastModified() } ?: emptyList()
+                oldBackups.drop(5).forEach { it.delete() }
+            }
+            file
+        } finally {
+            _backupBusy.value = false
+        }
+    }
+
+    /** 读取用户选中的文件并完整校验：通过则进入二次确认，失败则提示具体原因且数据库零改动 */
+    fun parseBackupFrom(uri: Uri) {
+        if (_backupBusy.value) return
+        _backupBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val raw = readBackupText(uri)
+                val preview = BackupRestorePreview.from(app.backupManager.parseAndValidateForManualRestore(raw))
+                pendingBackupRestoreRaw = raw
+                _pendingBackupRestore.value = preview
+            } catch (e: IllegalArgumentException) {
+                _toastMessage.value = "无法导入：${e.message}"
+            } catch (e: Exception) {
+                _toastMessage.value = "读取备份文件失败：${e.message ?: "未知错误"}"
+            } finally {
+                _backupBusy.value = false
+            }
+        }
+    }
+
+    /** 二次确认后执行：事务覆盖恢复 → 重排单链闹钟 → 刷新快照并向 Web 端广播 */
+    fun confirmBackupRestore() {
+        val raw = pendingBackupRestoreRaw ?: return
+        if (_backupBusy.value) return
+        _backupBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val preview = ManualBackupRestore(
+                    validate = { app.backupManager.parseAndValidateForManualRestore(it) },
+                    apply = { app.backupManager.importPayload(it) },
+                    onRestored = {
+                        // 与外置自动备份恢复共用同一套后续同步链路
+                        app.preferences.setAutoBackupRestoreResolved(true)
+                        app.slotScheduler.scheduleNext()
+                        // 若备份含实时播放现场快照，空闲时立刻装载到播放器与首页 UI（暂停态）
+                        PlaybackHub.activeService?.reloadPersistedSessionIfIdle()
+                        app.notifyRemoteChannels(pushSchedules = true)
+                    }
+                ).restore(raw)
+                dismissPendingBackupRestore()
+                _toastMessage.value = "已恢复 ${preview.planCount} 个计划、${preview.playLogCount} 条熏听记录与全部播放进度"
+            } catch (e: Exception) {
+                _toastMessage.value = "恢复失败：${e.message ?: "未知错误"}"
+            } finally {
+                _backupBusy.value = false
+            }
+        }
+    }
+
+    fun dismissPendingBackupRestore() {
+        pendingBackupRestoreRaw = null
+        _pendingBackupRestore.value = null
+    }
+
+    /** 带上限的文本读取：超限文件直接判定为非本应用备份，避免误选大文件占满内存 */
+    private fun readBackupText(uri: Uri): String {
+        app.contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { reader ->
+            val builder = StringBuilder()
+            val buffer = CharArray(64 * 1024)
+            while (true) {
+                val read = reader.read(buffer)
+                if (read < 0) break
+                builder.append(buffer, 0, read)
+                if (builder.length > BackupPayloadCodec.MAX_BACKUP_CHARS) {
+                    throw IllegalArgumentException("备份文件过大，不是本应用的备份")
+                }
+            }
+            return builder.toString()
+        }
+        error("无法读取所选文件")
     }
 
     fun importEmqxJson(rawJson: String) {

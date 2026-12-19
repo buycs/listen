@@ -2,4 +2,6 @@
 <paths>
     <!-- 脱敏诊断报告临时分享目录 -->
     <cache-path name="diagnostics" path="diagnostics/" />
+    <!-- 脱敏备份文件临时分享目录 -->
+    <cache-path name="backups" path="backups/" />
 </paths>

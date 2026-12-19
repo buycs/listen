@@ -5,7 +5,6 @@ import android.content.Intent
 import androidx.core.content.ContextCompat
 import androidx.room.withTransaction
 import com.xunting.XuntingApplication
-import com.xunting.data.db.BackupManager
 import com.xunting.data.db.CloudSourceEntity
 import com.xunting.data.db.FolderEntity
 import com.xunting.data.db.ScheduleMode
@@ -320,7 +319,6 @@ class RemoteCommandRouter(
     private val prefs: XuntingPreferences,
     private val scanner: LocalMediaScanner,
     private val localMediaDeletionRepository: LocalMediaDeletionRepository,
-    private val backupManager: BackupManager,
     private val telemetryBuilder: DeviceTelemetryBuilder,
     private val deviceEnvironmentDetector: DeviceEnvironmentDetector,
     private val webDavClient: WebDavClient,
@@ -1355,22 +1353,6 @@ class RemoteCommandRouter(
                         (context.applicationContext as? XuntingApplication)?.autoBackupManager?.requestAutoBackup("remote_delete_play_log")
                     }
                     json.encodeToJsonElement(mapOf("deleted" to deleted))
-                }
-                "EXPORT_BACKUP" -> {
-                    val raw = withContext(Dispatchers.IO) { backupManager.exportJson() }
-                    json.encodeToJsonElement(mapOf("backupJson" to raw))
-                }
-                "IMPORT_BACKUP" -> {
-                    val raw = p?.str("backupJson") ?: error("缺少 backupJson")
-                    withContext(Dispatchers.IO) {
-                        backupManager.importJson(raw)
-                        val app = context.applicationContext as XuntingApplication
-                        prefs.setAutoBackupRestoreResolved(true)
-                        app.slotScheduler.scheduleNext()
-                        app.autoBackupManager.requestAutoBackup("remote_import_backup")
-                    }
-                    onStateMutated(true)
-                    null
                 }
 
                 // ===== 远端调整设备安全设置 =====
