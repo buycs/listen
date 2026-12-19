@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v209',
+    webShellVersion: 'v210',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -107,11 +107,20 @@ function xuntingApp() {
     planSourceChangePlanId: 0,
     planSourceChangeStepId: 0,
     addStepForSlotId: 0,
-    copyModeOpen: false,
-    copyModeSource: '',
-    copyModeTarget: '',
-    copyModePickRole: 'target', // target = 已固定源模式选择目标；source = 已固定目标模式选择源
-    copyModeStep: 'pick', // pick | confirm
+    // 排课批量选择 / 清空模式 / 批量删除 / 统一复制配置
+    selectionMode: '', // 非空为锁定中的模式名
+    selectedSlotIds: [],
+    clearModeOpen: false,
+    clearModeTargetMode: '',
+    batchDeleteOpen: false,
+    bulkCopyOpen: false,
+    bulkCopyEntry: '', // current | selected | import
+    bulkCopySource: '',
+    bulkCopyTarget: '',
+    bulkCopySlotIds: [],
+    bulkCopySlotsExpanded: false,
+    bulkCopyManualStrategy: '', // '' | MERGE | OVERWRITE（空表示按全选/部分选中智能联动）
+    bulkCopyConflictPolicy: 'SKIP',
     modeMenuOpen: false,
     modeLongPressTimer: null,
     modeLongPressTriggered: false,
@@ -291,7 +300,7 @@ function xuntingApp() {
       return !!(
         this.planFolderPickerOpen || this.planTrackPickerOpen ||
         (this.planEditOpen && this.planEditDraft) || this.stepEditOpen ||
-        this.copySlotTarget !== null || this.copyModeOpen ||
+        this.copySlotTarget !== null || this.clearModeOpen || this.batchDeleteOpen || this.bulkCopyOpen ||
         this.playlistOpen || this.sleepTimerOpen || this.slotEditOpen ||
         this.timeWheelOpen || this.wheelOpen || this.pauseSheetOpen ||
         this.customRenameOpen || this.actionMenuOpen || this.localDeleteOpen ||
@@ -310,7 +319,6 @@ function xuntingApp() {
 
     closeTopmostModal() {
       const layers = [
-        { open: this.modeMenuOpen, close: () => this.closeModeMenu() },
         { open: !!(this.remotePinPrompt && this.remotePinPrompt.open), close: () => this.cancelRemotePinPrompt() },
         { open: !!(this.lanSwitchConfirm && this.lanSwitchConfirm.open), close: () => this.cancelLanSwitchConfirm() },
         { open: this.roleManageOpen, close: () => this.closeRoleManage() },
@@ -327,12 +335,17 @@ function xuntingApp() {
         { open: this.pauseSheetOpen, close: () => { this.pauseSheetOpen = false; } },
         { open: this.customRenameOpen, close: () => this.closeCustomRename() },
         { open: this.copySlotTarget !== null, close: () => { this.copySlotTarget = null; } },
-        { open: this.copyModeOpen, close: () => this.closeCopyMode() },
+        { open: this.bulkCopyOpen, close: () => this.closeBulkCopyDialog() },
+        { open: this.clearModeOpen, close: () => this.closeClearModeConfirm() },
+        { open: this.batchDeleteOpen, close: () => this.closeBatchDeleteConfirm() },
         { open: this.planFolderPickerOpen, close: () => this.closePlanFolderPicker() },
         { open: this.planTrackPickerOpen, close: () => { this.planTrackPickerOpen = false; } },
         { open: this.planEditOpen && !!this.planEditDraft, close: () => this.closePlanEditor() },
         { open: this.stepEditOpen, close: () => { this.stepEditOpen = false; } },
-        { open: this.slotEditOpen, close: () => { this.slotEditOpen = false; } }
+        { open: this.slotEditOpen, close: () => { this.slotEditOpen = false; } },
+        // 全局 Esc 层级：最上层弹窗 → ⋮ 下拉菜单 → 退出批量选择态
+        { open: this.modeMenuOpen, close: () => this.closeModeMenu() },
+        { open: !!this.selectionMode, close: () => this.exitSelectionMode() }
       ];
       for (let i = 0; i < layers.length; i++) {
         if (layers[i].open) {
@@ -998,6 +1011,7 @@ function xuntingApp() {
 
     switchTab(nextTab) {
       this.closeModeMenu();
+      this.exitSelectionMode();
       const valid = ['player', 'schedules', 'library', 'stats'];
       this.tab = valid.includes(nextTab) ? nextTab : 'player';
       this.persistActiveTab();
@@ -1800,6 +1814,31 @@ function xuntingApp() {
       this.albums = [];
       this.profiles = [];
       this.schedules = [];
+      if (this.selectionMode) {
+        const locked = this.selectionMode;
+        const validIds = new Set((d.slots || [])
+          .filter((s) => s.mode === locked)
+          .map((s) => Number(s.id)));
+        const filtered = (this.selectedSlotIds || [])
+          .map(Number)
+          .filter((id) => validIds.has(id));
+        if (filtered.length !== (this.selectedSlotIds || []).length) {
+          this.selectedSlotIds = filtered;
+        }
+        if (validIds.size === 0) this.exitSelectionMode();
+      }
+      if (this.bulkCopyOpen) {
+        const src = this.bulkCopySource;
+        const validSourceIds = new Set((d.slots || [])
+          .filter((s) => s.mode === src)
+          .map((s) => Number(s.id)));
+        const filteredSelected = (this.bulkCopySlotIds || [])
+          .map(Number)
+          .filter((id) => validSourceIds.has(id));
+        if (filteredSelected.length !== (this.bulkCopySlotIds || []).length) {
+          this.bulkCopySlotIds = filteredSelected;
+        }
+      }
       this.saveScheduleCacheThrottled();
     },
 
@@ -2080,8 +2119,9 @@ function xuntingApp() {
     },
 
     modeSlots() {
+      const mode = this.selectionMode || this.schedMode;
       return (this.scheduleState.slots || [])
-        .filter((s) => s.mode === this.schedMode)
+        .filter((s) => s.mode === mode)
         .sort((a, b) => a.startTime.localeCompare(b.startTime));
     },
 
@@ -2740,25 +2780,70 @@ function xuntingApp() {
       if (!mode) return;
       this.closeModeMenu();
       this.cancelModeLongPress();
-      this.copyModeSource = mode;
-      this.copyModeTarget = '';
-      this.copyModePickRole = 'target';
-      this.copyModeStep = 'pick';
-      this.copyModeOpen = true;
+      this.bulkCopyEntry = 'current';
+      this.bulkCopySource = mode;
+      this.bulkCopyTarget = this.scheduleModeList().find((m) => m !== mode) || '';
+      this.bulkCopySlotIds = this.slotsOfMode(mode).map((s) => Number(s.id));
+      this.bulkCopySlotsExpanded = false;
+      this.bulkCopyManualStrategy = '';
+      this.bulkCopyConflictPolicy = 'SKIP';
+      this.bulkCopyOpen = true;
     },
 
     openCopyModeFromEmpty() {
       this.closeModeMenu();
       this.cancelModeLongPress();
-      this.copyModeSource = '';
-      this.copyModeTarget = this.schedMode;
-      this.copyModePickRole = 'source';
-      this.copyModeStep = 'pick';
-      this.copyModeOpen = true;
+      const target = this.schedMode;
+      const others = this.scheduleModeList().filter((m) => m !== target);
+      const hasOther = others.some((m) => this.slotsOfMode(m).length > 0);
+      if (!hasOther) {
+        this.toast('其他模式暂无排课可导入');
+        return;
+      }
+      const source = others.find((m) => this.slotsOfMode(m).length > 0) || others[0] || '';
+      this.bulkCopyEntry = 'import';
+      this.bulkCopySource = source;
+      this.bulkCopyTarget = target;
+      this.bulkCopySlotIds = this.slotsOfMode(source).map((s) => Number(s.id));
+      this.bulkCopySlotsExpanded = false;
+      this.bulkCopyManualStrategy = '';
+      this.bulkCopyConflictPolicy = 'SKIP';
+      this.bulkCopyOpen = true;
     },
 
     openCopyModeFromCurrent() {
       this.openCopyModeFromSource(this.schedMode);
+    },
+
+    openCopyModeFromSelection() {
+      if (!this.selectionMode) return;
+      this.closeModeMenu();
+      if (this.pending.bulkCopy || this.pending.batchDelete) return;
+      const mode = this.selectionMode;
+      const sourceIds = new Set(this.slotsOfMode(mode).map((s) => Number(s.id)));
+      const pre = (this.selectedSlotIds || [])
+        .map(Number)
+        .filter((id) => sourceIds.has(id));
+      if (!pre.length) return;
+      this.bulkCopyEntry = 'selected';
+      this.bulkCopySource = mode;
+      this.bulkCopyTarget = this.scheduleModeList().find((m) => m !== mode) || '';
+      this.bulkCopySlotIds = pre;
+      this.bulkCopySlotsExpanded = false;
+      this.bulkCopyManualStrategy = '';
+      this.bulkCopyConflictPolicy = 'SKIP';
+      this.bulkCopyOpen = true;
+    },
+
+    closeBulkCopyDialog() {
+      this.bulkCopyOpen = false;
+      this.bulkCopyEntry = '';
+      this.bulkCopySource = '';
+      this.bulkCopyTarget = '';
+      this.bulkCopySlotIds = [];
+      this.bulkCopySlotsExpanded = false;
+      this.bulkCopyManualStrategy = '';
+      this.bulkCopyConflictPolicy = 'SKIP';
     },
 
     toggleModeMenu() {
@@ -2769,50 +2854,322 @@ function xuntingApp() {
       this.modeMenuOpen = false;
     },
 
-    copyModeTitle() {
-      if (this.copyModePickRole === 'source') {
-        return '从其他模式复制到【' + this.modeLabel(this.copyModeTarget || this.schedMode) + '】';
-      }
-      return '复制【' + this.modeLabel(this.copyModeSource || this.schedMode) + '】到…';
+    slotsOfMode(mode) {
+      return (this.scheduleState.slots || [])
+        .filter((s) => s.mode === mode)
+        .slice()
+        .sort((a, b) => a.startTime.localeCompare(b.startTime));
     },
 
-    copyModePickOptions() {
-      const fixed = this.copyModePickRole === 'source'
-        ? (this.copyModeTarget || this.schedMode)
-        : (this.copyModeSource || this.schedMode);
-      return this.scheduleModeList().filter((m) => m !== fixed);
+    normalizeSlotTimeKey(raw) {
+      const s = String(raw == null ? '' : raw).trim();
+      const m = /^(\d{1,2}):(\d{2})$/.exec(s);
+      if (!m) return s;
+      const h = Number(m[1]);
+      const mi = Number(m[2]);
+      if (!Number.isInteger(h) || !Number.isInteger(mi) || h < 0 || h > 23 || mi < 0 || mi > 59) return s;
+      return String(h).padStart(2, '0') + ':' + String(mi).padStart(2, '0');
     },
 
-    selectCopyModeOption(mode) {
-      if (!mode) return;
-      if (this.copyModePickRole === 'source') {
-        if (mode === this.copyModeTarget) return;
-        this.copyModeSource = mode;
+    enterSelectionMode() {
+      this.closeModeMenu();
+      this.cancelModeLongPress();
+      if (this.modeSlots().length === 0) return;
+      this.selectionMode = this.schedMode;
+      this.selectedSlotIds = [];
+      this.batchDeleteOpen = false;
+    },
+
+    exitSelectionMode() {
+      this.selectionMode = '';
+      this.selectedSlotIds = [];
+      this.batchDeleteOpen = false;
+    },
+
+    isSlotSelected(id) {
+      return (this.selectedSlotIds || []).map(Number).includes(Number(id));
+    },
+
+    toggleSlotSelected(id) {
+      const num = Number(id);
+      const list = (this.selectedSlotIds || []).map(Number);
+      if (list.includes(num)) {
+        this.selectedSlotIds = list.filter((x) => x !== num);
       } else {
-        if (mode === this.copyModeSource) return;
-        this.copyModeTarget = mode;
+        this.selectedSlotIds = list.concat(num);
       }
-      this.copyModeStep = 'confirm';
     },
 
-    async doCopyMode(sourceMode, targetMode) {
-      if (this.pending.copyMode) return;
-      const source = String(sourceMode || this.copyModeSource || this.schedMode || '').trim();
-      const target = String(targetMode || this.copyModeTarget || '').trim();
-      if (!source || !target) {
-        this.toast('请选择源模式与目标模式');
-        return;
+    allModeSlotsSelected() {
+      const slots = this.modeSlots();
+      if (!slots.length) return false;
+      const ids = new Set((this.selectedSlotIds || []).map(Number));
+      return slots.every((s) => ids.has(Number(s.id)));
+    },
+
+    toggleSelectAllModeSlots() {
+      const slots = this.modeSlots();
+      if (!slots.length) return;
+      if (this.allModeSlotsSelected()) {
+        this.selectedSlotIds = [];
+      } else {
+        this.selectedSlotIds = slots.map((s) => Number(s.id));
       }
-      if (source === target) {
-        this.toast('源模式与目标模式不能相同');
-        return;
-      }
-      this.pending.copyMode = true;
+    },
+
+    selectedSlotsInSelectionMode() {
+      const mode = this.selectionMode || this.schedMode;
+      const wanted = new Set((this.selectedSlotIds || []).map(Number));
+      return this.slotsOfMode(mode).filter((s) => wanted.has(Number(s.id)));
+    },
+
+    openClearModeConfirm() {
+      this.closeModeMenu();
+      if (this.modeSlots().length === 0) return;
+      this.clearModeTargetMode = this.selectionMode || this.schedMode;
+      this.clearModeOpen = true;
+    },
+
+    closeClearModeConfirm() {
+      this.clearModeOpen = false;
+    },
+
+    clearModeConfirmText() {
+      const mode = this.clearModeTargetMode || this.schedMode;
+      const slots = this.slotsOfMode(mode);
+      if (!slots.length) return '「' + this.modeLabel(mode) + '」当前没有时间槽。';
+      const steps = slots.reduce((n, s) => n + ((s.steps || []).length), 0);
+      return '确认清空「' + this.modeLabel(mode) + '」的全部 ' + slots.length +
+        ' 个时间槽（共 ' + steps + ' 个步骤）？清空后不可恢复。';
+    },
+
+    async confirmClearMode() {
+      if (this.pending.clearMode) return;
+      const mode = this.clearModeTargetMode || this.schedMode;
+      if (!mode) return;
+      this.pending.clearMode = true;
       try {
-        const res = await this.cmd('COPY_MODE', { sourceMode: source, targetMode: target }, true);
+        const res = await this.cmd('CLEAR_MODE', { mode }, true);
         if (this.lastCmdError) {
-          const msg = (this.lastCmdError && this.lastCmdError.message) || '通信失败';
-          this.toast('复制失败：' + msg);
+          this.toast('清空失败：' + ((this.lastCmdError && this.lastCmdError.message) || '通信失败'));
+          return;
+        }
+        if (res && (res.ok === false || res.error)) {
+          this.toast('清空失败：' + (res.error || '服务端拒绝'));
+          return;
+        }
+        const deleted = Number(res && res.deletedSlots != null ? res.deletedSlots : 0);
+        this.clearModeOpen = false;
+        await this.loadScheduleState();
+        this.toast(deleted > 0
+          ? ('已清空' + this.modeLabel(mode) + '：删除 ' + deleted + ' 个时间槽')
+          : (this.modeLabel(mode) + '没有时间槽'));
+      } finally {
+        this.pending.clearMode = false;
+      }
+    },
+
+    openBatchDeleteConfirm() {
+      if (!this.selectionMode || (this.selectedSlotIds || []).length === 0) return;
+      this.closeModeMenu();
+      this.batchDeleteOpen = true;
+    },
+
+    closeBatchDeleteConfirm() {
+      this.batchDeleteOpen = false;
+    },
+
+    batchDeleteConfirmText() {
+      const selected = this.selectedSlotsInSelectionMode();
+      const steps = selected.reduce((n, s) => n + ((s.steps || []).length), 0);
+      return '确认删除已选的 ' + selected.length + ' 个时间槽（共 ' + steps + ' 个步骤）？删除后不可恢复。';
+    },
+
+    async confirmBatchDeleteSlots() {
+      if (this.pending.batchDelete) return;
+      const mode = this.selectionMode || this.schedMode;
+      const selected = this.selectedSlotsInSelectionMode();
+      if (!mode || !selected.length) return;
+      const slotIds = selected.map((s) => Number(s.id));
+      this.pending.batchDelete = true;
+      try {
+        const res = await this.cmd('BATCH_DELETE_SLOTS', { mode, slotIds }, true);
+        if (this.lastCmdError) {
+          this.toast('删除失败：' + ((this.lastCmdError && this.lastCmdError.message) || '通信失败'));
+          return;
+        }
+        if (res && (res.ok === false || res.error)) {
+          this.toast('删除失败：' + (res.error || '服务端拒绝'));
+          return;
+        }
+        const deleted = Number(res && res.deletedSlots != null ? res.deletedSlots : slotIds.length);
+        this.batchDeleteOpen = false;
+        this.exitSelectionMode();
+        await this.loadScheduleState();
+        this.toast('已删除 ' + deleted + ' 个时间槽');
+      } finally {
+        this.pending.batchDelete = false;
+      }
+    },
+
+    bulkSourceLocked() {
+      return this.bulkCopyEntry !== 'import';
+    },
+
+    bulkTargetLocked() {
+      return this.bulkCopyEntry === 'import';
+    },
+
+    bulkSourceOptions() {
+      return this.scheduleModeList().filter((m) => m !== this.bulkCopyTarget);
+    },
+
+    bulkTargetOptions() {
+      return this.scheduleModeList().filter((m) => m !== this.bulkCopySource);
+    },
+
+    bulkSourceSlots() {
+      return this.slotsOfMode(this.bulkCopySource);
+    },
+
+    bulkTargetSlots() {
+      return this.slotsOfMode(this.bulkCopyTarget);
+    },
+
+    bulkTargetEmpty() {
+      return !this.bulkCopyTarget || this.bulkTargetSlots().length === 0;
+    },
+
+    bulkModeOptionLabel(mode) {
+      const count = this.slotsOfMode(mode).length;
+      return this.modeLabel(mode) + '（' + (count > 0 ? '已有 ' + count + ' 个时段' : '空') + '）';
+    },
+
+    isBulkSlotSelected(id) {
+      return (this.bulkCopySlotIds || []).map(Number).includes(Number(id));
+    },
+
+    toggleBulkSlotSelected(id) {
+      const num = Number(id);
+      const list = (this.bulkCopySlotIds || []).map(Number);
+      if (list.includes(num)) {
+        this.bulkCopySlotIds = list.filter((x) => x !== num);
+      } else {
+        this.bulkCopySlotIds = list.concat(num);
+      }
+    },
+
+    selectAllBulkSourceSlots() {
+      this.bulkCopySlotIds = this.bulkSourceSlots().map((s) => Number(s.id));
+    },
+
+    clearBulkSelectedSlots() {
+      this.bulkCopySlotIds = [];
+    },
+
+    selectBulkCopySource(mode) {
+      if (!mode || mode === this.bulkCopyTarget) return;
+      this.bulkCopySource = mode;
+      this.bulkCopySlotIds = this.slotsOfMode(mode).map((s) => Number(s.id));
+      this.bulkCopyConflictPolicy = 'SKIP';
+    },
+
+    selectBulkCopyTarget(mode) {
+      if (!mode || mode === this.bulkCopySource) return;
+      this.bulkCopyTarget = mode;
+      this.bulkCopyConflictPolicy = 'SKIP';
+    },
+
+    bulkSelectedSourceSlots() {
+      const ids = new Set((this.bulkCopySlotIds || []).map(Number));
+      return this.bulkSourceSlots().filter((s) => ids.has(Number(s.id)));
+    },
+
+    bulkAllSourceSelected() {
+      const source = this.bulkSourceSlots();
+      if (!source.length) return false;
+      const selected = this.bulkSelectedSourceSlots();
+      return selected.length === source.length;
+    },
+
+    bulkEffectiveStrategy() {
+      if (this.bulkTargetEmpty()) return 'OVERWRITE';
+      if (this.bulkCopyManualStrategy === 'MERGE' || this.bulkCopyManualStrategy === 'OVERWRITE') {
+        return this.bulkCopyManualStrategy;
+      }
+      return this.bulkAllSourceSelected() ? 'OVERWRITE' : 'MERGE';
+    },
+
+    bulkConflictTimes() {
+      if (this.bulkTargetEmpty()) return [];
+      const selected = this.bulkSelectedSourceSlots();
+      if (!selected.length) return [];
+      const targetKeys = new Set(this.bulkTargetSlots().map((s) => this.normalizeSlotTimeKey(s.startTime)));
+      const out = [];
+      selected.forEach((s) => {
+        const key = this.normalizeSlotTimeKey(s.startTime);
+        if (targetKeys.has(key) && !out.includes(key)) out.push(key);
+      });
+      return out.sort();
+    },
+
+    bulkShowConflictBlock() {
+      return !this.bulkTargetEmpty() &&
+        this.bulkEffectiveStrategy() === 'MERGE' &&
+        this.bulkConflictTimes().length > 0;
+    },
+
+    bulkEffectiveConflictPolicy() {
+      return this.bulkShowConflictBlock() ? this.bulkCopyConflictPolicy : 'SKIP';
+    },
+
+    bulkCopyWarningHint() {
+      if (this.bulkTargetEmpty()) return '';
+      if (this.bulkEffectiveStrategy() === 'OVERWRITE') return '将覆盖目标现有排课';
+      if (this.bulkShowConflictBlock() && this.bulkCopyConflictPolicy === 'REPLACE') return '将替换同时段原排课';
+      return '';
+    },
+
+    canConfirmBulkCopy() {
+      const selected = this.bulkSelectedSourceSlots();
+      return !this.isPending('bulkCopy') &&
+        selected.length > 0 &&
+        !!this.bulkCopySource &&
+        !!this.bulkCopyTarget &&
+        this.bulkCopySource !== this.bulkCopyTarget;
+    },
+
+    bulkCopySelectionSummary() {
+      const source = this.bulkSourceSlots();
+      const selected = this.bulkSelectedSourceSlots();
+      const preview = selected.slice(0, 4).map((s) => s.startTime).join('、') +
+        (selected.length > 4 ? '…' : '');
+      const base = '已选 ' + selected.length + ' / ' + source.length + ' 个时段';
+      return preview ? (base + '（' + preview + '）') : base;
+    },
+
+    async submitBulkCopy() {
+      if (this.pending.bulkCopy) return;
+      if (!this.canConfirmBulkCopy()) return;
+      const sourceMode = this.bulkCopySource;
+      const targetMode = this.bulkCopyTarget;
+      const selected = this.bulkSelectedSourceSlots();
+      if (!selected.length) return;
+      const slotIds = selected.map((s) => Number(s.id));
+      const strategy = this.bulkEffectiveStrategy();
+      const conflictPolicy = this.bulkEffectiveConflictPolicy();
+      const wasSelection = this.bulkCopyEntry === 'selected';
+      this.pending.bulkCopy = true;
+      try {
+        const res = await this.cmd('COPY_MODE', {
+          sourceMode,
+          targetMode,
+          slotIds,
+          strategy,
+          conflictPolicy
+        }, true);
+        if (this.lastCmdError) {
+          this.toast('复制失败：' + ((this.lastCmdError && this.lastCmdError.message) || '通信失败'));
           return;
         }
         if (res && (res.ok === false || res.error)) {
@@ -2823,17 +3180,32 @@ function xuntingApp() {
           this.toast('复制失败：设备未返回结果');
           return;
         }
-        this.closeCopyMode();
+        const fallbackCopied = res && res.slotIds
+          ? String(res.slotIds).split(',').filter((x) => x !== '').length
+          : slotIds.length;
+        const copiedSlots = res && res.copiedSlots != null ? Number(res.copiedSlots) : fallbackCopied;
+        const replacedSlots = res && res.replacedSlots != null ? Number(res.replacedSlots) : 0;
+        const appendedSlots = res && res.appendedSlots != null ? Number(res.appendedSlots) : 0;
+        const skippedSlots = res && res.skippedSlots != null ? Number(res.skippedSlots) : 0;
+        const copiedSteps = res && res.copiedSteps != null ? Number(res.copiedSteps) : 0;
+        const parts = [];
+        if (copiedSlots > 0) parts.push('复制 ' + copiedSlots + ' 个时间槽');
+        if (replacedSlots > 0) parts.push('替换 ' + replacedSlots + ' 个');
+        if (appendedSlots > 0) parts.push('追加 ' + appendedSlots + ' 个');
+        if (skippedSlots > 0) parts.push('跳过 ' + skippedSlots + ' 个');
+        this.closeBulkCopyDialog();
+        if (wasSelection) this.exitSelectionMode();
         await this.loadScheduleState();
-        this.schedModeInitialized = true;
-        this.schedMode = target;
-        this.toast('已从【' + this.modeLabel(source) + '】复制整套排课到【' + this.modeLabel(target) + '】');
+        this.toast(parts.length > 0
+          ? ('已复制排课：' + parts.join('，') + '（共 ' + copiedSteps + ' 个步骤）')
+          : ('已复制排课，无变化（共 ' + copiedSteps + ' 个步骤）'));
       } finally {
-        this.pending.copyMode = false;
+        this.pending.bulkCopy = false;
       }
     },
 
     switchScheduleMode(mode) {
+      if (this.selectionMode) return;
       this.modeMenuOpen = false;
       this.schedModeInitialized = true;
       if (this.modeLongPressTriggered) {
@@ -2858,7 +3230,7 @@ function xuntingApp() {
     },
 
     onModeContextMenu(mode) {
-      if (this.copyModeOpen) return;
+      if (this.bulkCopyOpen) return;
       this.modeLongPressTriggered = true;
       clearTimeout(this._modeLongPressClickTimer);
       this._modeLongPressClickTimer = setTimeout(() => {
@@ -2910,14 +3282,6 @@ function xuntingApp() {
         clearTimeout(this.modeLongPressTimer);
         this.modeLongPressTimer = null;
       }
-    },
-
-    closeCopyMode() {
-      this.copyModeOpen = false;
-      this.copyModeSource = '';
-      this.copyModeTarget = '';
-      this.copyModeStep = 'pick';
-      this.copyModePickRole = 'target';
     },
 
     planUsageCount(planId) {

@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=209" />
+  <link rel="stylesheet" href="css/style.css?v=210" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=209"></script>
-  <script src="js/transport.js?v=209"></script>
-  <script src="js/qr-decoder.js?v=209"></script>
-  <script src="js/app.js?v=209"></script>
+  <script src="js/crypto.js?v=210"></script>
+  <script src="js/transport.js?v=210"></script>
+  <script src="js/qr-decoder.js?v=210"></script>
+  <script src="js/app.js?v=210"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -370,7 +370,7 @@
     <!-- 模式标签与星期条：直接铺在页面浅灰背景上，不包白卡 -->
     <div class="sched-mode-bar">
       <div class="sched-mode-row">
-        <div class="segmented sched-mode-tabs">
+        <div class="segmented sched-mode-tabs" x-show="!selectionMode">
           <template x-for="m in ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM', 'LONG_HOLIDAY']" :key="m">
             <button type="button" class="sched-mode-tab"
                     :data-mode="m"
@@ -390,25 +390,35 @@
             </button>
           </template>
         </div>
-        <div class="sched-more-wrap" @click.outside="closeModeMenu()">
+        <div class="sched-select-bar" x-show="!!selectionMode">
+          <button type="button" class="sched-select-action" @click="exitSelectionMode()">取消</button>
+          <span class="sched-select-count" x-text="'已选 ' + selectedSlotIds.length + ' 个时段'"></span>
+          <button type="button" class="sched-select-action" @click="toggleSelectAllModeSlots()"
+                  x-text="allModeSlotsSelected() ? '取消全选' : '全选'"></button>
+        </div>
+        <div class="sched-more-wrap" x-show="!selectionMode" @click.outside="closeModeMenu()">
           <button type="button" class="sched-more-btn"
                   title="更多模式操作" aria-label="更多模式操作"
                   :aria-expanded="modeMenuOpen ? 'true' : 'false'"
                   @click="toggleModeMenu()">⋮</button>
           <div class="sched-more-menu" x-show="modeMenuOpen" :hidden="!modeMenuOpen" hidden>
-            <button type="button" class="sched-more-item" x-show="modeSlots().length > 0"
-                    @click="closeModeMenu(); openCopyModeFromCurrent()">复制当前模式排课</button>
-            <button type="button" class="sched-more-item" x-show="modeSlots().length === 0"
-                    @click="closeModeMenu(); openCopyModeFromEmpty()">从其他模式复制排课</button>
+            <button type="button" class="sched-more-item" :disabled="modeSlots().length === 0"
+                    @click="closeModeMenu(); enterSelectionMode()">批量选择…</button>
+            <button type="button" class="sched-more-item" :disabled="modeSlots().length === 0"
+                    @click="closeModeMenu(); openCopyModeFromCurrent()">复制到其他模式…</button>
+            <button type="button" class="sched-more-item"
+                    @click="closeModeMenu(); openCopyModeFromEmpty()">从其他模式导入…</button>
+            <button type="button" class="sched-more-item danger" :disabled="modeSlots().length === 0"
+                    @click="closeModeMenu(); openClearModeConfirm()">清空当前模式</button>
           </div>
         </div>
       </div>
 
-      <template x-if="schedMode === 'LONG_HOLIDAY'">
+      <template x-if="schedMode === 'LONG_HOLIDAY' && !selectionMode">
         <div class="sched-longholiday-line">打开上方「长假期」开关后将接管全周排课</div>
       </template>
 
-      <template x-if="schedMode !== 'LONG_HOLIDAY'">
+      <template x-if="schedMode !== 'LONG_HOLIDAY' && !selectionMode">
         <div class="col sched-weekly-wrap">
           <div class="weekday-grid sched-weekday-grid">
             <template x-for="(d, i) in ['一', '二', '三', '四', '五', '六', '日']" :key="'wd_' + i">
@@ -422,8 +432,8 @@
       </template>
     </div>
 
-    <!-- 当前模式空状态：零增高兜底入口，直接以当前空模式为目标打开跨模式复制弹窗 -->
-    <template x-if="modeSlots().length === 0">
+    <!-- 当前模式空状态：零增高兜底入口，直接以当前空模式为目标打开统一复制导入弹窗 -->
+    <template x-if="modeSlots().length === 0 && !selectionMode">
       <div class="card col sched-empty-card">
         <div class="small muted">当前模式「<span x-text="modeLabel(schedMode)"></span>」还没有时间槽；可长按上方模式标签复制，或直接点击下方按钮。</div>
         <button type="button" class="sm tonal" @click="openCopyModeFromEmpty()">从其他模式复制排课</button>
@@ -431,7 +441,21 @@
     </template>
 
     <template x-for="slot in modeSlots()" :key="'slot_' + slot.id">
-      <div class="card col slot-card">
+      <div class="card col slot-card"
+           :class="selectionMode ? (isSlotSelected(slot.id) ? 'slot-select-card selected' : 'slot-select-card') : ''"
+           @click="selectionMode ? toggleSlotSelected(slot.id) : null">
+        <div class="slot-select-row" x-show="selectionMode">
+          <input type="checkbox" class="slot-select-checkbox" :checked="isSlotSelected(slot.id)"
+                 @click.stop @change="toggleSlotSelected(slot.id)" aria-label="选择时间槽" />
+          <div class="slot-select-info flex-1">
+            <div class="slot-select-head">
+              <span class="slot-time" x-text="slot.startTime"></span>
+              <span class="slot-label" x-text="slot.label || '串播'"></span>
+            </div>
+            <div class="small muted" x-text="(slot.steps || []).length + ' 个步骤' + (slot.enabled === false ? ' · 已停用' : '')"></div>
+          </div>
+        </div>
+        <div class="slot-card-body col" x-show="!selectionMode">
         <div class="slot-head">
           <div class="slot-main" @click="openSlotEditor(slot)">
             <div class="row" style="gap:6px;min-width:0;">
@@ -525,10 +549,11 @@
           <button type="button" class="sm outline" style="flex:1" @click="addStep(slot)">添加步骤</button>
           <button type="button" class="sm tonal" style="flex:1" :disabled="isPending('startSlot_' + slot.id)" @click="startSlot(slot)" x-text="isPending('startSlot_' + slot.id) ? '启动中…' : '立即播放'"></button>
         </div>
+        </div>
       </div>
     </template>
 
-    <div class="card col">
+    <div class="card col" x-show="!selectionMode">
       <div class="small muted truncate" x-text="'添加到：' + modeLabel(schedMode)"></div>
       <div class="row slot-form-row">
         <button type="button" class="slot-form-control slot-time-trigger" @click="openSlotTimeWheel()" x-text="newSlotTime || '选择时间'"></button>
@@ -537,7 +562,7 @@
       </div>
     </div>
 
-    <div class="card col">
+    <div class="card col" x-show="!selectionMode">
       <div class="row between">
         <span class="section-title" x-text="'共享进度计划（' + scheduleState.plans.length + '）'"></span>
         <button class="sm tonal" @click="loadPlanFolders()">+ 新建计划</button>
@@ -972,36 +997,158 @@
       </div>
     </div>
 
-    <div class="modal-backdrop" x-show="copyModeOpen" :hidden="!copyModeOpen" hidden @click.self="closeCopyMode()" style="z-index:65;">
+    <!-- 清空当前模式确认 -->
+    <div class="modal-backdrop" x-show="clearModeOpen" :hidden="!clearModeOpen" hidden @click.self="closeClearModeConfirm()" style="z-index:66;">
       <div class="modal-sheet">
         <div class="row between">
-          <span class="modal-title" x-text="copyModeTitle()"></span>
-          <button class="sm outline" @click="closeCopyMode()">关闭</button>
+          <span class="modal-title">清空当前模式</span>
+          <button type="button" class="sm outline" @click="closeClearModeConfirm()">关闭</button>
         </div>
-        <template x-if="copyModeStep === 'pick'">
-          <div class="col" style="gap:8px;">
-            <div class="small muted"
-                 x-text="copyModePickRole === 'target' ? '选择要覆盖的目标模式（将清空其原有时间槽）：' : '选择要复制的源模式：'"></div>
-            <div class="action-sheet">
-              <template x-for="m in copyModePickOptions()" :key="'cm_' + m">
-                <button type="button" @click="selectCopyModeOption(m)" x-text="modeLabel(m)"></button>
+        <div class="small" x-text="clearModeConfirmText()"></div>
+        <div class="row" style="justify-content:flex-end;">
+          <button type="button" class="sm outline" @click="closeClearModeConfirm()">取消</button>
+          <button type="button" class="sm danger" :disabled="isPending('clearMode') || slotsOfMode(clearModeTargetMode).length === 0"
+                  @click="confirmClearMode()" x-text="isPending('clearMode') ? '清空中…' : '清空'"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 批量删除已选时间槽确认 -->
+    <div class="modal-backdrop" x-show="batchDeleteOpen" :hidden="!batchDeleteOpen" hidden @click.self="closeBatchDeleteConfirm()" style="z-index:66;">
+      <div class="modal-sheet">
+        <div class="row between">
+          <span class="modal-title">批量删除时间槽</span>
+          <button type="button" class="sm outline" @click="closeBatchDeleteConfirm()">关闭</button>
+        </div>
+        <div class="small" x-text="batchDeleteConfirmText()"></div>
+        <div class="row" style="justify-content:flex-end;">
+          <button type="button" class="sm outline" @click="closeBatchDeleteConfirm()">取消</button>
+          <button type="button" class="sm danger" :disabled="isPending('batchDelete') || selectedSlotIds.length === 0"
+                  @click="confirmBatchDeleteSlots()" x-text="isPending('batchDelete') ? '删除中…' : '删除'"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 统一复制配置弹窗（承接菜单/长按/右键/空态/批量选择全部复制入口） -->
+    <div class="modal-backdrop" x-show="bulkCopyOpen" :hidden="!bulkCopyOpen" hidden @click.self="closeBulkCopyDialog()" style="z-index:67;">
+      <div class="modal-sheet bulk-copy-sheet">
+        <div class="modal-header row between">
+          <span class="modal-title">复制排课</span>
+          <button type="button" class="sm outline" @click="closeBulkCopyDialog()">关闭</button>
+        </div>
+        <div class="bulk-copy-scroll">
+          <div class="bulk-section col">
+            <div class="section-title">来源与目标</div>
+            <div class="field">
+              <label x-text="'来源模式' + (bulkSourceLocked() ? '（锁定）' : '')"></label>
+              <template x-if="bulkSourceLocked()">
+                <div class="bulk-locked-mode" x-text="bulkModeOptionLabel(bulkCopySource)"></div>
               </template>
-              <button type="button" class="outline" x-show="(copyModeSource || copyModeTarget || schedMode) === 'CUSTOM'"
-                      @click="closeCopyMode(); openCustomRename()">重命名自定义模式</button>
+              <template x-if="!bulkSourceLocked()">
+                <div class="bulk-mode-chips">
+                  <template x-for="m in bulkSourceOptions()" :key="'bcs_' + m">
+                    <button type="button" class="chip bulk-mode-chip" :class="bulkCopySource === m ? 'active' : ''"
+                            @click="selectBulkCopySource(m)" x-text="bulkModeOptionLabel(m)"></button>
+                  </template>
+                </div>
+              </template>
+            </div>
+            <div class="field">
+              <label x-text="'目标模式' + (bulkTargetLocked() ? '（锁定）' : '')"></label>
+              <template x-if="bulkTargetLocked()">
+                <div class="bulk-locked-mode" x-text="bulkModeOptionLabel(bulkCopyTarget)"></div>
+              </template>
+              <template x-if="!bulkTargetLocked()">
+                <div class="bulk-mode-chips">
+                  <template x-for="m in bulkTargetOptions()" :key="'bct_' + m">
+                    <button type="button" class="chip bulk-mode-chip" :class="bulkCopyTarget === m ? 'active' : ''"
+                            @click="selectBulkCopyTarget(m)" x-text="bulkModeOptionLabel(m)"></button>
+                  </template>
+                </div>
+              </template>
             </div>
           </div>
-        </template>
-        <template x-if="copyModeStep === 'confirm'">
-          <div class="col" style="gap:8px;">
-            <div class="small bold" x-text="'源模式：【' + modeLabel(copyModeSource) + '】 → 目标模式：【' + modeLabel(copyModeTarget) + '】'"></div>
-            <div class="small muted">将清空目标模式原有时间槽并深拷贝源模式全部时间槽与步骤，不改动目标模式星期分配。</div>
-            <div class="row" style="justify-content:flex-end;">
-              <button type="button" class="sm outline" @click="copyModeStep = 'pick'">返回重选</button>
-              <button type="button" class="sm" :disabled="isPending('copyMode')" @click="doCopyMode(copyModeSource, copyModeTarget)"
-                      x-text="isPending('copyMode') ? '复制中…' : '确认覆盖复制'"></button>
-            </div>
+
+          <div class="bulk-section col">
+            <div class="section-title">要复制的时间槽</div>
+            <div class="small" x-text="bulkCopySelectionSummary()"></div>
+            <template x-if="bulkSourceSlots().length === 0">
+              <div class="small muted">源模式暂无可复制时间槽</div>
+            </template>
+            <template x-if="bulkSourceSlots().length > 0">
+              <div class="col" style="gap:6px;">
+                <div class="row between" style="gap:6px;">
+                  <button type="button" class="sm outline" @click="bulkCopySlotsExpanded = !bulkCopySlotsExpanded"
+                          x-text="bulkCopySlotsExpanded ? '收起列表' : '展开选择'"></button>
+                  <div class="row" x-show="bulkCopySlotsExpanded" style="gap:6px;">
+                    <button type="button" class="sm outline" @click="selectAllBulkSourceSlots()">全选</button>
+                    <button type="button" class="sm outline" @click="clearBulkSelectedSlots()">清空</button>
+                  </div>
+                </div>
+                <template x-if="bulkCopySlotsExpanded">
+                  <div class="bulk-slot-list">
+                    <template x-for="slot in bulkSourceSlots()" :key="'bcslot_' + slot.id">
+                      <label class="bulk-slot-row" :class="isBulkSlotSelected(slot.id) ? 'checked' : ''">
+                        <input type="checkbox" :checked="isBulkSlotSelected(slot.id)" @change="toggleBulkSlotSelected(slot.id)" />
+                        <span class="truncate flex-1" x-text="slot.startTime + (slot.label ? ' ' + slot.label : '')"></span>
+                        <span class="small muted nowrap" x-text="(slot.steps || []).length + ' 步'"></span>
+                      </label>
+                    </template>
+                  </div>
+                </template>
+              </div>
+            </template>
           </div>
-        </template>
+
+          <template x-if="!bulkTargetEmpty()">
+            <div class="bulk-section col">
+              <div class="section-title">写入方式</div>
+              <label class="bulk-radio-row" :class="bulkEffectiveStrategy() === 'MERGE' ? 'checked' : ''">
+                <input type="radio" name="bulkStrategy" value="MERGE" :checked="bulkEffectiveStrategy() === 'MERGE'"
+                       @change="bulkCopyManualStrategy = 'MERGE'" />
+                <span><b>合并到目标模式</b><span class="small muted">保留目标原有排课，仅按冲突策略合入</span></span>
+              </label>
+              <label class="bulk-radio-row" :class="bulkEffectiveStrategy() === 'OVERWRITE' ? 'checked' : ''">
+                <input type="radio" name="bulkStrategy" value="OVERWRITE" :checked="bulkEffectiveStrategy() === 'OVERWRITE'"
+                       @change="bulkCopyManualStrategy = 'OVERWRITE'" />
+                <span><b>覆盖目标模式</b><span class="small muted">清空目标原有排课后写入</span></span>
+              </label>
+            </div>
+          </template>
+
+          <template x-if="bulkShowConflictBlock()">
+            <div class="bulk-section col bulk-conflict-box">
+              <div class="small bold" style="color:var(--danger);"
+                   x-text="'检测到 ' + bulkConflictTimes().length + ' 个同时段冲突：' + bulkConflictTimes().join('、')"></div>
+              <label class="bulk-radio-row" :class="bulkCopyConflictPolicy === 'SKIP' ? 'checked' : ''">
+                <input type="radio" name="bulkConflict" value="SKIP" :checked="bulkCopyConflictPolicy === 'SKIP'"
+                       @change="bulkCopyConflictPolicy = 'SKIP'" />
+                <span><b>跳过同时段</b><span class="small muted">保留目标原时段不动</span></span>
+              </label>
+              <label class="bulk-radio-row" :class="bulkCopyConflictPolicy === 'REPLACE' ? 'checked' : ''">
+                <input type="radio" name="bulkConflict" value="REPLACE" :checked="bulkCopyConflictPolicy === 'REPLACE'"
+                       @change="bulkCopyConflictPolicy = 'REPLACE'" />
+                <span><b>替换同时段</b><span class="small muted">用源时段覆盖目标同时段</span></span>
+              </label>
+              <label class="bulk-radio-row" :class="bulkCopyConflictPolicy === 'APPEND_STEPS' ? 'checked' : ''">
+                <input type="radio" name="bulkConflict" value="APPEND_STEPS" :checked="bulkCopyConflictPolicy === 'APPEND_STEPS'"
+                       @change="bulkCopyConflictPolicy = 'APPEND_STEPS'" />
+                <span><b>追加步骤</b><span class="small muted">将源步骤追加到目标同时段末尾</span></span>
+              </label>
+            </div>
+          </template>
+        </div>
+        <div class="bulk-copy-footer">
+          <div class="small bulk-warning" x-show="!!bulkCopyWarningHint()" x-text="bulkCopyWarningHint()"></div>
+          <div class="row" style="justify-content:flex-end; gap:8px;">
+            <button type="button" class="sm outline" @click="closeBulkCopyDialog()">取消</button>
+            <button type="button" class="sm bulk-copy-confirm"
+                    :class="bulkCopyWarningHint() ? 'bulk-confirm-warning' : ''"
+                    :disabled="!canConfirmBulkCopy()"
+                    @click="submitBulkCopy()"
+                    x-text="isPending('bulkCopy') ? '复制中…' : ('确认复制 (' + bulkSelectedSourceSlots().length + ')')"></button>
+          </div>
+        </div>
       </div>
     </div>
   </main>
@@ -1525,8 +1672,8 @@
     </div>
   </main>
 
-  <!-- 底部 4 标签导航栏 -->
-  <nav class="bottom-nav">
+  <!-- 底部 4 标签导航栏（批量选择态时临时替换为选择操作栏） -->
+  <nav class="bottom-nav" x-show="!selectionMode">
     <div class="bottom-nav-inner">
       <button class="nav-item" :class="tab === 'player' ? 'active' : ''" @click="switchTab('player')">
         <span class="nav-icon">▶</span><span>播控首页</span>
@@ -1542,6 +1689,16 @@
       </button>
     </div>
   </nav>
+  <div class="bottom-nav selection-action-bar" x-show="!!selectionMode">
+    <div class="bottom-nav-inner selection-action-inner">
+      <button type="button" class="selection-action-btn primary"
+              :disabled="selectedSlotIds.length === 0 || isPending('bulkCopy') || isPending('batchDelete')"
+              @click="openCopyModeFromSelection()">复制到其他模式 (<span x-text="selectedSlotIds.length"></span>)</button>
+      <button type="button" class="selection-action-btn danger"
+              :disabled="selectedSlotIds.length === 0 || isPending('bulkCopy') || isPending('batchDelete')"
+              @click="openBatchDeleteConfirm()">删除 (<span x-text="selectedSlotIds.length"></span>)</button>
+    </div>
+  </div>
 
   <!-- 播放列表弹窗 -->
   <div class="modal-backdrop" style="z-index:78;" x-show="playlistOpen" :hidden="!playlistOpen" hidden @click.self="playlistOpen = false">
