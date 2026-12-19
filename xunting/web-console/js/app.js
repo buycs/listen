@@ -1171,7 +1171,7 @@ function xuntingApp() {
 
     deviceEnvShort() {
       switch (this._deviceEnvCode()) {
-        case 'HOME_WIFI': return '居家WiFi';
+        case 'HOME_WIFI': return '居家(WIFI)';
         case 'CELLULAR': return '外出(流量)';
         case 'OUTSIDE_WIFI': return '外出(Wi-Fi)';
         case 'WIFI_UNSET': return 'Wi-Fi(未设家)';
@@ -1233,7 +1233,7 @@ function xuntingApp() {
       if (subnet) parts.push(subnet);
       const detail = parts.length ? ` (${parts.join(' / ')})` : '';
       switch (env) {
-        case 'HOME_WIFI': return '居家WiFi' + detail;
+        case 'HOME_WIFI': return '居家(WIFI)' + detail;
         case 'OUTSIDE_WIFI': return '外出 · 外部Wi-Fi' + detail;
         case 'CELLULAR': return '外出 · 移动网络';
         case 'WIFI_UNSET': return 'Wi-Fi · 未设居家' + detail;

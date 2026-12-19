@@ -2043,7 +2043,7 @@
         <button type="button" class="sm outline" @click="cancelLanSwitchConfirm()">关闭</button>
       </div>
       <div class="col" style="gap:6px;">
-        <div class="small" x-show="lanSwitchConfirm.kind === 'MISMATCH'">检测到当前网络与播放端不一致（可能不在居家WiFi，或本机正开启代理/VPN），切到局域网可能导致页面无法打开，是否仍要切换？</div>
+        <div class="small" x-show="lanSwitchConfirm.kind === 'MISMATCH'">检测到当前网络与播放端不一致（可能不在居家(WIFI)，或本机正开启代理/VPN），切到局域网可能导致页面无法打开，是否仍要切换？</div>
         <div class="small" x-show="lanSwitchConfirm.kind === 'UNKNOWN'">当前无法检测外网环境，若确认已连接家中 Wi-Fi 可继续尝试直连</div>
         <div class="small muted truncate" x-show="lanSwitchConfirm.targetUrl" x-text="'目标地址：' + lanSwitchConfirm.targetUrl"></div>
       </div>
