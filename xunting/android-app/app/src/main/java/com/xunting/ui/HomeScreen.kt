@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -104,6 +105,7 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 private val timeFormatter = DateTimeFormatter.ofPattern("MM-dd HH:mm")
 private val homeDateFormatter = DateTimeFormatter.ofPattern("MM-dd")
@@ -336,13 +338,20 @@ fun HomeScreen(
                                     val roleTarget = role.dailyTargetMinutes.coerceIn(5, 600)
                                     val roleFraction = (roleTodayMin.toFloat() / roleTarget.toFloat()).coerceIn(0f, 1f)
                                     val roleColor = roleColorFromHex(role.colorHex)
+                                    val rolePercent = if (roleTarget > 0) {
+                                        ((roleTodayMin.toFloat() / roleTarget.toFloat()) * 100f).roundToInt()
+                                    } else {
+                                        0
+                                    }
                                     Column(
                                         modifier = Modifier
                                             .weight(1f)
                                             .clip(RoundedCornerShape(10.dp))
                                             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
                                             .clickable {
-                                                viewModel.showToast("${role.name} 今日已听 $roleTodayMin/$roleTarget 分钟")
+                                                viewModel.showToast(
+                                                    "${role.name} 今日已听 $roleTodayMin/$roleTarget 分钟，占比 $rolePercent% · 完整账本可在 Web 端查看"
+                                                )
                                             }
                                             // 角色格内部收紧：上下留白 4dp、名称与进度条间距 3dp（文字行高 16dp 不裁切）
                                             .padding(horizontal = 8.dp, vertical = 4.dp),
@@ -447,6 +456,7 @@ fun HomeScreen(
             val isValidTarget = parsedTarget != null && parsedTarget in 5..600
             AlertDialog(
                 onDismissRequest = { showDailyTargetDialog = false },
+                modifier = Modifier.imePadding(),
                 title = { Text("修改每日熏听目标") },
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

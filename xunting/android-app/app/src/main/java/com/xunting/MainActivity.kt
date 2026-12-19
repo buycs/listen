@@ -4,11 +4,13 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
 import androidx.core.content.ContextCompat
 import com.xunting.media.XuntingPlaybackService
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DateRange
@@ -110,7 +112,11 @@ private fun XuntingMainApp(viewModel: MainViewModel) {
         }
     }
 
+    // 一级 Tab 返回键：非播控首页先回首页；设置二级页的 BackHandler 在子页面中后注册，优先处理
+    BackHandler(enabled = selectedTab != 0) { selectedTab = 0 }
+
     Scaffold(
+        modifier = Modifier.imePadding(),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             NavigationBar {

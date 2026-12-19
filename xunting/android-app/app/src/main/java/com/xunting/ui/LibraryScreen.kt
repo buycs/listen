@@ -116,7 +116,7 @@ fun LibraryScreen(viewModel: MainViewModel) {
                 ) {
                     IconButton(
                         onClick = { viewModel.navigateUp() },
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(44.dp)
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
@@ -140,7 +140,7 @@ fun LibraryScreen(viewModel: MainViewModel) {
                     ) {
                         IconButton(
                             onClick = { viewModel.createPlanFromFolder(currentFolder) },
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(44.dp)
                         ) {
                             Icon(
                                 Icons.Default.AlarmAdd,
@@ -203,7 +203,7 @@ fun LibraryScreen(viewModel: MainViewModel) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -241,7 +241,7 @@ fun LibraryScreen(viewModel: MainViewModel) {
                             if (folder.isAlbum == 1) {
                                 IconButton(
                                     onClick = { viewModel.playFolder(folder.id) },
-                                    modifier = Modifier.size(38.dp)
+                                    modifier = Modifier.size(44.dp)
                                 ) {
                                     Icon(
                                         Icons.Default.PlayArrow,
@@ -253,7 +253,7 @@ fun LibraryScreen(viewModel: MainViewModel) {
                             }
                             IconButton(
                                 onClick = { viewModel.requestDeleteFolder(folder) },
-                                modifier = Modifier.size(38.dp)
+                                modifier = Modifier.size(44.dp)
                             ) {
                                 Icon(
                                     Icons.Default.Delete,
@@ -276,7 +276,7 @@ fun LibraryScreen(viewModel: MainViewModel) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Icon(
@@ -314,7 +314,7 @@ fun LibraryScreen(viewModel: MainViewModel) {
                             if (track.remotePath == null || track.localPath != null) {
                                 IconButton(
                                     onClick = { viewModel.requestDeleteTrack(track) },
-                                    modifier = Modifier.size(38.dp)
+                                    modifier = Modifier.size(44.dp)
                                 ) {
                                     Icon(
                                         Icons.Default.Delete,

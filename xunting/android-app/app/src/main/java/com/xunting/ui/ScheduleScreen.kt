@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -75,6 +76,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xunting.data.db.FolderEntity
@@ -1095,7 +1097,9 @@ private fun SlotIconActionChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
-    danger: Boolean = false
+    danger: Boolean = false,
+    touchWidth: Dp = 44.dp,
+    touchHeight: Dp = 44.dp
 ) {
     val bg = if (danger) {
         MaterialTheme.colorScheme.error.copy(alpha = 0.08f)
@@ -1109,18 +1113,24 @@ private fun SlotIconActionChip(
     }
     Box(
         modifier = Modifier
-            .size(30.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(bg)
+            .size(width = touchWidth, height = touchHeight)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = tint,
-            modifier = Modifier.size(16.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(bg),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = tint,
+                modifier = Modifier.size(16.dp)
+            )
+        }
     }
 }
 
@@ -1190,7 +1200,7 @@ private fun SlotCard(
                     }
                 }
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(0.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Switch(
@@ -1242,25 +1252,32 @@ private fun SlotCard(
                 Box(modifier = Modifier.fillMaxWidth()) {
                     if (barColors.isNotEmpty()) {
                         Box(modifier = Modifier.matchParentSize()) {
-                            Column(
+                            Box(
                                 modifier = Modifier
                                     .align(Alignment.CenterStart)
-                                    .padding(start = 4.dp, top = 6.dp, bottom = 6.dp)
-                                    .width(4.dp)
                                     .fillMaxHeight()
+                                    .width(12.dp)
                                     .clickable {
                                         if (boundRoles.isNotEmpty()) onShowStepRoles(boundRoles) else onEditStep(step)
-                                    },
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    }
                             ) {
-                                barColors.forEach { color ->
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(color)
-                                    )
+                                Column(
+                                    modifier = Modifier
+                                        .align(Alignment.CenterStart)
+                                        .padding(start = 4.dp, top = 6.dp, bottom = 6.dp)
+                                        .width(4.dp)
+                                        .fillMaxHeight(),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    barColors.forEach { color ->
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .background(color)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1271,19 +1288,24 @@ private fun SlotCard(
                             .padding(start = if (multiRoleEnabled) 12.dp else 0.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = "${index + 1}.",
-                            fontWeight = FontWeight.Bold,
+                        Box(
                             modifier = Modifier
-                                .width(22.dp)
+                                .width(26.dp)
+                                .heightIn(min = 44.dp)
                                 .then(
                                     if (boundRoles.isNotEmpty()) {
                                         Modifier.clickable { onShowStepRoles(boundRoles) }
                                     } else {
                                         Modifier
                                     }
-                                )
-                        )
+                                ),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = "${index + 1}.",
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -1291,7 +1313,7 @@ private fun SlotCard(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                horizontalArrangement = Arrangement.spacedBy(0.dp)
                             ) {
                                 Text(
                                     text = plan?.name ?: "（计划已删除）",
@@ -1303,28 +1325,38 @@ private fun SlotCard(
                                 SlotIconActionChip(
                                     icon = Icons.Default.PlayArrow,
                                     contentDescription = "试播此步骤",
-                                    onClick = { if (step.enabled) onPlayStep(step) }
+                                    onClick = { if (step.enabled) onPlayStep(step) },
+                                    touchWidth = 40.dp,
+                                    touchHeight = 44.dp
                                 )
                                 SlotIconActionChip(
                                     icon = Icons.Default.Tune,
                                     contentDescription = "步骤参数",
-                                    onClick = { onEditStep(step) }
+                                    onClick = { onEditStep(step) },
+                                    touchWidth = 40.dp,
+                                    touchHeight = 44.dp
                                 )
                                 SlotIconActionChip(
                                     icon = Icons.Default.ArrowUpward,
                                     contentDescription = "上移",
-                                    onClick = { onMoveStep(step.id, true) }
+                                    onClick = { onMoveStep(step.id, true) },
+                                    touchWidth = 40.dp,
+                                    touchHeight = 44.dp
                                 )
                                 SlotIconActionChip(
                                     icon = Icons.Default.ArrowDownward,
                                     contentDescription = "下移",
-                                    onClick = { onMoveStep(step.id, false) }
+                                    onClick = { onMoveStep(step.id, false) },
+                                    touchWidth = 40.dp,
+                                    touchHeight = 44.dp
                                 )
                                 SlotIconActionChip(
                                     icon = Icons.Default.Delete,
                                     contentDescription = "删除步骤",
                                     onClick = { onDeleteStep(step.id) },
-                                    danger = true
+                                    danger = true,
+                                    touchWidth = 40.dp,
+                                    touchHeight = 44.dp
                                 )
                             }
                             Row(
@@ -1441,7 +1473,7 @@ private fun PlanListCard(
                         IconButton(
                             onClick = { onAdvance(plan, -1) },
                             enabled = plan.cursorIndex > 0,
-                            modifier = Modifier.size(32.dp)
+                            modifier = Modifier.size(44.dp)
                         ) {
                             Icon(
                                 Icons.Default.ArrowBack,
@@ -1449,7 +1481,7 @@ private fun PlanListCard(
                                 modifier = Modifier.size(16.dp)
                             )
                         }
-                        IconButton(onClick = { onAdvance(plan, 1) }, modifier = Modifier.size(32.dp)) {
+                        IconButton(onClick = { onAdvance(plan, 1) }, modifier = Modifier.size(44.dp)) {
                             Icon(
                                 Icons.Default.ArrowForward,
                                 contentDescription = "下一集",
@@ -1457,7 +1489,7 @@ private fun PlanListCard(
                             )
                         }
                     }
-                    IconButton(onClick = { onDelete(plan) }, modifier = Modifier.size(32.dp)) {
+                    IconButton(onClick = { onDelete(plan) }, modifier = Modifier.size(44.dp)) {
                         Icon(
                             Icons.Default.Delete,
                             contentDescription = "删除计划",
@@ -1665,6 +1697,7 @@ private fun AddSlotDialog(
     var volumeEdit by remember { mutableStateOf<String?>(null) }
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.imePadding(),
         title = {
             Text(
                 if (initial == null) "添加时间槽（${modeLabel(mode, customModeName)}）"
@@ -2240,6 +2273,7 @@ private fun StepParamsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.imePadding(),
         title = { Text("步骤播放方式") },
         text = {
             Column(
@@ -2713,6 +2747,7 @@ private fun PlanEditorDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.imePadding(),
         title = { Text("计划设置") },
         text = {
             Column(

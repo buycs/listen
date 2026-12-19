@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -947,6 +948,7 @@ private fun FamilyScheduleSection(settings: AppSettings, viewModel: MainViewMode
         var draft by remember(settings.customModeName) { mutableStateOf(settings.customModeName) }
         AlertDialog(
             onDismissRequest = { showRenameCustomModeDialog = false },
+            modifier = Modifier.imePadding(),
             title = { Text("自定义排课模式名称") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
