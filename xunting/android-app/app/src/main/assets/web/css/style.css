@@ -2510,6 +2510,47 @@ input[type="range"]::-webkit-slider-thumb {
   padding: 0;
   margin-top: 2px;
 }
+/* 公共服务边界说明（极简淡色副文本）：居家局域网直连优先，公共免费节点不承诺 SLA */
+.pair-boundary-note {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+/* 连接与配对弹窗底部紧凑「关于」分组：Web 壳版本、开源协议与项目/反馈链接 */
+.about-group {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+}
+.about-group-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+  margin-bottom: 4px;
+}
+.about-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  line-height: 1.6;
+}
+.about-links {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+.about-links a {
+  color: var(--primary);
+  text-decoration: none;
+  font-weight: 600;
+}
+.about-sep { color: var(--border); }
 .pair-actions {
   display: flex;
   flex-direction: column;

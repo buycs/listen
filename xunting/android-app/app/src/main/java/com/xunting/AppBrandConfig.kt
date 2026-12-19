@@ -12,4 +12,16 @@ object AppBrandConfig {
 
     /** 公网控制页地址输入框占位提示：即内置默认地址，留空即使用 */
     const val PUBLIC_WEB_URL_PLACEHOLDER: String = DEFAULT_PUBLIC_WEB_BASE_URL
+
+    /** 轻量化静态版本清单（检查更新） */
+    const val VERSION_MANIFEST_URL: String = "$DEFAULT_PUBLIC_WEB_BASE_URL/version.json"
+
+    /** 开源协议名称 */
+    const val APP_LICENSE_NAME: String = "AGPL-3.0"
+
+    /** 项目主页、使用说明与问题反馈 */
+    const val PROJECT_HOME_URL: String = "https://github.com/buycs/listen"
+    const val PROJECT_README_URL: String = "https://github.com/buycs/listen#readme"
+    const val PROJECT_ISSUES_URL: String = "https://github.com/buycs/listen/issues"
+    const val PROJECT_RELEASES_URL: String = "https://github.com/buycs/listen/releases"
 }

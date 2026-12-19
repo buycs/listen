@@ -35,12 +35,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.xunting.media.HardwareKeyHandler
+import com.xunting.permissions.PermissionChecklistPolicy
 import com.xunting.ui.CloudLoginWebViewDialog
 import com.xunting.ui.HomeScreen
 import com.xunting.ui.LibraryScreen
 import com.xunting.ui.MainViewModel
+import com.xunting.ui.PermissionWizardDialog
 import com.xunting.ui.ScheduleScreen
 import com.xunting.ui.SettingsScreen
+import com.xunting.ui.rememberPermissionChecklistActionHandler
+import com.xunting.ui.toPermissionSnapshot
 import com.xunting.ui.theme.XuntingTheme
 
 class MainActivity : ComponentActivity() {
@@ -91,6 +95,12 @@ private fun XuntingMainApp(viewModel: MainViewModel) {
     val pendingRestore by viewModel.pendingRestoreDialog.collectAsState()
     val restoreBusy by viewModel.restoreBusy.collectAsState()
     val pendingCloudLogin by viewModel.pendingCloudLoginProvider.collectAsState()
+    val permissionWizardVisible by viewModel.permissionWizardVisible.collectAsState()
+    val keepAlive by viewModel.keepAliveStatus.collectAsState()
+    val permissionItems = remember(keepAlive) {
+        PermissionChecklistPolicy.evaluate(keepAlive.toPermissionSnapshot())
+    }
+    val onPermissionAction = rememberPermissionChecklistActionHandler(viewModel)
 
     LaunchedEffect(toastMsg) {
         val msg = toastMsg
@@ -156,6 +166,16 @@ private fun XuntingMainApp(viewModel: MainViewModel) {
             provider = provider,
             onDismiss = { viewModel.dismissCloudLogin() },
             onCredentialCaptured = { viewModel.onCloudCredentialCaptured(provider, it) }
+        )
+    }
+
+    // 首次全新安装且关键权限缺失时的轻量权限向导：可一键跳过，不强锁阻塞（外置备份恢复弹窗优先）
+    if (permissionWizardVisible && pendingRestore == null) {
+        PermissionWizardDialog(
+            items = permissionItems,
+            onAction = onPermissionAction,
+            onRefresh = { viewModel.refreshKeepAliveStatus() },
+            onDismiss = { viewModel.dismissPermissionWizard() }
         )
     }
 

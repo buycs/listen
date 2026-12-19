@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import com.xunting.AppBrandConfig
+import com.xunting.BuildConfig
 import com.xunting.data.prefs.AppSettings
 import com.xunting.media.BluetoothDeviceCategory
 import com.xunting.media.BluetoothPlaybackPolicy
@@ -96,8 +97,9 @@ private enum class SettingsSection(val title: String, val summary: String) {
     FAMILY_SCHEDULE("角色管理", "多孩角色与排课命名"),
     REMOTE("远程控制", "配对、MQTT、局域网"),
     STORAGE("网盘缓存", "网盘登录与缓存清理"),
-    KEEP_ALIVE("后台保活", "权限自检与系统保活"),
-    BACKUP("数据备份与恢复", "导出、分享与导入恢复")
+    KEEP_ALIVE("权限与保活体检", "权限自检与系统保活"),
+    BACKUP("数据备份与恢复", "导出、分享与导入恢复"),
+    ABOUT("关于", "版本、开源协议与更新")
 }
 
 @Composable
@@ -209,6 +211,7 @@ fun SettingsScreen(viewModel: MainViewModel, resetToRootSignal: Int = 0) {
                     )
                     SettingsSection.KEEP_ALIVE -> KeepAliveSection(keepAlive, context, viewModel, showInfo)
                     SettingsSection.BACKUP -> BackupRestoreSection(viewModel)
+                    SettingsSection.ABOUT -> AboutSection(viewModel)
                 }
             }
         }
@@ -235,12 +238,9 @@ private fun SettingsOverview(
     openListState: OpenListProcessState,
     onOpen: (SettingsSection) -> Unit
 ) {
-    val passedCount = listOf(
-        keepAlive.hasAllFilesAccess,
-        keepAlive.canScheduleExactAlarms,
-        keepAlive.ignoringBatteryOptimizations,
-        keepAlive.notificationsEnabled
-    ).count { it }
+    val permissionItems = remember(keepAlive) {
+        com.xunting.permissions.PermissionChecklistPolicy.evaluate(keepAlive.toPermissionSnapshot())
+    }
     val mqttSummary = when (mqttState.phase) {
         MqttConnPhase.CONNECTED -> "远程已连"
         MqttConnPhase.CONNECTING, MqttConnPhase.RECONNECTING -> "远程连接中"
@@ -305,8 +305,9 @@ private fun SettingsOverview(
         )
         SettingsEntryCard(
             title = SettingsSection.KEEP_ALIVE.title,
-            summary = "$passedCount/4 项已就绪",
-            status = if (passedCount == 4) "已完成" else "待处理",
+            summary = SettingsSection.KEEP_ALIVE.summary,
+            status = null,
+            rightStatus = com.xunting.permissions.PermissionChecklistPolicy.summaryText(permissionItems),
             onClick = { onOpen(SettingsSection.KEEP_ALIVE) }
         )
         SettingsEntryCard(
@@ -314,6 +315,12 @@ private fun SettingsOverview(
             summary = "本地导出 · 分享 · 导入恢复",
             status = null,
             onClick = { onOpen(SettingsSection.BACKUP) }
+        )
+        SettingsEntryCard(
+            title = SettingsSection.ABOUT.title,
+            summary = "版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · 开源协议与更新",
+            status = null,
+            onClick = { onOpen(SettingsSection.ABOUT) }
         )
     }
 }
@@ -323,7 +330,8 @@ private fun SettingsEntryCard(
     title: String,
     summary: String,
     status: String?,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    rightStatus: String? = null
 ) {
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Row(
@@ -368,6 +376,21 @@ private fun SettingsEntryCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (rightStatus != null) {
+                // 一级行右侧摘要：已就绪 / X 项待开启
+                Text(
+                    text = rightStatus,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (rightStatus == com.xunting.permissions.PermissionChecklistPolicy.SUMMARY_READY) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    },
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(end = 4.dp)
                 )
             }
             Icon(
@@ -1151,71 +1174,23 @@ private fun KeepAliveSection(
         "③ 开启系统勿扰模式并静音通知音，避免打断熏听。\n\n" +
         "部分机型路径：设置 → 电池 → 应用耗电管理 / 自启动管理。"
 
+    val permissionItems = remember(status) {
+        com.xunting.permissions.PermissionChecklistPolicy.evaluate(status.toPermissionSnapshot())
+    }
+    val onPermissionAction = rememberPermissionChecklistActionHandler(viewModel)
+
+    // 统一「权限与保活体检」清单卡片：状态点 + 简短文案 + 右侧操作按钮，随系统授权结果实时回刷
+    PermissionChecklistCard(
+        items = permissionItems,
+        onAction = onPermissionAction,
+        onRefresh = { viewModel.refreshKeepAliveStatus() }
+    )
+
     Card(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(XuntingDimens.CardPadding),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "权限自检",
-                    modifier = Modifier.weight(1f).padding(end = 12.dp),
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                OutlinedButton(
-                    onClick = { viewModel.refreshKeepAliveStatus() },
-                    modifier = Modifier.heightIn(min = 36.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        "重新检测",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            CheckItemRow(
-                title = "1. 所有文件访问权限",
-                passed = status.hasAllFilesAccess,
-                desc = "扫描本地曲库必需",
-                actionLabel = "去授权",
-                onClick = { KeepAliveHelper.openAllFilesPermission(context) }
-            )
-            CheckItemRow(
-                title = "2. 精准闹钟权限",
-                passed = status.canScheduleExactAlarms,
-                desc = "熄屏准点唤醒",
-                actionLabel = "去授权",
-                onClick = { KeepAliveHelper.openExactAlarmPermission(context) }
-            )
-            CheckItemRow(
-                title = "3. 电池优化白名单",
-                passed = status.ignoringBatteryOptimizations,
-                desc = "防夜间休眠杀后台",
-                actionLabel = "去豁免",
-                onClick = { KeepAliveHelper.requestIgnoreBatteryOptimizations(context) }
-            )
-            CheckItemRow(
-                title = "4. 通知栏常驻权限",
-                passed = status.notificationsEnabled,
-                desc = "常驻状态强化保活",
-                actionLabel = "去开启",
-                onClick = { KeepAliveHelper.openNotificationSettings(context) }
-            )
-
-            HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp))
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -2176,6 +2151,14 @@ private fun RemoteSection(
             }
         }
     }
+
+    // 公共服务边界说明（极简淡色副文本）：居家局域网直连优先；公共免费节点不作 SLA 承诺，可切自建节点
+    Text(
+        text = "居家局域网直连优先；公共免费远程节点仅供个人家用轻量远控，不保证 100% 永久可用（SLA）。如需长期高可用，可在上方「远程高级设置」中切换为自建 MQTT 节点。",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.75f),
+        modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+    )
 }
 
 // ==================== 网盘与缓存 ====================
@@ -2648,67 +2631,6 @@ private fun InfoHelpButton(
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(16.dp)
         )
-    }
-}
-
-@Composable
-private fun CheckItemRow(
-    title: String,
-    passed: Boolean,
-    desc: String,
-    actionLabel: String,
-    onClick: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 52.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 12.dp, top = 4.dp, bottom = 4.dp)
-        ) {
-            Text(
-                text = (if (passed) "✅ " else "⚠️ ") + title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = desc,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        if (!passed) {
-            Button(
-                onClick = onClick,
-                modifier = Modifier.heightIn(min = 36.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-            ) {
-                Text(
-                    actionLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        } else {
-            Text(
-                text = "已就绪",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
     }
 }
 

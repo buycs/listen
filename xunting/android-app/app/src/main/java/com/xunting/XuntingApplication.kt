@@ -44,6 +44,15 @@ class XuntingApplication : Application() {
 
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
+    /**
+     * 本次进程启动是否为全新安装后的首次启动：
+     * 在任何 DataStore 写入之前判断 `xunting_prefs.preferences_pb` 是否已存在——不存在即全新安装，
+     * 覆盖升级 / 普通重启都会保留该文件，用于「首次启动权限向导」只对全新安装弹一次。
+     */
+    @Volatile
+    var isFreshInstallAtLaunch: Boolean = false
+        private set
+
     lateinit var database: XuntingDatabase
         private set
     lateinit var preferences: XuntingPreferences
@@ -87,6 +96,10 @@ class XuntingApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // 必须在任何 DataStore 写入之前判断，用于区分「全新安装」与「老用户覆盖升级」
+        isFreshInstallAtLaunch = runCatching {
+            !java.io.File(filesDir, "datastore/xunting_prefs.preferences_pb").exists()
+        }.getOrDefault(false)
         database = XuntingDatabase.getInstance(this)
         preferences = XuntingPreferences(this)
         mediaScanner = LocalMediaScanner(database, appScope)

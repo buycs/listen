@@ -11,8 +11,12 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.xunting.AppBrandConfig
 import com.xunting.BuildConfig
 import com.xunting.XuntingApplication
+import com.xunting.permissions.PermissionChecklistPolicy
+import com.xunting.update.AppUpdateChecker
+import com.xunting.update.UpdateCheckUiState
 import com.xunting.data.db.BackupPayloadCodec
 import com.xunting.data.db.BackupRestorePreview
 import com.xunting.data.db.CloudSourceEntity
@@ -241,6 +245,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val keepAliveStatus: StateFlow<KeepAliveStatus> = _keepAliveStatus.asStateFlow()
     private var lastCanScheduleExactAlarms: Boolean = _keepAliveStatus.value.canScheduleExactAlarms
 
+    // 首次全新安装且关键权限缺失时弹出一次的轻量权限向导（可选择跳过，不强锁）
+    private val _permissionWizardVisible = MutableStateFlow(false)
+    val permissionWizardVisible: StateFlow<Boolean> = _permissionWizardVisible.asStateFlow()
+
+    // 「关于 → 检查更新」状态：仅手动点击触发，网络失败/离线只给出友好提示
+    private val _updateCheckState = MutableStateFlow<UpdateCheckUiState>(UpdateCheckUiState.Idle)
+    val updateCheckState: StateFlow<UpdateCheckUiState> = _updateCheckState.asStateFlow()
+
     private val _bondedBtDevices = MutableStateFlow<List<TrackedBluetoothDevice>>(emptyList())
     val bluetoothAudioDevices: StateFlow<List<BluetoothAudioDeviceUiItem>> = combine(
         _bondedBtDevices,
@@ -350,6 +362,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { app.preferences.ensurePin() }
         }
+        maybeShowPermissionWizardOnFirstRun()
         viewModelScope.launch(Dispatchers.IO) {
             app.slotScheduler.scheduleNext()
         }
@@ -442,6 +455,67 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { app.slotScheduler.scheduleNext() }
             }
+        }
+    }
+
+    /**
+     * 首次全新安装启动时检查关键权限：
+     * - 全新安装且存在关键权限缺失 → 弹出一次轻量向导；
+     * - 老用户覆盖升级（或关键权限已齐）→ 不打扰，直接标记已处理；
+     * - 用户点击「跳过，稍后在设置里处理」或「完成」后不再自动弹出，设置内可随时复查。
+     */
+    private fun maybeShowPermissionWizardOnFirstRun() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                if (app.preferences.isPermissionWizardHandled()) return@runCatching
+                if (!app.isFreshInstallAtLaunch) {
+                    app.preferences.setPermissionWizardHandled(true)
+                    return@runCatching
+                }
+                val latest = KeepAliveHelper.inspectStatus(app)
+                _keepAliveStatus.value = latest
+                val items = PermissionChecklistPolicy.evaluate(latest.toPermissionSnapshot())
+                if (PermissionChecklistPolicy.missingRequiredCount(items) == 0) {
+                    app.preferences.setPermissionWizardHandled(true)
+                } else {
+                    _permissionWizardVisible.value = true
+                }
+            }
+        }
+    }
+
+    fun dismissPermissionWizard() {
+        _permissionWizardVisible.value = false
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.preferences.setPermissionWizardHandled(true) }
+        }
+    }
+
+    /** 手动检查更新：拉取 version.json 对比 versionCode；网络异常 / 清单异常只返回友好失败结果，绝不崩溃 */
+    fun checkAppUpdate() {
+        if (_updateCheckState.value is UpdateCheckUiState.Checking) return
+        _updateCheckState.value = UpdateCheckUiState.Checking
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = AppUpdateChecker.checkWithFetch(BuildConfig.VERSION_CODE) {
+                fetchVersionManifestJson()
+            }
+            _updateCheckState.value = UpdateCheckUiState.Done(result)
+        }
+    }
+
+    private fun fetchVersionManifestJson(): String? {
+        val client = okhttp3.OkHttpClient.Builder()
+            .connectTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
+            .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+        val request = okhttp3.Request.Builder()
+            .url(AppBrandConfig.VERSION_MANIFEST_URL)
+            .header("Cache-Control", "no-cache")
+            .build()
+        client.newCall(request).execute().use { resp ->
+            if (!resp.isSuccessful) return null
+            return resp.body?.string()
         }
     }
 

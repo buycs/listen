@@ -227,6 +227,8 @@ class XuntingPreferences(private val context: Context) {
         val SPEAKER_BOOST_LEVEL = stringPreferencesKey("speaker_boost_level")
         // 重装恢复决策标记：卸载重装后自动回到 false，防止首次启动空库覆写外置共享备份
         val AUTO_BACKUP_RESTORE_RESOLVED = booleanPreferencesKey("auto_backup_restore_resolved")
+        // 首次启动权限与保活体检向导是否已处理（跳过或完成）：只弹一次，不反复打扰
+        val PERMISSION_WIZARD_HANDLED = booleanPreferencesKey("permission_wizard_handled")
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -699,6 +701,13 @@ class XuntingPreferences(private val context: Context) {
 
     suspend fun setAutoBackupRestoreResolved(resolved: Boolean) {
         context.xuntingDataStore.edit { it[Keys.AUTO_BACKUP_RESTORE_RESOLVED] = resolved }
+    }
+
+    suspend fun isPermissionWizardHandled(): Boolean =
+        context.xuntingDataStore.data.first()[Keys.PERMISSION_WIZARD_HANDLED] ?: false
+
+    suspend fun setPermissionWizardHandled(handled: Boolean) {
+        context.xuntingDataStore.edit { it[Keys.PERMISSION_WIZARD_HANDLED] = handled }
     }
 
     /** 导出 DataStore 中需要随备份保留的用户配置与实时播放状态 */

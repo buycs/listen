@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=205" />
+  <link rel="stylesheet" href="css/style.css?v=206" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=205"></script>
-  <script src="js/transport.js?v=205"></script>
-  <script src="js/qr-decoder.js?v=205"></script>
-  <script src="js/app.js?v=205"></script>
+  <script src="js/crypto.js?v=206"></script>
+  <script src="js/transport.js?v=206"></script>
+  <script src="js/qr-decoder.js?v=206"></script>
+  <script src="js/app.js?v=206"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -2031,6 +2031,18 @@
         </div>
 
         <div class="pair-tip">日常建议只将远程控制网址添加到主屏幕，在家与外出均可直接使用。</div>
+        <!-- 公共服务边界兜底说明：居家局域网直连优先；公共免费节点不承诺 SLA，可切自建节点 -->
+        <div class="pair-boundary-note">居家局域网直连优先；公共免费远程节点仅供个人家用轻量远控，不保证 100% 永久可用（SLA），如需长期高可用可在播放端「远程控制 → 远程高级设置」切换为自建 MQTT 节点。</div>
+        <div class="about-group">
+          <div class="about-group-title">关于</div>
+          <div class="about-line"><span>Web 壳版本</span><span x-text="webShellVersion"></span></div>
+          <div class="about-line"><span>开源协议</span><span>AGPL-3.0</span></div>
+          <div class="about-links">
+            <a href="https://github.com/buycs/listen" target="_blank" rel="noopener noreferrer">项目主页</a>
+            <span class="about-sep">·</span>
+            <a href="https://github.com/buycs/listen/issues" target="_blank" rel="noopener noreferrer">问题反馈</a>
+          </div>
+        </div>
       </div>
     </div>
   </div>

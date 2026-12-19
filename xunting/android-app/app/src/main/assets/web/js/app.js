@@ -3,6 +3,8 @@
  */
 function xuntingApp() {
   return {
+    // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
+    webShellVersion: 'v206',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');

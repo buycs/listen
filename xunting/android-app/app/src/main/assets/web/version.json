@@ -1,0 +1,11 @@
+{
+  "latestVersionCode": 9,
+  "latestVersionName": "1.0.5",
+  "releaseNotes": [
+    "新增首次启动「权限与保活体检」向导，设置内可随时复查权限状态",
+    "新增「关于」页面：版本信息、开源协议、项目链接与手动检查更新",
+    "新增第三方开源声明与仓库开源协议、使用说明文档",
+    "播控与排课页布局更紧凑，自动备份增加异常保护，默认公网地址开箱可用"
+  ],
+  "downloadUrl": "https://github.com/buycs/listen/releases"
+}

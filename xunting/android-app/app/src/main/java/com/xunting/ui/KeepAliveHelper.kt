@@ -1,21 +1,39 @@
 package com.xunting.ui
 
+import android.Manifest
 import android.app.AlarmManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.xunting.permissions.PermissionSnapshot
 
 data class KeepAliveStatus(
     val hasAllFilesAccess: Boolean,
     val canScheduleExactAlarms: Boolean,
     val ignoringBatteryOptimizations: Boolean,
-    val notificationsEnabled: Boolean
+    val notificationsEnabled: Boolean,
+    val hasReadMediaAudio: Boolean = false,
+    val hasLegacyStoragePermission: Boolean = false,
+    val sdkInt: Int = Build.VERSION.SDK_INT
+)
+
+/** 转为纯 JVM 权限体检快照，供 PermissionChecklistPolicy 按 API 分策略计算 */
+fun KeepAliveStatus.toPermissionSnapshot(): PermissionSnapshot = PermissionSnapshot(
+    sdkInt = sdkInt,
+    hasAllFilesAccess = hasAllFilesAccess,
+    hasReadMediaAudio = hasReadMediaAudio,
+    hasLegacyStoragePermission = hasLegacyStoragePermission,
+    notificationsEnabled = notificationsEnabled,
+    ignoringBatteryOptimizations = ignoringBatteryOptimizations,
+    canScheduleExactAlarms = canScheduleExactAlarms
 )
 
 /**
@@ -29,6 +47,26 @@ object KeepAliveHelper {
         } else {
             true
         }
+    }
+
+    /** Android 13+ 媒体音频读取权限（READ_MEDIA_AUDIO） */
+    fun hasReadMediaAudioPermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_AUDIO) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    /** Android 12 及以下的传统存储权限（READ_EXTERNAL_STORAGE，Android 10 及以下还需 WRITE） */
+    fun hasLegacyStoragePermission(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return false
+        val readGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+            PackageManager.PERMISSION_GRANTED
+        if (!readGranted) return false
+        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
+            return ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+        return true
     }
 
     fun inspectStatus(context: Context): KeepAliveStatus {
@@ -47,7 +85,10 @@ object KeepAliveHelper {
             hasAllFilesAccess = hasStorage,
             canScheduleExactAlarms = canExact,
             ignoringBatteryOptimizations = ignoringBattery,
-            notificationsEnabled = notificationsOn
+            notificationsEnabled = notificationsOn,
+            hasReadMediaAudio = hasReadMediaAudioPermission(context),
+            hasLegacyStoragePermission = hasLegacyStoragePermission(context),
+            sdkInt = Build.VERSION.SDK_INT
         )
     }
 
