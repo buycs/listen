@@ -1,12 +1,13 @@
 {
-  "latestVersionCode": 12,
-  "latestVersionName": "1.0.8",
+  "latestVersionCode": 13,
+  "latestVersionName": "1.0.9",
   "releaseNotes": [
-    "修复私有 EMQX 配置在「居家 ↔ 外出」切换后回退旧公共节点及账号密码丢失问题",
-    "Android 端 JSON 导入私有 EMQX 时显式切换私有模式，统一私有节点校验与 12 位非敏感配对指纹",
-    "局域网直连页依据设备模式/指纹自动清理过期缓存，切换外出仅携带已证实新鲜的配置，无 PIN 时安全沿用远端私有配置",
-    "Web 壳升级 v211：强化 #cfg= 私有配置完整性校验与合并保护，残缺载荷不再覆盖已有凭据",
-    "既有排课、播放引擎、Room 表结构、备份格式 v3 与远程协议保持兼容"
+    "默认公网远控地址切换为免代理 https://listen.xtbox.top（Web 壳升至 v219），旧 workers.dev 默认地址与浏览器本地缓存自动平滑迁移，自定义自建域名保持不变",
+    "局域网直连支持设备本地新建目录与居家流式上传（默认归档到「手动推送」），上传接口启用严格 PIN 鉴权并区分可达/认证状态显示",
+    "OpenList v4.2.10 全新安装零配置自举，增加 429 防护与一键重启恢复；新增应用内全屏 5244 管理页，避免切后台被系统冻结",
+    "百度网盘/夸克网盘居中扫码登录并自动挂载；Android 11+ 权限向导与本地资源库三档空态引导",
+    "备份导出/分享双入口并适配 ColorOS 文件管理；资源库支持侧滑逐级返回与返回上级行",
+    "升级后保留既有排课、播控、下载引擎、双仓库隔离与 MQTT 远程协议兼容"
   ],
-  "downloadUrl": "https://github.com/buycs/listen/releases"
+  "downloadUrl": "https://github.com/buycs/listen/releases/tag/v1.0.9"
 }

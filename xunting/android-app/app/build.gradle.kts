@@ -42,8 +42,8 @@ android {
         applicationId = "com.xunting"
         minSdk = 26
         targetSdk = 34
-        versionCode = 12
-        versionName = "1.0.8"
+        versionCode = 13
+        versionName = "1.0.9"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -64,7 +64,7 @@ android {
     }
 
     // ABI 分包：分别产出 arm64-v8a 与 armeabi-v7a 两个独立 Release APK，不生成超大 universal 包。
-    // 不加 versionCode 偏移：双包保持同一 versionCode（12），确保 version.json 检查更新双架构一致。
+    // 不加 versionCode 偏移：双包保持同一 versionCode（13），确保 version.json 检查更新双架构一致。
     splits {
         abi {
             isEnable = true
