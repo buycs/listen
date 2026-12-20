@@ -23,7 +23,7 @@ class SettingsFormValidatorsTest {
     fun `public web url allows blank reset and requires http scheme`() {
         assertNull(SettingsFormValidators.validatePublicWebUrl(""))
         assertNull(SettingsFormValidators.validatePublicWebUrl("   "))
-        assertNull(SettingsFormValidators.validatePublicWebUrl("https://listen.xunting.workers.dev"))
+        assertNull(SettingsFormValidators.validatePublicWebUrl("https://listen.xtbox.top"))
         assertNull(SettingsFormValidators.validatePublicWebUrl("http://192.168.1.10:8080"))
         assertNotNull(SettingsFormValidators.validatePublicWebUrl("listen.example.com"))
         assertNotNull(SettingsFormValidators.validatePublicWebUrl("ftp://example.com"))

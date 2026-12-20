@@ -101,7 +101,7 @@ assert.ok(js.includes('_recordLibraryHistoryEntry') && js.includes("addEventList
 assert.ok(css.includes('.lib-up-row') && css.includes('.lib-up-main') && css.includes('.lib-up-target'), '返回上一级整行热区样式缺失');
 
 // 6. 版本号
-assert.ok(html.includes('?v=218') && sw.includes('xunting-shell-v218') && js.includes("webShellVersion: 'v218'"), 'Web 壳版本未升级至 v218');
+assert.ok(html.includes('?v=219') && sw.includes('xunting-shell-v219') && js.includes("webShellVersion: 'v219'"), 'Web 壳版本未升级至 v219');
 
 // 7. 设备本地新建目录 / 上传入口（v218）
 assert.ok(html.includes('+ 新建目录') && html.includes('↑ 上传'), '设备本地顶栏缺少新建目录/上传按钮');

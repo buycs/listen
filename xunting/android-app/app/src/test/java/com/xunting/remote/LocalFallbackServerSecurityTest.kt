@@ -202,4 +202,66 @@ class LocalFallbackServerSecurityTest {
         assertEquals(lanUrl, decoded.lan)
         assertEquals(MqttNodePool.MODE_POOL, decoded.m)
     }
+
+    @Test
+    fun `legacy workers dev public url in settings is migrated for info and pairing`() {
+        val legacySettings = unconfiguredPoolSettings().copy(
+            publicWebBaseUrl = "https://listen.xunting.workers.dev/"
+        )
+        val infoDto = LocalFallbackServer.buildSafeInfo(legacySettings, legacySettings.deviceId, lanUrl)
+        assertEquals(builtInDefault, infoDto.remoteUrl)
+        assertEquals(builtInDefault, infoDto.publicWebUrl)
+
+        val (authorized, resp) = LocalFallbackServer.resolvePairingResponse(
+            rawBody = """{"pin":"2468"}""",
+            settings = legacySettings,
+            deviceId = legacySettings.deviceId,
+            aesKey = sampleAesKey,
+            lanUrl = lanUrl
+        )
+        assertTrue(authorized)
+        assertEquals(builtInDefault, resp.remoteUrl)
+        assertTrue(resp.pairingUrl.startsWith("$builtInDefault/#cfg="))
+    }
+
+    @Test
+    fun `cors allows new default legacy default and configured custom origin only`() {
+        val configured = "https://remote.example.com"
+        // 新默认公网页（含尾斜杠/大小写）允许跨域
+        assertEquals(
+            "https://listen.xtbox.top",
+            LocalFallbackServer.resolveAllowedCorsOrigin(
+                "https://listen.xtbox.top", configured
+            )
+        )
+        assertEquals(
+            "https://listen.xtbox.top",
+            LocalFallbackServer.resolveAllowedCorsOrigin(
+                "HTTPS://LISTEN.XTBOX.TOP/", ""
+            )
+        )
+        // 历史默认 workers.dev 在升级过渡期仍允许
+        assertEquals(
+            "https://listen.xunting.workers.dev",
+            LocalFallbackServer.resolveAllowedCorsOrigin(
+                "https://listen.xunting.workers.dev", configured
+            )
+        )
+        // 用户自定义公网页 Origin 允许
+        assertEquals(
+            "https://remote.example.com",
+            LocalFallbackServer.resolveAllowedCorsOrigin(
+                "https://remote.example.com", "https://remote.example.com/console"
+            )
+        )
+        // 未配置时未知 Origin、空 Origin 一律拒绝
+        assertEquals(
+            null,
+            LocalFallbackServer.resolveAllowedCorsOrigin("https://evil.example.com", configured)
+        )
+        assertEquals(null, LocalFallbackServer.resolveAllowedCorsOrigin(null, configured))
+        assertEquals(null, LocalFallbackServer.resolveAllowedCorsOrigin("", configured))
+        assertEquals(null, LocalFallbackServer.resolveAllowedCorsOrigin("null", configured))
+        assertEquals(null, LocalFallbackServer.resolveAllowedCorsOrigin("http://listen.xtbox.top", configured))
+    }
 }

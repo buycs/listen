@@ -188,16 +188,16 @@ class DeviceTelemetryProtocolCompatTest {
     fun `status health carries effective remote url and legacy json without it decodes to empty`() {
         val base = baseSnapshot()
         val original = base.copy(
-            health = base.health.copy(remoteUrl = "https://listen.xunting.workers.dev")
+            health = base.health.copy(remoteUrl = "https://listen.xtbox.top")
         )
         val encoded = json.encodeToString(original)
         val health = json.parseToJsonElement(encoded).jsonObject["health"]!!.jsonObject
-        assertEquals("https://listen.xunting.workers.dev", health["remoteUrl"]?.jsonPrimitive?.content)
+        assertEquals("https://listen.xtbox.top", health["remoteUrl"]?.jsonPrimitive?.content)
         assertEquals(original, json.decodeFromString<StatusSnapshot>(encoded))
 
         // 旧版 App 的状态报文没有 remoteUrl：解码为空串，由 Web 端沿用内置默认公网地址
         val legacy = json.decodeFromString<StatusSnapshot>(
-            encoded.replace(",\"remoteUrl\":\"https://listen.xunting.workers.dev\"", "")
+            encoded.replace(",\"remoteUrl\":\"https://listen.xtbox.top\"", "")
         )
         assertEquals("", legacy.health.remoteUrl)
         assertEquals("", base.health.remoteUrl)

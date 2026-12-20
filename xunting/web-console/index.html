@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=218" />
+  <link rel="stylesheet" href="css/style.css?v=219" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=218"></script>
-  <script src="js/transport.js?v=218"></script>
-  <script src="js/qr-decoder.js?v=218"></script>
-  <script src="js/app.js?v=218"></script>
+  <script src="js/crypto.js?v=219"></script>
+  <script src="js/transport.js?v=219"></script>
+  <script src="js/qr-decoder.js?v=219"></script>
+  <script src="js/app.js?v=219"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -2433,7 +2433,7 @@
           </div>
           <div class="form-grid-2">
             <div class="field"><label>局域网直连地址</label><input type="text" x-model="pairForm.lan" placeholder="http://192.168.x.x:8080" /></div>
-            <div class="field"><label>远程控制地址（可改为自建）</label><input type="text" x-model="pairForm.pub" placeholder="https://listen.xunting.workers.dev" /></div>
+            <div class="field"><label>远程控制地址（可改为自建）</label><input type="text" x-model="pairForm.pub" placeholder="https://listen.xtbox.top" /></div>
           </div>
           <button type="button" class="sm" :disabled="isPending('pairSave')" @click="savePairingAndConnect()"
                   x-text="isPending('pairSave') ? '连接中…' : '保存并连接播放端'"></button>

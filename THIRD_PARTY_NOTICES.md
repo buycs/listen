@@ -59,7 +59,7 @@ GPLv3 与 AGPLv3 依 AGPLv3 第 13 条互相兼容，Apache-2.0 与 GPLv3/AGPLv3
 ## 外部公共服务（非随包分发）
 
 - **EMQX 公共 MQTT 节点**（`broker-cn.emqx.io` / `broker.emqx.io`）：由 EMQX 提供的免费公共测试服务，仅供个人家用轻量远控，不提供 SLA 可用性保证；可随时在应用「系统设置 → 远程控制 → 远程高级设置」切换为自建 MQTT 节点。
-- **默认公网控制页**（`https://listen.xunting.workers.dev`）：Cloudflare 托管的静态页面入口，仅为默认便捷地址，不承诺永久可用。
+- **默认公网控制页**（`https://listen.xtbox.top`）：静态页面入口，仅为默认便捷地址，不承诺永久可用。
 
 ## 许可证全文参考
 

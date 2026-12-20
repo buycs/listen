@@ -14,7 +14,7 @@ const vm = require('vm');
 
 const webDir = path.resolve(__dirname, '..');
 const LAN_ORIGIN = 'http://192.168.1.50:8080';
-const REMOTE_ORIGIN = 'https://listen.xunting.workers.dev';
+const REMOTE_ORIGIN = 'https://listen.xtbox.top';
 const PRIVATE_KEY = Buffer.alloc(32, 1).toString('base64');
 const OLD_POOL_KEY = Buffer.alloc(32, 2).toString('base64');
 const DEVICE_REV = 'a1b2c3d4e5f6';

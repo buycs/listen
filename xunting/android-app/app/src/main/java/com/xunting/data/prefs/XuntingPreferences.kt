@@ -125,6 +125,7 @@ class XuntingPreferences private constructor(
 
     companion object {
         const val DEFAULT_PUBLIC_WEB_BASE_URL = AppBrandConfig.DEFAULT_PUBLIC_WEB_BASE_URL
+        const val LEGACY_DEFAULT_PUBLIC_WEB_BASE_URL = AppBrandConfig.LEGACY_DEFAULT_PUBLIC_WEB_BASE_URL
         const val DEFAULT_DAILY_TARGET_MINUTES = 60
         const val MIN_DAILY_TARGET_MINUTES = 5
         const val MAX_DAILY_TARGET_MINUTES = 600
@@ -167,9 +168,28 @@ class XuntingPreferences private constructor(
             return trimmed.trimEnd('/')
         }
 
+        /** 是否为历史默认 workers.dev 地址（兼容末尾斜杠与大小写） */
+        fun isLegacyDefaultPublicWebUrl(raw: String?): Boolean {
+            val clean = normalizePublicWebBaseUrl(raw)
+            return clean.isNotBlank() &&
+                clean.trimEnd('/').equals(LEGACY_DEFAULT_PUBLIC_WEB_BASE_URL, ignoreCase = true)
+        }
+
+        /**
+         * 平滑迁移公网远控地址：
+         * - 空值/旧默认 workers.dev（兼容末尾有无 /）→ 统一迁移到新默认 https://listen.xtbox.top；
+         * - 其他用户自定义自建地址严格原样保留（仅去末尾斜杠）。
+         */
+        fun migrateLegacyPublicWebBaseUrl(raw: String?): String {
+            val clean = normalizePublicWebBaseUrl(raw)
+            if (clean.isBlank()) return DEFAULT_PUBLIC_WEB_BASE_URL
+            if (isLegacyDefaultPublicWebUrl(clean)) return DEFAULT_PUBLIC_WEB_BASE_URL
+            return clean
+        }
+
         /**
          * 解析当前生效的公网控制页地址（App 配对码、/api/info、/api/pairing 与状态推送共用同一口径）：
-         * 1. 用户在设置页手动填写的地址优先（支持自建）；
+         * 1. 用户在设置页手动填写的地址优先（支持自建；旧默认自动迁移为新默认）；
          * 2. 未填写时使用内置默认公网地址 [DEFAULT_PUBLIC_WEB_BASE_URL]；
          * 3. 仅当内置默认也为空（开发期未配置）时才回退局域网地址，保证局域网内仍能完成配对。
          * [brandDefault] 仅供单测注入，用于验证三级回退顺序。
@@ -179,8 +199,22 @@ class XuntingPreferences private constructor(
             lanUrl: String? = "",
             brandDefault: String? = DEFAULT_PUBLIC_WEB_BASE_URL
         ): String {
-            normalizePublicWebBaseUrl(configured).takeIf { it.isNotBlank() }?.let { return it }
-            normalizePublicWebBaseUrl(brandDefault).takeIf { it.isNotBlank() }?.let { return it }
+            val configuredClean = normalizePublicWebBaseUrl(configured)
+            if (configuredClean.isNotBlank()) {
+                return if (isLegacyDefaultPublicWebUrl(configuredClean)) {
+                    DEFAULT_PUBLIC_WEB_BASE_URL
+                } else {
+                    configuredClean
+                }
+            }
+            val brandClean = normalizePublicWebBaseUrl(brandDefault)
+            if (brandClean.isNotBlank()) {
+                return if (isLegacyDefaultPublicWebUrl(brandClean)) {
+                    DEFAULT_PUBLIC_WEB_BASE_URL
+                } else {
+                    brandClean
+                }
+            }
             return normalizePublicWebBaseUrl(lanUrl)
         }
 
@@ -335,7 +369,7 @@ class XuntingPreferences private constructor(
             remoteEnabled = prefs[Keys.REMOTE_ENABLED] ?: true,
             mqttMode = resolvedMode,
             remoteAesKey = prefs[Keys.REMOTE_AES_KEY] ?: "",
-            publicWebBaseUrl = normalizePublicWebBaseUrl(prefs[Keys.PUBLIC_WEB_BASE_URL]),
+            publicWebBaseUrl = migrateLegacyPublicWebBaseUrl(prefs[Keys.PUBLIC_WEB_BASE_URL]),
             openListAdminPassword = prefs[Keys.OPENLIST_ADMIN_PASSWORD] ?: "",
             cacheLimitMb = prefs[Keys.CACHE_LIMIT_MB] ?: 5120,
             customModeName = normalizeCustomModeName(prefs[Keys.CUSTOM_MODE_NAME]),
@@ -521,9 +555,29 @@ class XuntingPreferences private constructor(
 
     suspend fun setPublicWebBaseUrl(url: String) {
         val clean = normalizePublicWebBaseUrl(url)
-        dataStore.edit { prefs ->
-            if (clean.isBlank()) prefs.remove(Keys.PUBLIC_WEB_BASE_URL) else prefs[Keys.PUBLIC_WEB_BASE_URL] = clean
+        val migrated = if (clean.isBlank() || isLegacyDefaultPublicWebUrl(clean)) {
+            DEFAULT_PUBLIC_WEB_BASE_URL
+        } else {
+            clean
         }
+        dataStore.edit { prefs ->
+            prefs[Keys.PUBLIC_WEB_BASE_URL] = migrated
+        }
+    }
+
+    /** 启动时一次性把旧默认/空公网远控地址持久化迁移到新默认域名；自定义自建地址原样保留 */
+    suspend fun migrateLegacyPublicWebBaseUrlIfNeeded(): Boolean {
+        var changed = false
+        dataStore.edit { prefs ->
+            val raw = prefs[Keys.PUBLIC_WEB_BASE_URL]
+            val clean = normalizePublicWebBaseUrl(raw)
+            val shouldMigrate = clean.isBlank() || isLegacyDefaultPublicWebUrl(clean)
+            if (shouldMigrate && raw != DEFAULT_PUBLIC_WEB_BASE_URL) {
+                prefs[Keys.PUBLIC_WEB_BASE_URL] = DEFAULT_PUBLIC_WEB_BASE_URL
+                changed = true
+            }
+        }
+        return changed
     }
 
     /**

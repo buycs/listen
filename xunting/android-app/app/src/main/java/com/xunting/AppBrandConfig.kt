@@ -8,7 +8,10 @@ object AppBrandConfig {
      * 内置默认公网控制页根地址：用户未在设置页手动填写、或配对 / 缓存被清除时自动以此地址兜底，
      * 保证配对码与「切回外出」始终指向可用的 HTTPS 公网页，而不是退化成局域网地址。
      */
-    const val DEFAULT_PUBLIC_WEB_BASE_URL: String = "https://listen.xunting.workers.dev"
+    const val DEFAULT_PUBLIC_WEB_BASE_URL: String = "https://listen.xtbox.top"
+
+    /** 历史默认公网地址：仅用于老用户配置/缓存的一次性平滑迁移识别，禁止作为业务默认展示 */
+    const val LEGACY_DEFAULT_PUBLIC_WEB_BASE_URL: String = "https://listen.xunting.workers.dev"
 
     /** 公网控制页地址输入框占位提示：即内置默认地址，留空即使用 */
     const val PUBLIC_WEB_URL_PLACEHOLDER: String = DEFAULT_PUBLIC_WEB_BASE_URL

@@ -89,8 +89,8 @@ global.fetch = async (rawUrl, options = {}) => {
         deviceId: 'xt-auth-test',
         pinRequired: true,
         lanUrl: LAN_ORIGIN,
-        publicWebUrl: 'https://listen.xunting.workers.dev',
-        remoteUrl: 'https://listen.xunting.workers.dev',
+        publicWebUrl: 'https://listen.xtbox.top',
+        remoteUrl: 'https://listen.xtbox.top',
         mqttMode: 'pool',
         pairingRevision: 'rev-auth-test'
       })

@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Environment
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.xunting.AppBrandConfig
 import com.xunting.data.prefs.XuntingPreferences
 import com.xunting.media.PlaybackHub
 import io.ktor.http.ContentType
@@ -24,6 +25,7 @@ import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondText
 import io.ktor.server.response.respondTextWriter
 import io.ktor.server.routing.get
+import io.ktor.server.routing.options
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import kotlinx.coroutines.CoroutineScope
@@ -41,6 +43,7 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.net.URI
 
 data class LocalWebState(
     val running: Boolean = false,
@@ -130,6 +133,38 @@ class LocalFallbackServer(
         private val protocolJson = Json {
             encodeDefaults = true
             ignoreUnknownKeys = true
+        }
+
+        private fun originOf(rawUrl: String?): String? {
+            val clean = rawUrl?.trim().orEmpty()
+            if (clean.isEmpty()) return null
+            return runCatching {
+                val uri = URI(clean)
+                val scheme = uri.scheme?.lowercase().orEmpty()
+                val host = uri.host?.lowercase().orEmpty()
+                if (scheme.isEmpty() || host.isEmpty()) return null
+                val port = if (uri.port > 0) ":${uri.port}" else ""
+                "$scheme://$host$port"
+            }.getOrNull()
+        }
+
+        /**
+         * 跨域白名单：允许新默认公网页、历史默认公网页（兼容升级过渡）以及用户自定义公网页 Origin
+         * 访问局域网探活/切换接口；其他未知 Origin 一律不下发 CORS 头。
+         */
+        internal fun resolveAllowedCorsOrigin(
+            requestOrigin: String?,
+            configuredPublicWebUrl: String?,
+            brandDefault: String = AppBrandConfig.DEFAULT_PUBLIC_WEB_BASE_URL
+        ): String? {
+            val origin = requestOrigin?.trim()?.trimEnd('/')?.lowercase().orEmpty()
+            if (origin.isEmpty()) return null
+            val allowed = listOf(
+                brandDefault,
+                AppBrandConfig.LEGACY_DEFAULT_PUBLIC_WEB_BASE_URL,
+                configuredPublicWebUrl
+            ).mapNotNull { originOf(it) }.toSet()
+            return if (allowed.contains(origin)) origin else null
         }
 
         /**
@@ -252,6 +287,17 @@ class LocalFallbackServer(
         }
     }
 
+    private suspend fun applyLocalCorsHeaders(call: io.ktor.server.application.ApplicationCall) {
+        val origin = call.request.headers[HttpHeaders.Origin]
+        val configured = prefs.getSettings().publicWebBaseUrl
+        val allowed = resolveAllowedCorsOrigin(origin, configured) ?: return
+        call.response.header("Access-Control-Allow-Origin", allowed)
+        call.response.header("Vary", "Origin")
+        call.response.header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        call.response.header("Access-Control-Allow-Headers", "Content-Type, X-Xunting-Pin")
+        call.response.header("Access-Control-Max-Age", "600")
+    }
+
     private suspend fun authorizeLocalWriteApi(call: io.ktor.server.application.ApplicationCall): Boolean {
         val settingsPin = prefs.getSettings().pin
         val providedPin = call.request.headers["X-Xunting-Pin"]
@@ -316,6 +362,7 @@ class LocalFallbackServer(
                 routing {
                     // 非敏感基础信息接口：严禁返回 pairingUrl、AES 密钥、PIN 或私有 Broker 账密
                     get("/api/info") {
+                        applyLocalCorsHeaders(call)
                         val rawSettings = prefs.getSettings()
                         val deviceId = rawSettings.deviceId.ifBlank { prefs.ensureDeviceId() }
                         val aesKey = rawSettings.remoteAesKey.takeIf { AesGcmCrypto.isValidKeyBase64(it) }
@@ -332,6 +379,7 @@ class LocalFallbackServer(
 
                     // 受 PIN 鉴权保护的配对信息获取接口：供局域网切回外出模式免二次扫码
                     post("/api/pairing") {
+                        applyLocalCorsHeaders(call)
                         val raw = call.receiveText()
                         val rawSettings = prefs.getSettings()
                         val deviceId = rawSettings.deviceId.ifBlank { prefs.ensureDeviceId() }
@@ -357,6 +405,7 @@ class LocalFallbackServer(
 
                     // 分角色账本统计查询（可选 roleId=ALL/具体角色 ID/UNASSIGNED）
                     get("/api/stats") {
+                        applyLocalCorsHeaders(call)
                         val roleId = call.request.queryParameters["roleId"]
                             ?.trim()
                             ?.takeIf { it.isNotEmpty() }
@@ -375,6 +424,7 @@ class LocalFallbackServer(
 
                     // 单日账本流水（date=YYYY-MM-DD，可选 roleId 筛选）
                     get("/api/day-logs") {
+                        applyLocalCorsHeaders(call)
                         val dateStr = call.request.queryParameters["date"]
                             ?.trim()
                             ?.takeIf { it.isNotEmpty() }
@@ -396,6 +446,7 @@ class LocalFallbackServer(
                     }
 
                     post("/api/cmd") {
+                        applyLocalCorsHeaders(call)
                         val raw = call.receiveText()
                         val resp = commandRouter.handleRawJson(raw)
                         call.respondText(
@@ -405,6 +456,7 @@ class LocalFallbackServer(
                     }
 
                     get("/api/events") {
+                        applyLocalCorsHeaders(call)
                         call.response.header(HttpHeaders.CacheControl, "no-cache")
                         call.response.header(HttpHeaders.Connection, "keep-alive")
                         call.respondTextWriter(contentType = ContentType.Text.EventStream) {
@@ -427,6 +479,7 @@ class LocalFallbackServer(
 
                     // 局域网新建本地目录（仅局域网 HTTP 暴露，不加入 MQTT 指令）
                     post("/api/local/mkdir") {
+                        applyLocalCorsHeaders(call)
                         if (!authorizeLocalWriteApi(call)) return@post
                         val raw = call.receiveText()
                         val req = runCatching {
@@ -458,6 +511,7 @@ class LocalFallbackServer(
 
                     // 局域网流式上传本地音频（原始 octet-stream，不整包缓存内存）
                     post("/api/local/upload") {
+                        applyLocalCorsHeaders(call)
                         if (!authorizeLocalWriteApi(call)) return@post
                         val params = call.request.queryParameters
                         val fileSizeRaw = params["fileSize"]?.trim().orEmpty()
@@ -507,6 +561,12 @@ class LocalFallbackServer(
                             Log.w(TAG, "局域网流式上传失败", t)
                             respondLocalApiError(call, 500, "上传失败：${t.message ?: "未知错误"}")
                         }
+                    }
+
+                    // 预检请求：仅对白名单 Origin 下发 CORS 头
+                    options("/api/{path...}") {
+                        applyLocalCorsHeaders(call)
+                        call.respondText("", status = HttpStatusCode.NoContent)
                     }
 
                     get("/") {

@@ -17,7 +17,7 @@ const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
 const sw = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
 const css = fs.readFileSync(path.join(webDir, 'css/style.css'), 'utf8');
 
-assert.ok(html.includes('?v=218') && sw.includes('xunting-shell-v218') && appSource.includes("webShellVersion: 'v218'"), 'Web 壳版本应为 v218');
+assert.ok(html.includes('?v=219') && sw.includes('xunting-shell-v219') && appSource.includes("webShellVersion: 'v219'"), 'Web 壳版本应为 v219');
 assert.ok(html.includes('>设备本地</button>') && !html.includes('>本地资源</button>'), 'Web 资源库本地标签应统一为「设备本地」');
 assert.ok(html.includes('← 返回上一级') && html.includes('goLocalUp()') && html.includes('goCloudUp()'), '设备本地/网盘缺少返回上一级入口');
 assert.ok(css.includes('.lib-up-row') && css.includes('min-height: 44px'), '返回上一级缺少整行热区样式');
@@ -92,7 +92,7 @@ app.cmd = async (action, payload) => {
 };
 
 (async () => {
-  assert.equal(app.webShellVersion, 'v218');
+  assert.equal(app.webShellVersion, 'v219');
 
   // 1. 本地逐级进入：每次仅 push 轻量状态且不改变 URL
   await app.openLocalFolder({ id: 11, name: 'A', relativePath: 'A' });

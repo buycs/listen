@@ -11,10 +11,12 @@
   /** 品牌与内置默认端点（与 Android AppBrandConfig 保持一致） */
   const BRAND_CONFIG = Object.freeze({
     // 内置默认公网控制页地址：未手动填写、或配对 / 缓存被清除时自动以此地址兜底
-    defaultRemoteUrl: 'https://listen.xunting.workers.dev',
-    remoteUrlPlaceholder: 'https://listen.xunting.workers.dev',
+    defaultRemoteUrl: 'https://listen.xtbox.top',
+    remoteUrlPlaceholder: 'https://listen.xtbox.top',
   });
   const DEFAULT_REMOTE_URL = BRAND_CONFIG.defaultRemoteUrl;
+  /** 历史默认公网地址：仅用于浏览器 localStorage 一次性自动迁移识别 */
+  const LEGACY_DEFAULT_REMOTE_URL = 'https://listen.xunting.workers.dev';
   const AUTH_ERROR_MSG = '节点认证失败，请核对账密或重新配对';
   const KEY_ERROR_MSG = '配对密钥不匹配，请重新扫码配对';
   const PRIVATE_BACKOFF_MS = [2000, 5000, 10000, 30000];
@@ -97,18 +99,50 @@
     return text.replace(/\/+$/, '');
   }
 
+  function isLegacyDefaultRemoteUrl(raw) {
+    const clean = normalizeUrlBase(raw).toLowerCase();
+    return !!clean && clean === LEGACY_DEFAULT_REMOTE_URL;
+  }
+
+  /**
+   * 浏览器 localStorage 一次性平滑迁移：
+   * - 旧默认 workers.dev 地址（兼容末尾有无 /、大小写）→ https://listen.xtbox.top；
+   * - 用户自定义自建地址严格保留不覆盖。
+   */
+  function migrateStoredLegacyRemoteUrls() {
+    if (typeof localStorage === 'undefined') return false;
+    let changed = false;
+    try {
+      const rawRemote = localStorage.getItem(REMOTE_URL_STORAGE_KEY);
+      if (rawRemote && isLegacyDefaultRemoteUrl(rawRemote)) {
+        localStorage.setItem(REMOTE_URL_STORAGE_KEY, DEFAULT_REMOTE_URL);
+        changed = true;
+      }
+      const rawCfg = localStorage.getItem(STORAGE_KEY);
+      if (rawCfg) {
+        const parsed = JSON.parse(rawCfg);
+        if (parsed && typeof parsed === 'object' && isLegacyDefaultRemoteUrl(parsed.pub)) {
+          parsed.pub = DEFAULT_REMOTE_URL;
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
+          changed = true;
+        }
+      }
+    } catch (_) {}
+    return changed;
+  }
+
   /**
    * 「切回外出」的目标公网地址（纯函数，便于 Node 单测）：
    * 已记忆地址 > 配对表单地址 > 内置默认地址；局域网直连地址一律跳过，避免原地跳回局域网页。
-   * 未手动填写、或配对 / 缓存被清除时都会自动落到内置默认公网地址，不会停留在局域网页。
+   * 旧默认 workers.dev 视为未自定义，自动让位于新默认地址或表单中的自定义地址。
    */
   function resolveRemoteUrl(savedUrl, formUrl) {
-    const candidates = [savedUrl, formUrl, DEFAULT_REMOTE_URL];
-    for (const raw of candidates) {
-      const clean = normalizeRemoteUrl(raw);
-      if (clean) return clean;
-    }
-    return '';
+    const rawSaved = normalizeUrlBase(savedUrl);
+    const saved = rawSaved && !isLegacyDefaultRemoteUrl(rawSaved) ? normalizeRemoteUrl(savedUrl) : '';
+    if (saved) return saved;
+    const form = normalizeRemoteUrl(formUrl);
+    if (form) return form;
+    return DEFAULT_REMOTE_URL;
   }
 
   /** 局域网直连地址（http + 私网 / 本机主机名）不能被当作公网远控地址记忆，否则「切回外出」会原地跳回局域网页 */
@@ -135,6 +169,7 @@
   function normalizeRemoteUrl(raw) {
     const clean = normalizeUrlBase(raw);
     if (!clean || isLanUrl(clean)) return '';
+    if (isLegacyDefaultRemoteUrl(clean)) return DEFAULT_REMOTE_URL;
     return clean;
   }
 
@@ -170,6 +205,7 @@
   function loadSavedRemoteUrl() {
     try {
       if (typeof localStorage === 'undefined') return DEFAULT_REMOTE_URL;
+      migrateStoredLegacyRemoteUrls();
       // 旧版本可能把局域网地址误存为远控地址：一律忽略，回退内置默认公网地址
       const direct = normalizeRemoteUrl(localStorage.getItem(REMOTE_URL_STORAGE_KEY));
       if (direct) return direct;
@@ -200,6 +236,7 @@
   function loadSavedConfig() {
     try {
       if (typeof localStorage === 'undefined') return null;
+      migrateStoredLegacyRemoteUrls();
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return null;
       return normalizeConfig(JSON.parse(raw));
@@ -1629,6 +1666,9 @@
     normalizeRemoteUrl,
     BRAND_CONFIG,
     DEFAULT_REMOTE_URL,
+    LEGACY_DEFAULT_REMOTE_URL,
+    isLegacyDefaultRemoteUrl,
+    migrateStoredLegacyRemoteUrls,
     PRIVATE_CONNECT_TIMEOUT_MS,
     POOL_OFFLINE_REPROBE_DELAY_MS,
     POOL_OFFLINE_BACKOFF_MS,

@@ -251,6 +251,8 @@ class XuntingApplication : Application() {
 
         appScope.launch(Dispatchers.IO) {
             preferences.ensureDeviceId()
+            // 旧默认 workers.dev / 空公网远控地址一次性平滑迁移至新默认域名；自定义地址保持不变
+            runCatching { preferences.migrateLegacyPublicWebBaseUrlIfNeeded() }
             // 全新安装立即生成并持久化随机 4 位非弱 PIN，老用户已有 PIN 保持不变
             preferences.ensurePin()
             XuntingDatabase.seedDefaults(database)
