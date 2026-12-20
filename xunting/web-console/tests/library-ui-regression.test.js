@@ -1,6 +1,6 @@
 /**
  * Web 资源库对称 UI 静态回归检查（Node 原生，无 ESLint/JSDOM 依赖）
- * 校验：移除了扫描按钮/网盘配置入口/顶部冗余条；存在统一面包屑、3 键、受控递归预检确认、缓存任务面板、大文件提醒、删除路径接口与 v216 缓存版本。
+ * 校验：移除了扫描按钮/网盘配置入口/顶部冗余条；存在统一面包屑、3 键、受控递归预检确认、缓存任务面板、大文件提醒、删除路径接口、子目录返回上一级与 v217 缓存版本。
  */
 const assert = require('assert/strict');
 const fs = require('fs');
@@ -93,7 +93,14 @@ assert.ok(html.includes('改为缓存'), '大文件提醒缺少改为缓存操�
 assert.ok(css.includes('.lib-act-btn') && css.includes('width: 32px'), '紧凑图标样式缺失');
 assert.ok(css.includes('.lib-task-pill') && css.includes('.lib-task-badge'), '顶部任务胶囊样式缺失');
 
+assert.ok(html.includes('>设备本地</button>') && !html.includes('>本地资源</button>'), 'Web 资源库本地标签应统一为「设备本地」');
+assert.ok(html.includes('lib-up-row') && html.includes('← 返回上一级') && html.includes('goLocalUp()') && html.includes('goCloudUp()'), '设备本地/网盘子目录缺少整行返回上一级入口');
+assert.ok(html.includes('openCloudFolder(entry.remotePath)') && !html.includes('loadCloudDir(entry.remotePath)'), '网盘进入子目录应统一走可记录历史栈的入口');
+assert.ok(html.includes('localParentLabel()') && html.includes('cloudParentLabel()'), '返回上一级缺少上级目录名称提示');
+assert.ok(js.includes('_recordLibraryHistoryEntry') && js.includes("addEventListener('popstate'") && js.includes('_handleLibraryPopState'), 'Web 资源库缺少 popstate 返回上一级历史栈处理');
+assert.ok(css.includes('.lib-up-row') && css.includes('.lib-up-main') && css.includes('.lib-up-target'), '返回上一级整行热区样式缺失');
+
 // 6. 版本号
-assert.ok(html.includes('?v=216') && sw.includes('xunting-shell-v216') && js.includes("webShellVersion: 'v216'"), 'Web 壳版本未升级至 v216');
+assert.ok(html.includes('?v=217') && sw.includes('xunting-shell-v217') && js.includes("webShellVersion: 'v217'"), 'Web 壳版本未升级至 v217');
 
 console.log('PASS web library symmetric UI regression');

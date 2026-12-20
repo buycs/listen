@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v216',
+    webShellVersion: 'v217',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -846,6 +846,9 @@ function xuntingApp() {
         }
       };
       window.addEventListener('keydown', this._onGlobalKeydown);
+      // 资源库子目录返回手势：仅监听 popstate 并逐级回退上一级，不修改 URL/# 配对参数
+      this._onLibraryPopState = () => this._handleLibraryPopState();
+      window.addEventListener('popstate', this._onLibraryPopState);
       // 页面从后台回到前台时轻量同步最新状态与当前页数据
       this._onVisibilityChange = () => {
         if (typeof document === 'undefined' || document.hidden || document.visibilityState === 'hidden') return;
@@ -4693,7 +4696,7 @@ onWheelScroll(e) {
           this.tracksCacheByFolder[parentId] = this.dirTracks;
         }
         if (!parentId) this.localBreadcrumbs = [];
-        // 来源隔离升级后首次进入本地资源页：若本地列表为空自动补扫一次，让旧缓存文件以 LOCAL 展示
+        // 来源隔离升级后首次进入设备本地页：若列表为空自动补扫一次，让旧缓存文件以 LOCAL 展示
         if (!parentId && this.dirFolders.length === 0 && this.dirTracks.length === 0 && !this.localAutoScanned) {
           this.localAutoScanned = true;
           await this.refreshLocalLibrary(false);
@@ -4704,6 +4707,7 @@ onWheelScroll(e) {
     async openLocalFolder(folder) {
       if (!folder) return;
       await this.loadLocalDir(folder.id, this.localBreadcrumbs.concat([{ id: folder.id, name: folder.name, relativePath: folder.relativePath }]));
+      this._recordLibraryHistoryEntry('local');
     },
 
     async openLocalCrumb(index) {
@@ -4714,6 +4718,80 @@ onWheelScroll(e) {
         return;
       }
       await this.loadLocalDir(target.id, stack.slice(0, index + 1));
+    },
+
+    localParentLabel() {
+      const stack = Array.isArray(this.localBreadcrumbs) ? this.localBreadcrumbs : [];
+      if (stack.length <= 1) return '全部目录';
+      const parent = stack[stack.length - 2];
+      return (parent && parent.name) ? String(parent.name) : '全部目录';
+    },
+
+    async goLocalUp() {
+      const stack = Array.isArray(this.localBreadcrumbs) ? this.localBreadcrumbs : [];
+      if (!stack.length) return;
+      const parentIndex = stack.length - 2;
+      if (parentIndex < 0) {
+        await this.loadLocalDir(0, []);
+        return;
+      }
+      const parent = stack[parentIndex];
+      await this.loadLocalDir(parent.id, stack.slice(0, parentIndex + 1));
+    },
+
+    parentCloudPath(path) {
+      const segments = String(path || '/').replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+      if (segments.length <= 1) return '/';
+      return '/' + segments.slice(0, -1).join('/');
+    },
+
+    cloudParentLabel(path) {
+      const parent = this.parentCloudPath(path != null ? path : this.cloudPath);
+      if (parent === '/') return '全部网盘';
+      const segments = parent.split('/').filter(Boolean);
+      return segments.length ? segments[segments.length - 1] : '全部网盘';
+    },
+
+    async goCloudUp() {
+      const current = String(this.cloudPath || '/').trim() || '/';
+      if (current === '/') return;
+      await this.loadCloudDir(this.parentCloudPath(current));
+    },
+
+    async openCloudFolder(path) {
+      const target = String(path || '').trim() || '/';
+      if (target === '/') {
+        await this.loadCloudDir('/');
+        return;
+      }
+      await this.loadCloudDir(target);
+      this._recordLibraryHistoryEntry('cloud');
+    },
+
+    _recordLibraryHistoryEntry(source) {
+      if (typeof window === 'undefined' || !window.history || typeof window.history.pushState !== 'function') return;
+      try {
+        // 不传 URL 参数：原样保留 pathname/search/hash（含 #cfg 配对参数）
+        window.history.pushState({
+          __xuntingLibraryBack: true,
+          source: source === 'cloud' ? 'cloud' : 'local'
+        }, '');
+      } catch (_) {}
+    },
+
+    _handleLibraryPopState() {
+      if (this.tab !== 'library') return Promise.resolve();
+      if (this.switchingHandshake || this.modeSwitchingMask) return Promise.resolve();
+      return this._goLibraryUpFromHistory();
+    },
+
+    _goLibraryUpFromHistory() {
+      if (this.libSource === 'cloud') {
+        if (String(this.cloudPath || '/').trim() !== '/') return this.goCloudUp();
+        return Promise.resolve();
+      }
+      if (Array.isArray(this.localBreadcrumbs) && this.localBreadcrumbs.length > 0) return this.goLocalUp();
+      return Promise.resolve();
     },
 
     async refreshLocalLibrary(showToast = true) {

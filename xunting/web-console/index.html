@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=216" />
+  <link rel="stylesheet" href="css/style.css?v=217" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=216"></script>
-  <script src="js/transport.js?v=216"></script>
-  <script src="js/qr-decoder.js?v=216"></script>
-  <script src="js/app.js?v=216"></script>
+  <script src="js/crypto.js?v=217"></script>
+  <script src="js/transport.js?v=217"></script>
+  <script src="js/qr-decoder.js?v=217"></script>
+  <script src="js/app.js?v=217"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -1172,11 +1172,11 @@
   <main class="page" x-show="tab === 'library'" x-cloak>
     <div class="card col library-card">
       <div class="segmented">
-        <button type="button" :class="libSource === 'local' ? 'active' : ''" @click="switchLibrarySource('local')">本地资源</button>
+        <button type="button" :class="libSource === 'local' ? 'active' : ''" @click="switchLibrarySource('local')">设备本地</button>
         <button type="button" :class="libSource === 'cloud' ? 'active' : ''" @click="switchLibrarySource('cloud')">网盘资源</button>
       </div>
 
-      <!-- 本地资源页 -->
+      <!-- 设备本地页 -->
       <template x-if="libSource === 'local'">
         <div class="col library-list">
           <div class="row between lib-breadcrumb-row">
@@ -1197,6 +1197,13 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg>
             </button>
           </div>
+
+          <template x-if="localBreadcrumbs.length > 0">
+            <button type="button" class="lib-up-row" @click.stop="goLocalUp()">
+              <span class="lib-up-main">← 返回上一级</span>
+              <span class="lib-up-target" x-text="'返回「' + localParentLabel() + '」'"></span>
+            </button>
+          </template>
 
           <template x-if="dirFolders.length === 0 && dirTracks.length === 0">
             <div class="lib-empty muted small">暂无本地音频</div>
@@ -1288,6 +1295,13 @@
             </div>
           </div>
 
+          <template x-if="cloudPath !== '/'">
+            <button type="button" class="lib-up-row" @click.stop="goCloudUp()">
+              <span class="lib-up-main">← 返回上一级</span>
+              <span class="lib-up-target" x-text="'返回「' + cloudParentLabel() + '」'"></span>
+            </button>
+          </template>
+
           <div class="muted small" x-show="cloudLoading" style="text-align:center;padding:12px 0;">正在读取网盘目录...</div>
 
           <template x-if="!cloudLoading && cloudPath === '/' && cloudEntries.length === 0">
@@ -1305,7 +1319,7 @@
             <template x-for="entry in cloudEntries" :key="'cloud_' + entry.remotePath">
               <div class="list-item">
                 <div class="flex-1 lib-row-main"
-                     @click.stop="entry.isDirectory ? loadCloudDir(entry.remotePath) : handleCloudPlay(entry)">
+                     @click.stop="entry.isDirectory ? openCloudFolder(entry.remotePath) : handleCloudPlay(entry)">
                   <div class="truncate" :class="entry.isDirectory ? 'bold' : ''"
                        x-text="(entry.isDirectory ? '📁 ' : '🎵 ') + entry.name"></div>
                   <div class="small muted truncate" x-show="!entry.isDirectory"
@@ -1313,7 +1327,7 @@
                 </div>
                 <!-- 根目录顶级网盘节点仅用于进入，右侧显示浅灰进入箭头 -->
                 <span class="lib-root-chevron" x-show="cloudPath === '/'" aria-hidden="true"
-                      @click.stop="loadCloudDir(entry.remotePath)">›</span>
+                      @click.stop="openCloudFolder(entry.remotePath)">›</span>
                 <div class="row lib-actions" x-show="cloudPath !== '/'">
                   <button type="button" class="lib-act-btn" title="播放/试播" aria-label="播放或试播"
                           @click.stop="handleCloudPlay(entry)">

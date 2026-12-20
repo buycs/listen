@@ -1,5 +1,6 @@
 package com.xunting.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -61,6 +62,8 @@ import com.xunting.data.model.LibrarySource
 import com.xunting.data.prefs.AppSettings
 import com.xunting.data.scanner.MediaFilter
 import com.xunting.data.scanner.ScanProgress
+import com.xunting.domain.library.LibraryBackAction
+import com.xunting.domain.library.LibraryBackNavigationPolicy
 import com.xunting.domain.library.LocalLibraryEmptyState
 import com.xunting.domain.library.LocalLibraryEmptyStatePolicy
 import com.xunting.permissions.PermissionItemId
@@ -86,6 +89,34 @@ fun LibraryScreen(viewModel: MainViewModel) {
 
     var taskPanelOpen by remember { mutableStateOf(false) }
     var largeCloudPlayConfirm by remember { mutableStateOf<WebDavEntry?>(null) }
+
+    val deleteDialogClose: () -> Unit = { viewModel.dismissDeleteDialog() }
+    val previewDialogClose: () -> Unit = { viewModel.dismissCloudCachePreview() }
+    val largeCloudPlayClose: () -> Unit = { largeCloudPlayConfirm = null }
+    val taskPanelClose: () -> Unit = { taskPanelOpen = false }
+    // 返回优先级：库内弹窗/抽屉 → 子目录上一级 → 根层级放行给 Activity 默认返回
+    val closeTopOverlay: (() -> Unit)? = when {
+        deleteDialog != null -> deleteDialogClose
+        cachePreviewDialog != null -> previewDialogClose
+        largeCloudPlayConfirm != null -> largeCloudPlayClose
+        taskPanelOpen -> taskPanelClose
+        else -> null
+    }
+    val backDecision = LibraryBackNavigationPolicy.resolve(
+        overlayOpen = closeTopOverlay != null,
+        source = librarySource,
+        localFolderId = currentFolderId,
+        localParentId = currentFolderId?.let { id -> allFolders.firstOrNull { it.id == id }?.parentId },
+        cloudPath = netdisk.path
+    )
+    BackHandler(enabled = backDecision.action != LibraryBackAction.ALLOW_SYSTEM) {
+        when (backDecision.action) {
+            LibraryBackAction.CLOSE_OVERLAY -> closeTopOverlay?.invoke()
+            LibraryBackAction.NAVIGATE_LOCAL_UP -> viewModel.openFolder(backDecision.targetLocalFolderId)
+            LibraryBackAction.NAVIGATE_CLOUD_UP -> viewModel.loadCloudDir(backDecision.targetCloudPath ?: "/")
+            LibraryBackAction.ALLOW_SYSTEM -> Unit
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.ensureSourceSplitLocalScan()
@@ -261,6 +292,17 @@ private fun LocalLibraryPage(
                 Icon(Icons.Default.Refresh, contentDescription = "刷新本地目录", modifier = Modifier.size(18.dp))
             }
         }
+    }
+
+    if (currentFolderId != null) {
+        val upperName = currentFolder?.parentId
+            ?.let { parentId -> allFolders.firstOrNull { it.id == parentId }?.name }
+            ?.takeIf { it.isNotBlank() }
+            ?: "全部目录"
+        LibraryUpRow(
+            parentLabel = upperName,
+            onClick = { viewModel.openFolder(currentFolder?.parentId) }
+        )
     }
 
     if (scan.scanning) {
@@ -466,6 +508,44 @@ private fun LocalLibraryPage(
     }
 }
 
+@Composable
+private fun LibraryUpRow(
+    parentLabel: String,
+    onClick: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 46.dp)
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "← 返回上一级",
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = "返回「$parentLabel」",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
 private data class CrumbItem(val label: String, val value: Any)
 
 @Composable
@@ -598,6 +678,15 @@ private fun NetdiskLibraryPage(
         ) {
             Icon(Icons.Default.Refresh, contentDescription = "刷新网盘目录", modifier = Modifier.size(18.dp))
         }
+    }
+
+    if (!atRoot) {
+        LibraryUpRow(
+            parentLabel = LibraryBackNavigationPolicy.cloudParentLabel(netdisk.path),
+            onClick = {
+                viewModel.loadCloudDir(LibraryBackNavigationPolicy.parentCloudPath(netdisk.path))
+            }
+        )
     }
 
     if (netdisk.loading) {
