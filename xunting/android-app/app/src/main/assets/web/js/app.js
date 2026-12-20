@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v215',
+    webShellVersion: 'v216',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -378,6 +378,7 @@ function xuntingApp() {
     },
 
     refreshVisibleState() {
+      this.resetBatchSelectionState();
       try {
         if (this.transport && typeof this.transport.sendCommand === 'function') {
           Promise.resolve(this.transport.sendCommand('GET_STATUS', null))
@@ -678,6 +679,7 @@ function xuntingApp() {
 
     restoreModeSwitchHandshake() {
       try {
+        this.resetBatchSelectionState();
         const urlTarget = this._readTargetModeFromLocation();
         if (urlTarget) this._clearTargetModeFromLocation();
         const raw = sessionStorage.getItem('xunting_mode_switch');
@@ -714,6 +716,7 @@ function xuntingApp() {
     },
 
     beginModeSwitch(targetMode, text) {
+      this.resetBatchSelectionState();
       const target = this.normalizeModeTarget(targetMode) || 'remote';
       const label = text || this.modeSwitchMaskText(target);
       try {
@@ -751,6 +754,7 @@ function xuntingApp() {
     },
 
     finishModeSwitching() {
+      this.resetBatchSelectionState();
       if (this._modeMaskFallbackTimer) {
         clearTimeout(this._modeMaskFallbackTimer);
         this._modeMaskFallbackTimer = null;
@@ -931,6 +935,7 @@ function xuntingApp() {
     },
 
     startTransport() {
+      this.resetBatchSelectionState();
       if (this.transport) this.transport.disconnect();
       this._clearRemoteTimeoutWatch();
       const callbacks = {
@@ -1091,8 +1096,7 @@ function xuntingApp() {
     },
 
     switchTab(nextTab) {
-      this.closeModeMenu();
-      this.exitSelectionMode();
+      this.resetBatchSelectionState();
       const valid = ['player', 'schedules', 'library', 'stats'];
       this.tab = valid.includes(nextTab) ? nextTab : 'player';
       this.persistActiveTab();
@@ -1504,6 +1508,7 @@ function xuntingApp() {
 
     /** 顶部「外出模式 / 居家模式」胶囊点击入口：已激活一侧不重复跳转，共用同一套安全切换逻辑 */
     async switchTopMode(target) {
+      this.resetBatchSelectionState();
       if (target === 'away') {
         if (this.transportMode === 'MQTT') return;
         await this.switchBackToRemote();
@@ -1743,6 +1748,7 @@ function xuntingApp() {
     },
 
     openPairing() {
+      this.resetBatchSelectionState();
       this.pairingOpen = true;
       if (this.connPhase === 'auth_error' || this.connPhase === 'key_error' || this.connPhase === 'crypto_unavailable' || this.connPhase === 'error') {
         this.pairingCheckError = this.connText;
@@ -3000,6 +3006,21 @@ function xuntingApp() {
       this.selectionMode = '';
       this.selectedSlotIds = [];
       this.batchDeleteOpen = false;
+    },
+
+    /** 跨页/切 Tab/模式切换/重新配对/重拉全量状态时立即退出批量选择并清空残留弹窗状态 */
+    resetBatchSelectionState() {
+      this.exitSelectionMode();
+      this.bulkCopyOpen = false;
+      this.bulkCopyEntry = '';
+      this.bulkCopySource = '';
+      this.bulkCopyTarget = '';
+      this.bulkCopySlotIds = [];
+      this.bulkCopySlotsExpanded = false;
+      this.bulkCopyManualStrategy = '';
+      this.bulkCopyConflictPolicy = 'SKIP';
+      this.clearModeOpen = false;
+      this.modeMenuOpen = false;
     },
 
     isSlotSelected(id) {
@@ -6354,6 +6375,7 @@ onWheelScroll(e) {
     },
 
     savePairingAndConnect() {
+      this.resetBatchSelectionState();
       const normalized = window.XuntingTransport.normalizeConfig(this.pairForm);
       if (normalized.m === 'private' && !window.XuntingTransport.parsePrivateWssUrl(normalized.wss)) {
         this.toast('私有模式请填写有效的 WSS 地址后再保存');
@@ -6378,6 +6400,7 @@ onWheelScroll(e) {
 
     clearPairingConfig() {
       if (!confirm('确定清除当前浏览器的配对密钥与配置吗？清除后需重新扫码配对。')) return;
+      this.resetBatchSelectionState();
       this._clearRemoteTimeoutWatch();
       if (this.transport) this.transport.disconnect();
       this.transport = null;

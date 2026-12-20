@@ -61,6 +61,9 @@ import com.xunting.remote.MqttBridgeState
 import com.xunting.remote.PairingQrPayload
 import com.xunting.sync.CloudAuthAlertItem
 import com.xunting.sync.CloudCachePreviewDto
+import com.xunting.sync.OpenListApiException
+import com.xunting.sync.OpenListLocalApiClient
+import com.xunting.sync.OpenListPhase
 import com.xunting.sync.OpenListProcessState
 import com.xunting.sync.WebDavEntry
 import com.xunting.sync.toDto
@@ -1485,8 +1488,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var pendingBackupRestoreRaw: String? = null
 
-    fun defaultBackupFileName(): String =
-        "xunting-backup-${SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())}.json"
+    fun defaultBackupFileName(): String = BackupTransferPolicy.defaultBackupFileName()
 
     /** 导出脱敏备份并写入用户通过系统文件选择器选定的位置 */
     fun saveBackupTo(uri: Uri) {
@@ -1648,14 +1650,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 等待内嵌 OpenList 真正监听就绪，避免刚拉起服务就调用管理 API 导致连接失败 */
+    private suspend fun awaitLocalOpenListReady(timeoutMs: Long = 10_000L): Boolean {
+        val manager = app.openListProcessManager
+        if (manager.isAliveNow() && manager.state.value.phase == OpenListPhase.RUNNING) return true
+        manager.ensureStarted()
+        var waitedMs = 0L
+        while (waitedMs <= timeoutMs) {
+            val state = manager.state.value
+            if (manager.isAliveNow() && state.phase == OpenListPhase.RUNNING) return true
+            if (waitedMs >= 900L && !manager.isAliveNow() && state.phase == OpenListPhase.MISSING_BINARY) {
+                return false
+            }
+            delay(300L)
+            waitedMs += 300L
+        }
+        return manager.isAliveNow() && manager.state.value.phase == OpenListPhase.RUNNING
+    }
+
+    private suspend fun loginLocalOpenListWithRetry(
+        username: String,
+        password: String,
+        attempts: Int = 3
+    ): Result<String> {
+        var lastError: Throwable? = null
+        for (attempt in 0 until attempts) {
+            val res = app.openListApiClient.login(username, password)
+            if (res.isSuccess) return res
+            val err = res.exceptionOrNull()
+            lastError = err
+            // 401 表示账号密码不匹配，重试无意义
+            if (err is OpenListApiException && err.httpCode == 401) return res
+            if (attempt < attempts - 1) delay(350L)
+        }
+        return Result.failure(lastError ?: IllegalStateException("本地 OpenList 登录失败"))
+    }
+
     /**
      * 自动获取本机 OpenList (127.0.0.1:5244) 管理员 Bearer Token，并同步写入 WebDAV 配置。
      * 优先兼容用户已配好的账密；若尚未初始化则自动生成并调用 `admin set` 设定。
+     * 调用前必须等待本地服务就绪，避免启动窗口期直接连接失败。
      */
     private suspend fun authenticateLocalOpenList(): Result<Triple<String, String, String>> {
-        if (!app.openListProcessManager.isAliveNow()) {
-            app.openListProcessManager.ensureStarted()
-            delay(1_200L)
+        if (!awaitLocalOpenListReady()) {
+            return Result.failure(
+                IllegalStateException("本地 OpenList 服务未就绪，请等待启动完成或点击「一键重启」后重试")
+            )
         }
         val primary = app.database.cloudSourceDao().getAll().firstOrNull()
         val storedPwd = app.preferences.getSettings().openListAdminPassword
@@ -1671,7 +1711,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }.distinct()
 
         for ((user, pwd) in candidates) {
-            val loginRes = app.openListApiClient.login(user, pwd)
+            val loginRes = loginLocalOpenListWithRetry(user, pwd)
             if (loginRes.isSuccess) {
                 persistLocalWebDavCredentials(user, pwd)
                 return Result.success(Triple(loginRes.getOrThrow(), user, pwd))
@@ -1682,7 +1722,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val autoPwd = app.preferences.ensureOpenListAdminPassword()
         if (app.openListProcessManager.trySetAdminPassword(autoPwd)) {
             delay(500L)
-            val loginRes = app.openListApiClient.login("admin", autoPwd)
+            val loginRes = loginLocalOpenListWithRetry("admin", autoPwd)
             if (loginRes.isSuccess) {
                 persistLocalWebDavCredentials("admin", autoPwd)
                 return Result.success(Triple(loginRes.getOrThrow(), "admin", autoPwd))
@@ -1691,6 +1731,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return Result.failure(
             IllegalStateException("无法自动登录本地 OpenList（请先确认 OpenList 运行中，或在下方「高级网盘管理」核对管理员密码）")
         )
+    }
+
+    private fun isOpenListAuthExpired(err: Throwable?): Boolean {
+        if (err == null) return false
+        if (err is OpenListApiException) return err.httpCode == 401 || err.httpCode == 403
+        val msg = err.message.orEmpty()
+        return msg.contains("管理员登录失败或令牌已过期") ||
+            msg.contains("token is expired", ignoreCase = true) ||
+            msg.contains("invalid token", ignoreCase = true) ||
+            msg.contains("HTTP 401") || msg.contains("HTTP 403")
+    }
+
+    /** 本地 OpenList 管理调用统一封装：登录前等待服务就绪，遇到 Token 过期自动重新登录并重试一次 */
+    private suspend fun <T> withOpenListTokenRetry(
+        operation: suspend (String) -> Result<T>
+    ): Result<T> {
+        val firstAuth = authenticateLocalOpenList()
+        val firstAuthInfo = firstAuth.getOrElse { return Result.failure(it) }
+        val firstResult = operation(firstAuthInfo.first)
+        if (firstResult.isSuccess) return firstResult
+        if (!isOpenListAuthExpired(firstResult.exceptionOrNull())) return firstResult
+        val retryAuth = authenticateLocalOpenList()
+        val retryAuthInfo = retryAuth.getOrElse { return firstResult }
+        return operation(retryAuthInfo.first)
+    }
+
+    private suspend fun probeCloudMountReadable(
+        providerLabel: String,
+        item: com.xunting.sync.OpenListStorageItem
+    ): Result<Int> {
+        val source = app.database.cloudSourceDao().getAll().firstOrNull { s ->
+            val base = s.baseUrl.lowercase()
+            base.contains("127.0.0.1") || base.contains("localhost")
+        } ?: app.webDavClient.getDefaultSource()
+            ?: return Result.failure(IllegalStateException("本地 WebDAV 网盘源未配置，请重新登录后重试"))
+        val mountPath = item.mountPath.trim().ifBlank { "/" }
+        return runCatching {
+            app.webDavClient.listDirectory(source, mountPath).size
+        }.fold(
+            onSuccess = { Result.success(it) },
+            onFailure = { err ->
+                Result.failure(IllegalStateException(formatMountProbeError(providerLabel, err)))
+            }
+        )
+    }
+
+    private fun formatMountProbeError(providerLabel: String, err: Throwable): String {
+        val raw = err.message.orEmpty().trim()
+        return when {
+            raw.contains("HTTP 401") || raw.contains("HTTP 403") -> {
+                "${providerLabel}挂载已写入，但目录读取被拒绝（凭证未被 OpenList 接受），请重新登录更新凭证"
+            }
+            raw.contains("HTTP 404") -> {
+                "${providerLabel}挂载已写入，但未找到挂载目录，请刷新挂载列表后重试"
+            }
+            raw.contains("OpenList WebDAV 访问失败") &&
+                (raw.contains("HTTP 500") || raw.contains("HTTP 502") || raw.contains("HTTP 503")) -> {
+                "${providerLabel}挂载已写入，但目录读取失败（OpenList 驱动初始化异常），请重新登录或检查凭证是否过期"
+            }
+            raw.contains("Failed to connect", ignoreCase = true) ||
+                raw.contains("Connection refused", ignoreCase = true) ||
+                raw.contains("timeout", ignoreCase = true) ||
+                raw.contains("Unable to resolve host", ignoreCase = true) -> {
+                "本地 OpenList 服务未就绪，请等待启动完成或点击「一键重启」后重试"
+            }
+            else -> "${providerLabel}挂载已写入，但目录读取失败：${raw.take(120).ifBlank { "请稍后重试" }}"
+        }
+    }
+
+    private fun formatCloudOperationError(providerLabel: String, action: String, err: Throwable): String {
+        val msg = err.message.orEmpty().trim()
+        if (err is OpenListApiException) return msg.ifBlank { "${providerLabel}${action}失败，请稍后重试" }
+        val alreadyFriendly = listOf(
+            providerLabel, "本地 OpenList", "OpenList", "网盘", "无法", "未检测", "未能", "夸克", "百度"
+        ).any { msg.startsWith(it) }
+        return if (alreadyFriendly && msg.isNotBlank()) {
+            msg
+        } else {
+            "${providerLabel}${action}失败：${msg.take(120).ifBlank { "请稍后重试" }}"
+        }
     }
 
     private suspend fun persistLocalWebDavCredentials(username: String, password: String) {
@@ -1718,18 +1838,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshCloudMounts(silent: Boolean = true) {
         viewModelScope.launch(Dispatchers.IO) {
-            val auth = authenticateLocalOpenList()
-            if (auth.isFailure) {
-                if (!silent) _toastMessage.value = auth.exceptionOrNull()?.message
-                return@launch
-            }
-            val token = auth.getOrThrow().first
-            app.openListApiClient.listStorages(token)
+            withOpenListTokenRetry { token -> app.openListApiClient.listStorages(token) }
                 .onSuccess { list ->
                     _cloudStorageMounts.value = list
                     app.cloudAuthAlertMonitor.applyStorageSnapshot(list)
                 }
-                .onFailure { if (!silent) _toastMessage.value = "刷新网盘状态失败：${it.message}" }
+                .onFailure {
+                    if (!silent) {
+                        _toastMessage.value = formatCloudOperationError("网盘", "刷新状态", it)
+                    }
+                }
         }
     }
 
@@ -1737,24 +1855,86 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _cloudMountBusy.value = true
             try {
-                val auth = authenticateLocalOpenList().getOrElse {
-                    _toastMessage.value = it.message ?: "OpenList 登录失败"
+                val mergedCookie = OpenListLocalApiClient.mergeCookieHeaders(cookie)
+                if (!OpenListLocalApiClient.isValidQuarkCookie(mergedCookie)) {
+                    _toastMessage.value = "夸克 Cookie 不完整：需同时包含 __pus 与 __puus，请重新登录或手动粘贴完整 Cookie"
                     return@launch
                 }
-                val token = auth.first
-                app.openListApiClient.upsertQuarkStorage(token, cookie)
-                    .onSuccess { item ->
-                        app.cloudAuthAlertMonitor.clearProviderAlert("quark")
-                        app.openListApiClient.listStorages(token).onSuccess {
-                            _cloudStorageMounts.value = it
-                            app.cloudAuthAlertMonitor.applyStorageSnapshot(it)
-                        }
-                        app.notifyRemoteChannels(pushSchedules = false)
-                        _toastMessage.value = "夸克网盘挂载成功（${item.mountPath}）"
+                val upsert = withOpenListTokenRetry { token ->
+                    app.openListApiClient.upsertQuarkStorage(token, mergedCookie)
+                }
+                val item = upsert.getOrElse { err ->
+                    _toastMessage.value = formatCloudOperationError("夸克网盘", "挂载", err)
+                    return@launch
+                }
+                // 先刷新挂载快照，让界面展示 OpenList 实际状态
+                withOpenListTokenRetry { token -> app.openListApiClient.listStorages(token) }
+                    .onSuccess { list ->
+                        _cloudStorageMounts.value = list
+                        app.cloudAuthAlertMonitor.applyStorageSnapshot(list)
                     }
-                    .onFailure { err ->
-                        _toastMessage.value = "夸克挂载失败：${err.message}"
+                val probe = probeCloudMountReadable("夸克网盘", item)
+                val entryCount = probe.getOrElse { err ->
+                    _toastMessage.value = err.message ?: "夸克网盘挂载已写入，但目录读取失败，请重新登录后重试"
+                    return@launch
+                }
+                app.cloudAuthAlertMonitor.clearProviderAlert("quark")
+                app.notifyRemoteChannels(pushSchedules = false)
+                _toastMessage.value = "夸克网盘挂载成功（${item.mountPath}），目录读取正常（${entryCount} 项）"
+            } finally {
+                _cloudMountBusy.value = false
+            }
+        }
+    }
+
+    /**
+     * 夸克登录弹窗自动/重试挂载入口：
+     * 成功时由弹窗关闭并展示成功 Toast；失败时把具体中文原因回传给弹窗保持打开并允许重试。
+     */
+    fun mountQuarkFromLogin(cookie: String, onResult: (Result<Int>) -> Unit) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _cloudMountBusy.value = true
+            try {
+                val mergedCookie = OpenListLocalApiClient.mergeCookieHeaders(cookie)
+                if (!OpenListLocalApiClient.isValidQuarkCookie(mergedCookie)) {
+                    withContext(Dispatchers.Main.immediate) {
+                        onResult(Result.failure(IllegalStateException("夸克 Cookie 不完整：需同时包含 __pus 与 __puus，请重新登录或手动粘贴完整 Cookie")))
                     }
+                    return@launch
+                }
+                val upsert = withOpenListTokenRetry { token ->
+                    app.openListApiClient.upsertQuarkStorage(token, mergedCookie)
+                }
+                val item = upsert.getOrElse { err ->
+                    withContext(Dispatchers.Main.immediate) {
+                        onResult(Result.failure(IllegalStateException(formatCloudOperationError("夸克网盘", "挂载", err))))
+                    }
+                    return@launch
+                }
+                withOpenListTokenRetry { token -> app.openListApiClient.listStorages(token) }
+                    .onSuccess { list ->
+                        _cloudStorageMounts.value = list
+                        app.cloudAuthAlertMonitor.applyStorageSnapshot(list)
+                    }
+                val probe = probeCloudMountReadable("夸克网盘", item)
+                val entryCount = probe.getOrElse { err ->
+                    withContext(Dispatchers.Main.immediate) {
+                        onResult(Result.failure(IllegalStateException(err.message ?: "夸克网盘挂载已写入，但目录读取失败，请重新登录后重试")))
+                    }
+                    return@launch
+                }
+                app.cloudAuthAlertMonitor.clearProviderAlert("quark")
+                app.notifyRemoteChannels(pushSchedules = false)
+                _toastMessage.value = "夸克网盘挂载成功（${item.mountPath}），目录读取正常（${entryCount} 项）"
+                withContext(Dispatchers.Main.immediate) {
+                    onResult(Result.success(entryCount))
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                withContext(Dispatchers.Main.immediate) {
+                    onResult(Result.failure(IllegalStateException(formatCloudOperationError("夸克网盘", "挂载", err))))
+                }
             } finally {
                 _cloudMountBusy.value = false
             }
@@ -1765,24 +1945,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _cloudMountBusy.value = true
             try {
-                val auth = authenticateLocalOpenList().getOrElse {
-                    _toastMessage.value = it.message ?: "OpenList 登录失败"
+                val extracted = OpenListLocalApiClient.extractBaiduRefreshToken(refreshToken)
+                if (extracted.isNullOrBlank()) {
+                    _toastMessage.value = "未识别到有效的百度网盘 refresh_token，请重新登录或粘贴完整 refresh_token"
                     return@launch
                 }
-                val token = auth.first
-                app.openListApiClient.upsertBaiduStorage(token, refreshToken)
-                    .onSuccess { item ->
-                        app.cloudAuthAlertMonitor.clearProviderAlert("baidu")
-                        app.openListApiClient.listStorages(token).onSuccess {
-                            _cloudStorageMounts.value = it
-                            app.cloudAuthAlertMonitor.applyStorageSnapshot(it)
-                        }
-                        app.notifyRemoteChannels(pushSchedules = false)
-                        _toastMessage.value = "百度网盘挂载成功（${item.mountPath}）"
+                val upsert = withOpenListTokenRetry { token ->
+                    app.openListApiClient.upsertBaiduStorage(token, extracted)
+                }
+                val item = upsert.getOrElse { err ->
+                    _toastMessage.value = formatCloudOperationError("百度网盘", "挂载", err)
+                    return@launch
+                }
+                withOpenListTokenRetry { token -> app.openListApiClient.listStorages(token) }
+                    .onSuccess { list ->
+                        _cloudStorageMounts.value = list
+                        app.cloudAuthAlertMonitor.applyStorageSnapshot(list)
                     }
-                    .onFailure { err ->
-                        _toastMessage.value = "百度网盘挂载失败：${err.message}"
-                    }
+                val probe = probeCloudMountReadable("百度网盘", item)
+                val entryCount = probe.getOrElse { err ->
+                    _toastMessage.value = err.message ?: "百度网盘挂载已写入，但目录读取失败，请重新登录后重试"
+                    return@launch
+                }
+                app.cloudAuthAlertMonitor.clearProviderAlert("baidu")
+                app.notifyRemoteChannels(pushSchedules = false)
+                _toastMessage.value = "百度网盘挂载成功（${item.mountPath}），目录读取正常（${entryCount} 项）"
             } finally {
                 _cloudMountBusy.value = false
             }
@@ -1793,20 +1980,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             _cloudMountBusy.value = true
             try {
-                val auth = authenticateLocalOpenList().getOrElse {
-                    _toastMessage.value = it.message ?: "OpenList 登录失败"
-                    return@launch
+                withOpenListTokenRetry { token ->
+                    app.openListApiClient.deleteStorage(token, storageId)
+                }.onSuccess {
+                    withOpenListTokenRetry { token -> app.openListApiClient.listStorages(token) }
+                        .onSuccess { list ->
+                            _cloudStorageMounts.value = list
+                            app.cloudAuthAlertMonitor.applyStorageSnapshot(list)
+                        }
+                    app.notifyRemoteChannels(pushSchedules = false)
+                    _toastMessage.value = "已解绑 $label（不影响网盘源文件）"
+                }.onFailure { err ->
+                    _toastMessage.value = formatCloudOperationError(label, "解绑", err)
                 }
-                val token = auth.first
-                app.openListApiClient.deleteStorage(token, storageId)
-                    .onSuccess {
-                        app.openListApiClient.listStorages(token).onSuccess { _cloudStorageMounts.value = it }
-                        app.notifyRemoteChannels(pushSchedules = false)
-                        _toastMessage.value = "已解绑 $label（不影响网盘源文件）"
-                    }
-                    .onFailure { err ->
-                        _toastMessage.value = "解绑失败：${err.message}"
-                    }
             } finally {
                 _cloudMountBusy.value = false
             }

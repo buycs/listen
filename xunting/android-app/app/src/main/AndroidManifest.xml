@@ -36,6 +36,14 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
 
+    <!-- Android 11+ 包可见性：允许查询 application/json 分享接收器，以从系统分享面板剔除会沉底的文件管理 -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.SEND" />
+            <data android:mimeType="application/json" />
+        </intent>
+    </queries>
+
     <application
         android:name=".XuntingApplication"
         android:allowBackup="false"

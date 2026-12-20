@@ -1,3 +1,5 @@
+[x-cloak] { display: none !important; }
+
 :root {
   --primary: #2e7d32;
   --primary-soft: #e3f2e4;

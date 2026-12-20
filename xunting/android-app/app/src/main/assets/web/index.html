@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=215" />
+  <link rel="stylesheet" href="css/style.css?v=216" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=215"></script>
-  <script src="js/transport.js?v=215"></script>
-  <script src="js/qr-decoder.js?v=215"></script>
-  <script src="js/app.js?v=215"></script>
+  <script src="js/crypto.js?v=216"></script>
+  <script src="js/transport.js?v=216"></script>
+  <script src="js/qr-decoder.js?v=216"></script>
+  <script src="js/app.js?v=216"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -401,7 +401,7 @@
                   title="更多模式操作" aria-label="更多模式操作"
                   :aria-expanded="modeMenuOpen ? 'true' : 'false'"
                   @click="toggleModeMenu()">⋮</button>
-          <div class="sched-more-menu" x-show="modeMenuOpen" :hidden="!modeMenuOpen" hidden>
+          <div class="sched-more-menu" x-show="modeMenuOpen" :hidden="!modeMenuOpen" hidden x-cloak>
             <button type="button" class="sched-more-item" :disabled="modeSlots().length === 0"
                     @click="closeModeMenu(); enterSelectionMode()">批量选择…</button>
             <button type="button" class="sched-more-item" :disabled="modeSlots().length === 0"
@@ -598,7 +598,7 @@
       </template>
     </div>
 
-    <div class="modal-backdrop" x-show="planFolderPickerOpen" :hidden="!planFolderPickerOpen" hidden @click.self="closePlanFolderPicker()" style="z-index:65;">
+    <div class="modal-backdrop" x-show="planFolderPickerOpen" :hidden="!planFolderPickerOpen" hidden @click.self="closePlanFolderPicker()" style="z-index:65;" x-cloak>
       <div class="modal-sheet">
         <div class="row between">
           <span class="modal-title" x-text="planSourceChangePlanId ? '更换计划目录' : '新建计划：选择音频目录'"></span>
@@ -648,7 +648,7 @@
       </div>
     </div>
 
-    <div class="modal-backdrop" x-show="planTrackPickerOpen" :hidden="!planTrackPickerOpen" hidden @click.self="planTrackPickerOpen = false" style="z-index:65;">
+    <div class="modal-backdrop" x-show="planTrackPickerOpen" :hidden="!planTrackPickerOpen" hidden @click.self="planTrackPickerOpen = false" style="z-index:65;" x-cloak>
       <div class="modal-sheet">
         <div class="row between">
           <span class="modal-title" x-text="'点选播放音频（' + planTrackSelected.size + '/' + planTracks.length + '）'"></span>
@@ -676,7 +676,7 @@
     </div>
 
     <template x-if="planEditOpen && planEditDraft">
-      <div class="modal-backdrop" :hidden="!(planEditOpen && planEditDraft)" hidden @click.self="closePlanEditor()" style="z-index:60;">
+      <div class="modal-backdrop" :hidden="!(planEditOpen && planEditDraft)" hidden @click.self="closePlanEditor()" style="z-index:60;" x-cloak>
         <div class="modal-sheet editor-sheet">
           <div class="modal-header row between">
             <span class="modal-title">计划设置</span>
@@ -858,7 +858,7 @@
       </div>
     </template>
 
-    <div class="modal-backdrop" x-show="stepEditOpen" :hidden="!stepEditOpen" hidden @click.self="stepEditOpen = false" style="z-index:60;">
+    <div class="modal-backdrop" x-show="stepEditOpen" :hidden="!stepEditOpen" hidden @click.self="stepEditOpen = false" style="z-index:60;" x-cloak>
       <div class="modal-sheet editor-sheet">
         <div class="modal-header row between">
           <span class="modal-title" x-text="stepEditDraft.id ? '步骤播放方式' : '添加播放步骤'"></span>
@@ -983,7 +983,7 @@
       </div>
     </div>
 
-    <div class="modal-backdrop" x-show="copySlotTarget !== null" :hidden="!(copySlotTarget !== null)" hidden @click.self="copySlotTarget = null" style="z-index:65;">
+    <div class="modal-backdrop" x-show="copySlotTarget !== null" :hidden="!(copySlotTarget !== null)" hidden @click.self="copySlotTarget = null" style="z-index:65;" x-cloak>
       <div class="modal-sheet">
         <div class="row between">
           <span class="modal-title">复制时间槽到…</span>
@@ -998,7 +998,7 @@
     </div>
 
     <!-- 清空当前模式确认 -->
-    <div class="modal-backdrop" x-show="clearModeOpen" :hidden="!clearModeOpen" hidden @click.self="closeClearModeConfirm()" style="z-index:66;">
+    <div class="modal-backdrop" x-show="clearModeOpen" :hidden="!clearModeOpen" hidden @click.self="closeClearModeConfirm()" style="z-index:66;" x-cloak>
       <div class="modal-sheet">
         <div class="row between">
           <span class="modal-title">清空当前模式</span>
@@ -1014,7 +1014,7 @@
     </div>
 
     <!-- 批量删除已选时间槽确认 -->
-    <div class="modal-backdrop" x-show="batchDeleteOpen" :hidden="!batchDeleteOpen" hidden @click.self="closeBatchDeleteConfirm()" style="z-index:66;">
+    <div class="modal-backdrop" x-show="batchDeleteOpen" :hidden="!batchDeleteOpen" hidden @click.self="closeBatchDeleteConfirm()" style="z-index:66;" x-cloak>
       <div class="modal-sheet">
         <div class="row between">
           <span class="modal-title">批量删除时间槽</span>
@@ -1030,7 +1030,7 @@
     </div>
 
     <!-- 统一复制配置弹窗（承接菜单/长按/右键/空态/批量选择全部复制入口） -->
-    <div class="modal-backdrop" x-show="bulkCopyOpen" :hidden="!bulkCopyOpen" hidden @click.self="closeBulkCopyDialog()" style="z-index:67;">
+    <div class="modal-backdrop" x-show="bulkCopyOpen" :hidden="!bulkCopyOpen" hidden @click.self="closeBulkCopyDialog()" style="z-index:67;" x-cloak>
       <div class="modal-sheet bulk-copy-sheet">
         <div class="modal-header row between">
           <span class="modal-title">复制排课</span>
@@ -1151,6 +1151,21 @@
         </div>
       </div>
     </div>
+
+    <!-- 批量选择操作栏：仅「播放计划」页且批量选择模式双条件满足时延迟挂载，禁止挂到全局框架层 -->
+    <template x-if="tab === 'schedules' && !!selectionMode">
+      <div class="bottom-nav selection-action-bar"
+           x-show="tab === 'schedules' && !!selectionMode" x-cloak>
+        <div class="bottom-nav-inner selection-action-inner">
+          <button type="button" class="selection-action-btn primary"
+                  :disabled="selectedSlotIds.length === 0 || isPending('bulkCopy') || isPending('batchDelete')"
+                  @click="openCopyModeFromSelection()">复制到其他模式 (<span x-text="selectedSlotIds.length"></span>)</button>
+          <button type="button" class="selection-action-btn danger"
+                  :disabled="selectedSlotIds.length === 0 || isPending('bulkCopy') || isPending('batchDelete')"
+                  @click="openBatchDeleteConfirm()">删除 (<span x-text="selectedSlotIds.length"></span>)</button>
+        </div>
+      </div>
+    </template>
   </main>
 
   <!-- ==================== TAB 3: 资源库 ==================== -->
@@ -1705,8 +1720,8 @@
     </div>
   </main>
 
-  <!-- 底部 4 标签导航栏（批量选择态时临时替换为选择操作栏） -->
-  <nav class="bottom-nav" x-show="!selectionMode">
+  <!-- 底部 4 标签导航栏（批量选择态由播放计划页内部操作栏接管，不在此处挂载批量操作条） -->
+  <nav class="bottom-nav" x-show="!(tab === 'schedules' && !!selectionMode)">
     <div class="bottom-nav-inner">
       <button class="nav-item" :class="tab === 'player' ? 'active' : ''" @click="switchTab('player')">
         <span class="nav-icon">▶</span><span>播控首页</span>
@@ -1722,19 +1737,8 @@
       </button>
     </div>
   </nav>
-  <div class="bottom-nav selection-action-bar" x-show="!!selectionMode">
-    <div class="bottom-nav-inner selection-action-inner">
-      <button type="button" class="selection-action-btn primary"
-              :disabled="selectedSlotIds.length === 0 || isPending('bulkCopy') || isPending('batchDelete')"
-              @click="openCopyModeFromSelection()">复制到其他模式 (<span x-text="selectedSlotIds.length"></span>)</button>
-      <button type="button" class="selection-action-btn danger"
-              :disabled="selectedSlotIds.length === 0 || isPending('bulkCopy') || isPending('batchDelete')"
-              @click="openBatchDeleteConfirm()">删除 (<span x-text="selectedSlotIds.length"></span>)</button>
-    </div>
-  </div>
-
   <!-- 播放列表弹窗 -->
-  <div class="modal-backdrop" style="z-index:78;" x-show="playlistOpen" :hidden="!playlistOpen" hidden @click.self="playlistOpen = false">
+  <div class="modal-backdrop" style="z-index:78;" x-show="playlistOpen" :hidden="!playlistOpen" hidden @click.self="playlistOpen = false" x-cloak>
     <div class="modal-sheet">
       <div class="row between">
         <span class="bold" style="font-size:16px;" x-text="'播放列表（' + ((status.queue && status.queue.length) || 0) + '）'"></span>
@@ -1756,7 +1760,7 @@
   </div>
 
   <!-- 定时播放弹窗 -->
-  <div class="modal-backdrop" style="z-index:78;" x-show="sleepTimerOpen" :hidden="!sleepTimerOpen" hidden @click.self="sleepTimerOpen = false">
+  <div class="modal-backdrop" style="z-index:78;" x-show="sleepTimerOpen" :hidden="!sleepTimerOpen" hidden @click.self="sleepTimerOpen = false" x-cloak>
     <div class="modal-sheet">
       <div class="row between">
         <span class="bold" style="font-size:16px;">定时播放</span>
@@ -1785,7 +1789,7 @@
 
 
   <!-- 修改时间槽 -->
-  <div class="modal-backdrop" x-show="slotEditOpen" :hidden="!slotEditOpen" hidden @click.self="slotEditOpen = false" style="z-index:60;">
+  <div class="modal-backdrop" x-show="slotEditOpen" :hidden="!slotEditOpen" hidden @click.self="slotEditOpen = false" style="z-index:60;" x-cloak>
     <div class="modal-sheet editor-sheet">
       <div class="modal-header row between">
         <span class="modal-title" x-text="'修改时间槽（' + modeLabel(slotEditDraft.mode) + '）'"></span>
@@ -1830,7 +1834,7 @@
     </div>
   </div>
 
-  <div class="wheel-backdrop" x-show="timeWheelOpen" :hidden="!timeWheelOpen" hidden @click.self="timeWheelOpen = false">
+  <div class="wheel-backdrop" x-show="timeWheelOpen" :hidden="!timeWheelOpen" hidden @click.self="timeWheelOpen = false" x-cloak>
     <div class="wheel-sheet">
       <div class="row between">
         <button type="button" class="sm outline" @click="timeWheelOpen = false">取消</button>
@@ -1867,7 +1871,7 @@
   </div>
 
   <!-- 上下滑动轮盘选择器弹窗 -->
-  <div class="wheel-backdrop" x-show="wheelOpen" :hidden="!wheelOpen" hidden @click.self="wheelOpen = false">
+  <div class="wheel-backdrop" x-show="wheelOpen" :hidden="!wheelOpen" hidden @click.self="wheelOpen = false" x-cloak>
     <div class="wheel-sheet">
       <div class="row between">
         <button type="button" class="sm outline" @click="wheelOpen = false">取消</button>
@@ -1892,7 +1896,7 @@
   </div>
 
   <!-- 暂停排课弹窗 -->
-  <div class="modal-backdrop" x-show="pauseSheetOpen" :hidden="!pauseSheetOpen" hidden @click.self="pauseSheetOpen = false" style="z-index:72;">
+  <div class="modal-backdrop" x-show="pauseSheetOpen" :hidden="!pauseSheetOpen" hidden @click.self="pauseSheetOpen = false" style="z-index:72;" x-cloak>
     <div class="modal-sheet">
       <div class="row between">
         <span class="modal-title">暂停排课</span>
@@ -1913,7 +1917,7 @@
   </div>
 
   <!-- 重命名自定义模式弹窗 -->
-  <div class="modal-backdrop" x-show="customRenameOpen" :hidden="!customRenameOpen" hidden @click.self="closeCustomRename()" style="z-index:72;">
+  <div class="modal-backdrop" x-show="customRenameOpen" :hidden="!customRenameOpen" hidden @click.self="closeCustomRename()" style="z-index:72;" x-cloak>
     <div class="modal-sheet">
       <div class="row between">
         <span class="modal-title">重命名自定义模式</span>
@@ -1931,7 +1935,7 @@
   </div>
 
   <!-- 更多操作面板 -->
-  <div class="modal-backdrop" x-show="actionMenuOpen" :hidden="!actionMenuOpen" hidden @click.self="actionMenuOpen = false" style="z-index:76;">
+  <div class="modal-backdrop" x-show="actionMenuOpen" :hidden="!actionMenuOpen" hidden @click.self="actionMenuOpen = false" style="z-index:76;" x-cloak>
     <div class="modal-sheet">
       <div class="row between">
         <span class="modal-title" x-text="actionMenuTitle"></span>
@@ -2059,7 +2063,7 @@
   </div>
 
   <!-- 本地文件安全删除弹窗 -->
-  <div class="modal-backdrop" x-show="localDeleteOpen" :hidden="!localDeleteOpen" hidden @click.self="cancelLocalDelete()" style="z-index:74;">
+  <div class="modal-backdrop" x-show="localDeleteOpen" :hidden="!localDeleteOpen" hidden @click.self="cancelLocalDelete()" style="z-index:74;" x-cloak>
     <div class="modal-sheet">
       <div class="row between">
         <span class="modal-title" x-text="localDeleteIsFolder ? '删除本地文件夹？' : '删除本地音频？'"></span>
@@ -2086,7 +2090,7 @@
   </div>
 
   <!-- 删除单条收听记录二次确认弹窗 -->
-  <div class="modal-backdrop" x-show="deletePlayLogOpen" :hidden="!deletePlayLogOpen" hidden @click.self="cancelDeletePlayLog()" style="z-index:75;">
+  <div class="modal-backdrop" x-show="deletePlayLogOpen" :hidden="!deletePlayLogOpen" hidden @click.self="cancelDeletePlayLog()" style="z-index:75;" x-cloak>
     <div class="modal-sheet">
       <div class="row between">
         <span class="modal-title">删除该条收听记录？</span>
@@ -2106,7 +2110,7 @@
   </div>
 
   <!-- 每日目标轻量编辑弹窗（单孩/全部改全局；选中具体角色改角色独立目标） -->
-  <div class="modal-backdrop" x-show="statsGoalEditOpen" :hidden="!statsGoalEditOpen" hidden @click.self="closeStatsGoalEditor()" style="z-index:79;">
+  <div class="modal-backdrop" x-show="statsGoalEditOpen" :hidden="!statsGoalEditOpen" hidden @click.self="closeStatsGoalEditor()" style="z-index:79;" x-cloak>
     <div class="modal-sheet">
       <div class="row between">
         <span class="modal-title" x-text="statsGoalEditTitle()"></span>
@@ -2128,7 +2132,7 @@
   </div>
 
   <!-- 账本记录角色标签多选浮层 -->
-  <div class="modal-backdrop" x-show="roleTagPickerOpen" :hidden="!roleTagPickerOpen" hidden @click.self="closeRecordRolePicker()" style="z-index:77;">
+  <div class="modal-backdrop" x-show="roleTagPickerOpen" :hidden="!roleTagPickerOpen" hidden @click.self="closeRecordRolePicker()" style="z-index:77;" x-cloak>
     <div class="modal-sheet">
       <div class="row between">
         <span class="modal-title">标记听众角色</span>
@@ -2154,7 +2158,7 @@
   </div>
 
   <!-- 多孩角色管理弹窗 -->
-  <div class="modal-backdrop" x-show="roleManageOpen" :hidden="!roleManageOpen" hidden @click.self="closeRoleManage()" style="z-index:86;">
+  <div class="modal-backdrop" x-show="roleManageOpen" :hidden="!roleManageOpen" hidden @click.self="closeRoleManage()" style="z-index:86;" x-cloak>
     <div class="modal-sheet">
       <div class="row between">
         <span class="modal-title">多孩角色管理</span>
@@ -2223,7 +2227,7 @@
   </div>
 
   <!-- 配对与连接状态 -->
-  <div class="modal-backdrop" x-show="pairingOpen" :hidden="!pairingOpen" hidden @click.self="closePairing()" style="z-index:80;">
+  <div class="modal-backdrop" x-show="pairingOpen" :hidden="!pairingOpen" hidden @click.self="closePairing()" style="z-index:80;" x-cloak>
     <div class="modal-sheet editor-sheet">
       <div class="modal-header row between">
         <span class="modal-title">连接与配对</span>
@@ -2420,7 +2424,7 @@
     </div>
   </div>
 
-  <div class="toast" x-show="toastText" x-text="toastText"></div>
+  <div class="toast" x-show="toastText" x-text="toastText" x-cloak></div>
 </div>
 </body>
 </html>

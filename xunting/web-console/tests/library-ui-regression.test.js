@@ -1,6 +1,6 @@
 /**
  * Web 资源库对称 UI 静态回归检查（Node 原生，无 ESLint/JSDOM 依赖）
- * 校验：移除了扫描按钮/网盘配置入口/顶部冗余条；存在统一面包屑、3 键、受控递归预检确认、缓存任务面板、大文件提醒、删除路径接口与 v215 缓存版本。
+ * 校验：移除了扫描按钮/网盘配置入口/顶部冗余条；存在统一面包屑、3 键、受控递归预检确认、缓存任务面板、大文件提醒、删除路径接口与 v216 缓存版本。
  */
 const assert = require('assert/strict');
 const fs = require('fs');
@@ -94,6 +94,6 @@ assert.ok(css.includes('.lib-act-btn') && css.includes('width: 32px'), '紧凑�
 assert.ok(css.includes('.lib-task-pill') && css.includes('.lib-task-badge'), '顶部任务胶囊样式缺失');
 
 // 6. 版本号
-assert.ok(html.includes('?v=215') && sw.includes('xunting-shell-v215') && js.includes("webShellVersion: 'v215'"), 'Web 壳版本未升级至 v215');
+assert.ok(html.includes('?v=216') && sw.includes('xunting-shell-v216') && js.includes("webShellVersion: 'v216'"), 'Web 壳版本未升级至 v216');
 
 console.log('PASS web library symmetric UI regression');

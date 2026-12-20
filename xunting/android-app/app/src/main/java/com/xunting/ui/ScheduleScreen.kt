@@ -63,6 +63,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.ui.draw.clip
@@ -111,8 +112,7 @@ import java.time.format.DateTimeFormatter
  */
 @Composable
 fun ScheduleScreen(
-    viewModel: MainViewModel,
-    onSelectionBarChange: (ScheduleSelectionBarState?) -> Unit = {}
+    viewModel: MainViewModel
 ) {
     val ui by viewModel.scheduleUi.collectAsState()
     val settings by viewModel.settings.collectAsState()
@@ -154,6 +154,7 @@ fun ScheduleScreen(
     var bulkCopyRequest by remember { mutableStateOf<BulkCopyDialogRequest?>(null) }
     var showClearModeConfirm by remember { mutableStateOf<ScheduleMode?>(null) }
     var selectionMode by remember { mutableStateOf<ScheduleMode?>(null) }
+    // 批量选择状态严格收口在播放计划页内部：离开计划 Tab 时本页退出组合，状态自动销毁清零
     var selectedSlotIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var showPlanPicker by remember { mutableStateOf(false) }
@@ -253,41 +254,14 @@ fun ScheduleScreen(
         if (filtered != selectedSlotIds) selectedSlotIds = filtered
     }
 
-    DisposableEffect(Unit) {
-        onDispose { onSelectionBarChange(null) }
-    }
-
-    LaunchedEffect(selectionMode, selectedSlotIds, selectionSlots) {
-        val activeMode = selectionMode
-        if (activeMode == null) {
-            onSelectionBarChange(null)
-        } else {
-            val validIds = selectionSlots.map { it.id }.toSet()
-            val selectedCount = selectedSlotIds.count { it in validIds }
-            onSelectionBarChange(
-                ScheduleSelectionBarState(
-                    selectedCount = selectedCount,
-                    onCopyToOther = {
-                        bulkCopyRequest = BulkCopyDialogRequest(
-                            entry = BulkCopyDialogEntry.COPY_SELECTED,
-                            currentMode = activeMode,
-                            preselectedSlotIds = selectedSlotIds.intersect(validIds),
-                            exitSelectionOnConfirm = true
-                        )
-                    },
-                    onDelete = { showBatchDeleteConfirm = true }
-                )
-            )
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(start = 14.dp, end = 14.dp, top = 10.dp, bottom = if (isSelectionMode) 74.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
         // 第一块：排课控制 / 状态区（运行状态、暂停与长假期开关、排课音量）
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             StatusCard(
@@ -485,6 +459,27 @@ fun ScheduleScreen(
                 },
                 onDelete = { deletingPlan = it },
                 onAdvance = { plan, delta -> viewModel.advancePlanCursor(plan.id, delta) }
+            )
+        }
+        }
+
+        // 批量选择操作栏严格作为「播放计划」页内部底部局部组件渲染，不挂载到全局 Scaffold
+        selectionMode?.let { activeMode ->
+            val activeIds = selectionSlots.map { it.id }.toSet()
+            ScheduleSelectionBottomBar(
+                state = ScheduleSelectionBarState(
+                    selectedCount = selectedSlotIds.count { it in activeIds },
+                    onCopyToOther = {
+                        bulkCopyRequest = BulkCopyDialogRequest(
+                            entry = BulkCopyDialogEntry.COPY_SELECTED,
+                            currentMode = activeMode,
+                            preselectedSlotIds = selectedSlotIds.intersect(activeIds),
+                            exitSelectionOnConfirm = true
+                        )
+                    },
+                    onDelete = { showBatchDeleteConfirm = true }
+                ),
+                modifier = Modifier.align(Alignment.BottomCenter)
             )
         }
     }
@@ -886,6 +881,63 @@ fun ScheduleScreen(
                 if (request.exitSelectionOnConfirm) exitSelectionMode()
             }
         )
+    }
+}
+
+/** 播放计划页专属批量选择底部操作栏（仅页内渲染，不进入全局 Scaffold bottomBar） */
+@Composable
+private fun ScheduleSelectionBottomBar(
+    state: ScheduleSelectionBarState,
+    modifier: Modifier = Modifier
+) {
+    val enabled = state.selectedCount > 0
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        tonalElevation = 3.dp,
+        shadowElevation = 6.dp
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(
+                onClick = state.onCopyToOther,
+                enabled = enabled,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+            ) {
+                Text(
+                    text = "复制到其他模式 (${state.selectedCount})",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Button(
+                onClick = state.onDelete,
+                enabled = enabled,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(44.dp),
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError
+                )
+            ) {
+                Text(
+                    text = "删除 (${state.selectedCount})",
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
     }
 }
 

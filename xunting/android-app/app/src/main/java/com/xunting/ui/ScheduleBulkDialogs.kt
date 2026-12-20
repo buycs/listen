@@ -51,7 +51,7 @@ import com.xunting.domain.schedule.CopyStrategy
 import com.xunting.domain.schedule.ScheduleModeResolver
 import com.xunting.domain.schedule.normalizeSlotTimeKey
 
-/** 底部选择操作栏状态：由 ScheduleScreen 同步给 MainActivity 替换底部主导航 */
+/** 播放计划页内部批量选择底部操作栏状态（不再上抛到全局 MainActivity / Scaffold） */
 data class ScheduleSelectionBarState(
     val selectedCount: Int,
     val onCopyToOther: () -> Unit,

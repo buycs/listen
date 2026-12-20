@@ -89,7 +89,9 @@ import com.xunting.sync.OpenListPhase
 import com.xunting.sync.OpenListProcessManager
 import com.xunting.sync.OpenListProcessState
 import com.xunting.sync.OpenListStorageItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -1130,7 +1132,7 @@ private fun BackupRestoreSection(viewModel: MainViewModel) {
     val pendingRestore by viewModel.pendingBackupRestore.collectAsState()
 
     val saveBackupLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/json")
+        contract = ActivityResultContracts.CreateDocument(BackupTransferPolicy.CREATE_DOCUMENT_MIME_TYPE)
     ) { uri ->
         if (uri != null) viewModel.saveBackupTo(uri)
     }
@@ -1144,35 +1146,41 @@ private fun BackupRestoreSection(viewModel: MainViewModel) {
     SettingsGroupCard {
         SettingsListRow(
             icon = Icons.Default.CloudDownload,
-            title = "保存备份到本地",
-            desc = "课表、进度与账本（脱敏不含任何凭据）",
+            title = BackupTransferPolicy.SAVE_LOCAL_LABEL,
+            desc = "通过系统文件管理器选择保存位置（JSON，最稳妥）",
             enabled = !busy,
             onClick = { saveBackupLauncher.launch(viewModel.defaultBackupFileName()) }
         )
         SettingsDivider()
         SettingsListRow(
             icon = Icons.Default.CloudDownload,
-            title = "分享备份文件",
-            desc = "通过系统分享发送备份 JSON",
+            title = BackupTransferPolicy.SHARE_LABEL,
+            desc = BackupTransferPolicy.SHARE_DESC,
             enabled = !busy,
             onClick = {
                 scope.launch {
-                    runCatching {
-                        val file = viewModel.exportBackupFileToCache()
-                        val uri = FileProvider.getUriForFile(
-                            context,
-                            "${context.packageName}.fileprovider",
-                            file
-                        )
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "application/json"
-                            putExtra(Intent.EXTRA_STREAM, uri)
-                            putExtra(Intent.EXTRA_SUBJECT, file.name)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    val file = runCatching { viewModel.exportBackupFileToCache() }
+                        .getOrElse { err ->
+                            viewModel.showToast("分享备份失败：${err.message ?: "未知错误"}")
+                            return@launch
                         }
-                        context.startActivity(Intent.createChooser(sendIntent, "分享备份文件"))
-                    }.onFailure { err ->
-                        viewModel.showToast("分享备份失败：${err.message ?: "未知错误"}")
+                    withContext(Dispatchers.Main.immediate) {
+                        val activity = context.findForegroundActivity()
+                        if (!BackupShareIntentFactory.isUsableForegroundActivity(activity)) {
+                            viewModel.showToast("分享备份失败：当前页面已不可用，请返回设置页重试")
+                            return@withContext
+                        }
+                        runCatching {
+                            val host = activity!!
+                            val uri = FileProvider.getUriForFile(
+                                host,
+                                "${host.packageName}.fileprovider",
+                                file
+                            )
+                            host.startActivity(BackupShareIntentFactory.createChooser(host, uri, file.name))
+                        }.onFailure { err ->
+                            viewModel.showToast("分享备份失败：${err.message ?: "未知错误"}")
+                        }
                     }
                 }
             }
@@ -2082,9 +2090,12 @@ private fun StorageSection(
                 Button(
                     onClick = {
                         runCatching {
-                            context.startActivity(
+                            val activity = context.findForegroundActivity()
+                            if (!BackupShareIntentFactory.isUsableForegroundActivity(activity)) {
+                                error("当前页面已不可用")
+                            }
+                            activity!!.startActivity(
                                 Intent(Intent.ACTION_VIEW, Uri.parse(OpenListProcessManager.ADMIN_URL))
-                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             )
                         }.onFailure {
                             viewModel.showToast("未找到可用浏览器，请手动访问 ${OpenListProcessManager.ADMIN_URL}")
