@@ -624,15 +624,43 @@
    * 统一 3 态连接 UI 状态推导（纯函数，供 UI 与 Node.js 自动化测试复用）
    * 返回 { level: 'ok'|'warn'|'offline'|'error', label, detail, controlsDisabled }
    */
-  function deriveConnectionUiState(transportMode, connPhase, deviceOnline, activeNodeLabel, paired) {
+  function deriveConnectionUiState(transportMode, connPhase, deviceOnline, activeNodeLabel, paired, localAuth) {
     if (transportMode === 'LOCAL') {
-      if (connPhase === 'connected') {
+      const auth = localAuth && typeof localAuth === 'object' ? localAuth : {};
+      const pinPresent = auth.pinPresent === true;
+      const authenticated = auth.authenticated === true;
+      const pinInvalid = auth.pinInvalid === true;
+      if (!pinPresent) {
+        return {
+          level: 'warn',
+          label: '待输 PIN',
+          detail: '请输入播放端 4 位 PIN 完成局域网认证',
+          controlsDisabled: true
+        };
+      }
+      if (authenticated && connPhase === 'connected') {
         return { level: 'ok', label: '居家已连', detail: '居家局域网直连中', controlsDisabled: false };
       }
       if (connPhase === 'connecting' || connPhase === 'reconnecting') {
         return { level: 'warn', label: '直连连接中', detail: '正在连接居家局域网…', controlsDisabled: false };
       }
-      return { level: 'error', label: '直连异常', detail: '居家局域网服务未响应', controlsDisabled: true };
+      if (connPhase !== 'connected') {
+        return { level: 'error', label: '直连异常', detail: '居家局域网服务未响应', controlsDisabled: true };
+      }
+      if (pinInvalid) {
+        return {
+          level: 'error',
+          label: 'PIN 无效',
+          detail: 'PIN 码不正确，请在播放端「系统设置 → 远程控制」查看',
+          controlsDisabled: true
+        };
+      }
+      return {
+        level: 'warn',
+        label: '待输 PIN',
+        detail: '请点击「检测连接」验证当前 PIN 完成局域网认证',
+        controlsDisabled: true
+      };
     }
 
     // 远程控制 3 态：1 红认证/密钥错误，2 黄重连中(含节点名)，3 灰远程已连·播放端离线
@@ -674,9 +702,13 @@
     constructor(pin, callbacks) {
       markNonReactive(this, 'XuntingLocalHttpTransport');
       this.mode = 'LOCAL';
-      this.pin = pin || '';
+      this.pin = String(pin || '').trim();
       this.cb = callbacks;
       this.es = null;
+    }
+
+    setPin(pin) {
+      this.pin = String(pin || '').trim();
     }
 
     connect() {
@@ -716,6 +748,11 @@
         action,
         payload: payload || null
       };
+      const notifyAuth = (ok, error) => {
+        if (this.cb && typeof this.cb.onLocalAuthResult === 'function') {
+          try { this.cb.onLocalAuthResult(!!ok, error || ''); } catch (_) {}
+        }
+      };
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), 10000);
       try {
@@ -725,9 +762,23 @@
           body: JSON.stringify(req),
           signal: ctrl.signal
         });
+        if (resp.status === 401) {
+          let errData = null;
+          try { errData = await resp.json(); } catch (_) {}
+          const code = (errData && errData.error) || 'PIN_INVALID';
+          notifyAuth(false, code === 'PIN_INVALID' ? 'PIN_INVALID' : 'HTTP_401');
+          throw new Error(code === 'PIN_INVALID' ? 'PIN_INVALID' : 'HTTP 401');
+        }
         if (!resp.ok) throw new Error('HTTP ' + resp.status);
         const data = await resp.json();
-        if (!data.ok) throw new Error(data.error || '指令执行失败');
+        if (!data.ok) {
+          const code = data.error || '指令执行失败';
+          if (code === 'PIN_INVALID' || code === 'HTTP_401' || code === '401') {
+            notifyAuth(false, 'PIN_INVALID');
+          }
+          throw new Error(code);
+        }
+        notifyAuth(true, '');
         return data.data;
       } catch (e) {
         if ((e && e.name === 'AbortError') || ctrl.signal.aborted) {

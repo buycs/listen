@@ -1,7 +1,12 @@
 package com.xunting.remote
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Environment
 import android.util.Log
+import androidx.core.content.ContextCompat
 import com.xunting.data.prefs.XuntingPreferences
 import com.xunting.media.PlaybackHub
 import io.ktor.http.ContentType
@@ -11,6 +16,7 @@ import io.ktor.server.application.call
 import io.ktor.server.cio.CIO
 import io.ktor.server.engine.ApplicationEngine
 import io.ktor.server.engine.embeddedServer
+import io.ktor.server.request.receiveChannel
 import io.ktor.server.request.receiveText
 import io.ktor.server.response.cacheControl
 import io.ktor.server.response.header
@@ -34,6 +40,7 @@ import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.File
 
 data class LocalWebState(
     val running: Boolean = false,
@@ -68,6 +75,37 @@ internal data class LocalPairingResponseDto(
     val error: String? = null
 )
 
+@Serializable
+internal data class LocalMkdirRequestDto(
+    val parentDir: String = "",
+    val name: String = ""
+)
+
+@Serializable
+internal data class LocalMkdirResponseDto(
+    val ok: Boolean,
+    val path: String = "",
+    val alreadyExists: Boolean = false,
+    val error: String? = null
+)
+
+@Serializable
+internal data class LocalUploadResponseDto(
+    val ok: Boolean,
+    val status: String = "",
+    val path: String = "",
+    val fileName: String = "",
+    val size: Long = 0L,
+    val message: String? = null,
+    val error: String? = null
+)
+
+@Serializable
+internal data class LocalApiErrorDto(
+    val ok: Boolean = false,
+    val error: String
+)
+
 private data class SseMessage(val event: String, val data: String)
 
 /**
@@ -81,7 +119,9 @@ class LocalFallbackServer(
     private val scope: CoroutineScope,
     private val prefs: XuntingPreferences,
     private val telemetryBuilder: DeviceTelemetryBuilder,
-    private val commandRouter: RemoteCommandRouter
+    private val commandRouter: RemoteCommandRouter,
+    private val onLocalFileIndexed: suspend (rootDir: File, file: File) -> Unit = { _, _ -> },
+    private val onLocalDirectoryIndexed: suspend (rootDir: File, relativeDirPath: String) -> Unit = { _, _ -> }
 ) {
     companion object {
         private const val TAG = "LocalFallbackServer"
@@ -195,6 +235,47 @@ class LocalFallbackServer(
 
     private val _state = MutableStateFlow(LocalWebState())
     val state: StateFlow<LocalWebState> = _state.asStateFlow()
+
+    private val localFileStore = LocalLanFileStore(
+        rootDirProvider = { File(prefs.getSettings().rootDirPath) },
+        storageAccessProvider = { hasLocalStorageAccess() },
+        onDirectoryCreated = onLocalDirectoryIndexed,
+        onFileIndexed = onLocalFileIndexed
+    )
+
+    private fun hasLocalStorageAccess(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
+        }
+    }
+
+    private suspend fun authorizeLocalWriteApi(call: io.ktor.server.application.ApplicationCall): Boolean {
+        val settingsPin = prefs.getSettings().pin
+        val providedPin = call.request.headers["X-Xunting-Pin"]
+            ?: call.request.queryParameters["pin"]
+        if (LocalLanFilePolicy.isPinAuthorized(settingsPin, providedPin)) return true
+        call.respondText(
+            json.encodeToString(LocalApiErrorDto(error = "PIN_INVALID")),
+            ContentType.Application.Json,
+            HttpStatusCode.Unauthorized
+        )
+        return false
+    }
+
+    private suspend fun respondLocalApiError(
+        call: io.ktor.server.application.ApplicationCall,
+        httpStatus: Int,
+        message: String
+    ) {
+        call.respondText(
+            json.encodeToString(LocalApiErrorDto(error = message)),
+            ContentType.Application.Json,
+            HttpStatusCode.fromValue(httpStatus)
+        )
+    }
 
     private val sseEvents = MutableSharedFlow<SseMessage>(extraBufferCapacity = 32)
     private var serverEngine: ApplicationEngine? = null
@@ -341,6 +422,90 @@ class LocalFallbackServer(
                                 write("event: ${msg.event}\ndata: ${msg.data}\n\n")
                                 flush()
                             }
+                        }
+                    }
+
+                    // 局域网新建本地目录（仅局域网 HTTP 暴露，不加入 MQTT 指令）
+                    post("/api/local/mkdir") {
+                        if (!authorizeLocalWriteApi(call)) return@post
+                        val raw = call.receiveText()
+                        val req = runCatching {
+                            json.decodeFromString<LocalMkdirRequestDto>(raw)
+                        }.getOrElse {
+                            respondLocalApiError(call, 400, "请求格式错误：${it.message ?: "JSON 解析失败"}")
+                            return@post
+                        }
+                        try {
+                            val result = localFileStore.createDirectory(req.parentDir, req.name)
+                            call.respondText(
+                                json.encodeToString(
+                                    LocalMkdirResponseDto(
+                                        ok = true,
+                                        path = result.relativePath,
+                                        alreadyExists = result.alreadyExists
+                                    )
+                                ),
+                                ContentType.Application.Json
+                            )
+                            notifyStateChanged(pushSchedules = false)
+                        } catch (e: LocalLanApiException) {
+                            respondLocalApiError(call, e.httpStatus, e.message ?: "创建目录失败")
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "局域网新建目录失败", t)
+                            respondLocalApiError(call, 500, "创建目录失败：${t.message ?: "未知错误"}")
+                        }
+                    }
+
+                    // 局域网流式上传本地音频（原始 octet-stream，不整包缓存内存）
+                    post("/api/local/upload") {
+                        if (!authorizeLocalWriteApi(call)) return@post
+                        val params = call.request.queryParameters
+                        val fileSizeRaw = params["fileSize"]?.trim().orEmpty()
+                        var fileSizeParam: Long? = null
+                        if (fileSizeRaw.isNotEmpty()) {
+                            fileSizeParam = fileSizeRaw.toLongOrNull()
+                            if (fileSizeParam == null) {
+                                respondLocalApiError(call, 400, "fileSize 参数非法")
+                                return@post
+                            }
+                        }
+                        val contentLength = call.request.headers[HttpHeaders.ContentLength]
+                            ?.trim()
+                            ?.toLongOrNull()
+                        val declaredSize = fileSizeParam ?: contentLength
+                        val channel = call.receiveChannel()
+                        try {
+                            val result = localFileStore.saveUpload(
+                                dirRaw = params["dir"],
+                                relativePathRaw = params["relativePath"],
+                                filenameRaw = params["filename"],
+                                conflictPolicyRaw = params["conflictPolicy"],
+                                declaredFileSize = declaredSize,
+                                readChunk = { buffer ->
+                                    channel.readAvailable(buffer, 0, buffer.size)
+                                }
+                            )
+                            call.respondText(
+                                json.encodeToString(
+                                    LocalUploadResponseDto(
+                                        ok = true,
+                                        status = result.status,
+                                        path = result.relativePath,
+                                        fileName = result.fileName,
+                                        size = result.size,
+                                        message = result.message
+                                    )
+                                ),
+                                ContentType.Application.Json
+                            )
+                            if (result.status != "skipped") {
+                                notifyStateChanged(pushSchedules = false)
+                            }
+                        } catch (e: LocalLanApiException) {
+                            respondLocalApiError(call, e.httpStatus, e.message ?: "上传失败")
+                        } catch (t: Throwable) {
+                            Log.w(TAG, "局域网流式上传失败", t)
+                            respondLocalApiError(call, 500, "上传失败：${t.message ?: "未知错误"}")
                         }
                     }
 

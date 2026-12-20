@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v217',
+    webShellVersion: 'v218',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -245,6 +245,8 @@ function xuntingApp() {
     pairingFormExpanded: false,
     checkingPairing: false,
     pairingCheckError: '',
+    localAuthenticated: false,
+    localAuthError: '',
 
     // 交互状态：指令 loading / 计划草稿 / 菜单 / 安全删除
     pending: {},
@@ -267,6 +269,33 @@ function xuntingApp() {
     localDeleteLines: [],
     localDeleteAffected: [],
     localDeleteAffectedCount: 0,
+    localWriteUnavailableTip: '新建目录与上传本地音频仅支持居家 Wi-Fi；外出可先存网盘再点 [ ↓ ] 缓存',
+    localMkdirOpen: false,
+    localMkdirName: '',
+    localMkdirError: '',
+    localMkdirBusy: false,
+    localMkdirTargetLabel: '',
+    localUploadOpen: false,
+    localUploadDir: '',
+    localUploadTargetLabel: '',
+    localUploadConflictPolicy: 'skip',
+    localUploadSelected: [],
+    localUploadFilteredCount: 0,
+    localUploadRunning: false,
+    localUploadCancelled: false,
+    localUploadFinished: false,
+    localUploadCurrentName: '',
+    localUploadCurrentProgress: 0,
+    localUploadCurrentSize: 0,
+    localUploadCompletedBytes: 0,
+    localUploadTotalBytes: 0,
+    localUploadTotalCount: 0,
+    localUploadProcessedCount: 0,
+    localUploadSuccessCount: 0,
+    localUploadSkippedCount: 0,
+    localUploadFailedCount: 0,
+    localUploadErrors: [],
+    _localUploadXhr: null,
 
     // 轻提示与双向切换 / 断外网 4 秒超时监视状态
     toastText: '',
@@ -320,6 +349,7 @@ function xuntingApp() {
         this.playlistOpen || this.sleepTimerOpen || this.slotEditOpen ||
         this.timeWheelOpen || this.wheelOpen || this.pauseSheetOpen ||
         this.customRenameOpen || this.actionMenuOpen || this.localDeleteOpen ||
+        this.localMkdirOpen || this.localUploadOpen ||
         this.cacheTaskPanelOpen || !!(this.cloudLargeConfirm && this.cloudLargeConfirm.open) ||
         !!(this.cacheConfirm && this.cacheConfirm.open) ||
         this.deletePlayLogOpen || this.statsGoalEditOpen || this.roleTagPickerOpen ||
@@ -353,6 +383,8 @@ function xuntingApp() {
         { open: this.actionMenuOpen, close: () => { this.actionMenuOpen = false; } },
         { open: this.deletePlayLogOpen, close: () => this.cancelDeletePlayLog() },
         { open: this.localDeleteOpen, close: () => this.cancelLocalDelete() },
+        { open: this.localMkdirOpen, close: () => this.closeLocalMkdirDialog() },
+        { open: this.localUploadOpen && !this.localUploadRunning, close: () => this.closeLocalUploadDialog() },
         { open: this.pauseSheetOpen, close: () => { this.pauseSheetOpen = false; } },
         { open: this.customRenameOpen, close: () => this.closeCustomRename() },
         { open: this.copySlotTarget !== null, close: () => { this.copySlotTarget = null; } },
@@ -941,7 +973,17 @@ function xuntingApp() {
       this.resetBatchSelectionState();
       if (this.transport) this.transport.disconnect();
       this._clearRemoteTimeoutWatch();
+      if (this.transportMode === 'LOCAL') {
+        // 仅表示传输层重启，必须重新经过带 PIN 的受保护接口验证后才能再次点亮绿灯
+        this.localAuthenticated = false;
+        this.localAuthError = '';
+      }
       const callbacks = {
+        onLocalAuthResult: (ok, error) => {
+          if (this.transportMode !== 'LOCAL') return;
+          if (ok) this.markLocalAuthSuccess();
+          else this.markLocalAuthFailed(error || 'PIN_INVALID');
+        },
         onConnState: (phase, text, nodeLabel) => {
           this.connPhase = phase;
           this.connText = text;
@@ -1046,7 +1088,12 @@ function xuntingApp() {
         this._updateRemoteTimeoutWatch();
       }
       this.transport.connect();
-      setTimeout(() => this.loadScheduleState(), 1500);
+      if (this.transportMode === 'LOCAL') {
+        // 立即通过受保护指令验证 PIN；/api/info 200 与 SSE onopen 仅代表设备可达，不得直接点亮绿灯
+        this.loadScheduleState();
+      } else {
+        setTimeout(() => this.loadScheduleState(), 1500);
+      }
     },
 
     toast(msg) {
@@ -1068,13 +1115,16 @@ function xuntingApp() {
         this.lastCmdError = e;
         if (!silent) {
           const errMsg = String((e && e.message) || '');
-          if (errMsg.includes('PIN_INVALID')) {
-            this.toast('PIN 码不匹配，请在配对抽屉中核对 PIN 码');
+          if (errMsg.includes('PIN_INVALID') || errMsg.includes('HTTP 401')) {
+            this.markLocalAuthFailed('PIN_INVALID');
+            this.toast('PIN 码不匹配，请在配对页核对 PIN');
           } else if (errMsg.includes('该目录下暂无直属音视频')) {
             this.toast(errMsg);
           } else {
             this.toast('操作失败：' + (errMsg || '网络异常'));
           }
+        } else if (String((e && e.message) || '').includes('PIN_INVALID')) {
+          this.markLocalAuthFailed('PIN_INVALID');
         }
         return null;
       }
@@ -1323,13 +1373,50 @@ function xuntingApp() {
       return this.transportMode === 'LOCAL' || !!(this.pairForm.d && this.pairForm.k);
     },
 
+    localPinPresent() {
+      return !!String((this.pairForm && this.pairForm.pin) || '').trim();
+    },
+
+    markLocalAuthSuccess() {
+      if (this.transportMode !== 'LOCAL') return;
+      if (!this.localPinPresent()) {
+        this.localAuthenticated = false;
+        this.localAuthError = '';
+        return;
+      }
+      this.localAuthenticated = true;
+      this.localAuthError = '';
+    },
+
+    markLocalAuthFailed(reason) {
+      if (this.transportMode !== 'LOCAL') return;
+      this.localAuthenticated = false;
+      const raw = String(reason || 'PIN_INVALID');
+      this.localAuthError = (raw === 'HTTP_401' || raw === '401' || raw.includes('PIN_INVALID'))
+        ? 'PIN_INVALID'
+        : raw;
+    },
+
+    onPairingPinChanged() {
+      this.localAuthenticated = false;
+      this.localAuthError = '';
+      if (this.transport && this.transport.mode === 'LOCAL' && typeof this.transport.setPin === 'function') {
+        this.transport.setPin(this.pairForm && this.pairForm.pin);
+      }
+    },
+
     connUiState() {
       return window.XuntingTransport.deriveConnectionUiState(
         this.transportMode,
         this.connPhase,
         this.deviceOnline,
         this.activeNodeLabel,
-        this.isPaired()
+        this.isPaired(),
+        {
+          authenticated: this.localAuthenticated === true,
+          pinPresent: this.localPinPresent(),
+          pinInvalid: this.localAuthError === 'PIN_INVALID'
+        }
       );
     },
 
@@ -1761,7 +1848,10 @@ function xuntingApp() {
         this.pairingCheckError = this.transport.lastDisconnectDetail;
       }
       const lv = this.connUiState().level;
-      if (!this.isPaired() || lv === 'error' || lv === 'offline') this.pairingFormExpanded = true;
+      if (!this.isPaired() || lv === 'error' || lv === 'offline' ||
+          (this.transportMode === 'LOCAL' && !this.localAuthenticated)) {
+        this.pairingFormExpanded = true;
+      }
     },
 
     closePairing() {
@@ -1789,6 +1879,9 @@ function xuntingApp() {
       }
       this.checkingPairing = true;
       this.pairingCheckError = '';
+      if (this.transportMode === 'LOCAL' && this.transport && typeof this.transport.setPin === 'function') {
+        this.transport.setPin(this.pairForm && this.pairForm.pin);
+      }
       let timer = null;
       try {
         const timeout = new Promise((_, reject) => {
@@ -1798,10 +1891,18 @@ function xuntingApp() {
         probe.catch(() => {});
         const res = await Promise.race([probe, timeout]);
         this.applyScheduleSnapshot(res, false);
+        if (this.transportMode === 'LOCAL') this.markLocalAuthSuccess();
         this.toast('连接正常：设备已响应');
       } catch (e) {
-        this.pairingCheckError = e.message || '检测失败';
-        this.toast('连接检测失败：' + this.pairingCheckError);
+        const rawMsg = String((e && e.message) || '检测失败');
+        if (this.transportMode === 'LOCAL' && (rawMsg.includes('PIN_INVALID') || rawMsg.includes('HTTP 401'))) {
+          this.markLocalAuthFailed('PIN_INVALID');
+          this.pairingCheckError = 'PIN_INVALID：PIN 码不正确，请在播放端「系统设置 → 远程控制」查看';
+          this.toast('连接检测失败：PIN 码不正确，请检查 PIN');
+        } else {
+          this.pairingCheckError = rawMsg;
+          this.toast('连接检测失败：' + this.pairingCheckError);
+        }
       } finally {
         if (timer) clearTimeout(timer);
         this.checkingPairing = false;
@@ -4739,6 +4840,373 @@ onWheelScroll(e) {
       await this.loadLocalDir(parent.id, stack.slice(0, parentIndex + 1));
     },
 
+    localWriteAvailable() {
+      return this.transportMode === 'LOCAL';
+    },
+
+    localAuthHeaders() {
+      const pin = String((this.pairForm && this.pairForm.pin) || '').trim();
+      return pin ? { 'X-Xunting-Pin': pin } : {};
+    },
+
+    currentLocalRelativeDir() {
+      const stack = Array.isArray(this.localBreadcrumbs) ? this.localBreadcrumbs : [];
+      let raw = '';
+      if (stack.length) {
+        raw = String(stack[stack.length - 1].relativePath || '');
+      } else if (this.currentParentFolder && this.currentParentFolder.relativePath) {
+        raw = String(this.currentParentFolder.relativePath);
+      }
+      const clean = raw.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+      if (!clean || clean === '_根目录') return '';
+      return clean;
+    },
+
+    localUploadTargetPathLabel() {
+      const stack = Array.isArray(this.localBreadcrumbs) ? this.localBreadcrumbs : [];
+      const names = stack.map((c) => String((c && c.name) || '').trim()).filter(Boolean);
+      if (!names.length && this.currentParentFolder && this.currentParentFolder.name) {
+        names.push(String(this.currentParentFolder.name).trim());
+      }
+      return '设备本地 / ' + (names.length ? names.join(' / ') : '全部目录');
+    },
+
+    resolveLocalUploadTargetDir(currentRelativeDir) {
+      const clean = String(currentRelativeDir == null ? '' : currentRelativeDir)
+        .replace(/\\/g, '/')
+        .replace(/^\/+|\/+$/g, '');
+      if (!clean || clean === '_根目录') return '手动推送';
+      return clean;
+    },
+
+    localUploadDialogTargetLabel() {
+      const raw = this.currentLocalRelativeDir();
+      if (!raw) return '设备本地 / 手动推送（根目录上传默认归档）';
+      return '设备本地 / ' + raw;
+    },
+
+    localFolderNameError(rawName) {
+      const name = String(rawName == null ? '' : rawName).trim();
+      if (!name) return '请输入目录名称';
+      if (name === '.' || name === '..') return '目录名称不能为 . 或 ..';
+      if (name.startsWith('.')) return '目录名称不能以 . 开头';
+      if (name.length > 80) return '目录名称过长（最多 80 个字符）';
+      if (/[\\/:*?"<>|\u0000-\u001f]/.test(name)) {
+        return '目录名称不能包含 \\ / : * ? " < > | 等非法字符';
+      }
+      return '';
+    },
+
+    openLocalMkdirDialog() {
+      if (!this.localWriteAvailable()) {
+        this.toast(this.localWriteUnavailableTip);
+        return;
+      }
+      this.localMkdirName = '';
+      this.localMkdirError = '';
+      this.localMkdirBusy = false;
+      this.localMkdirTargetLabel = this.localUploadTargetPathLabel();
+      this.localMkdirOpen = true;
+    },
+
+    closeLocalMkdirDialog() {
+      if (this.localMkdirBusy) return;
+      this.localMkdirOpen = false;
+      this.localMkdirError = '';
+    },
+
+    async submitLocalMkdir() {
+      if (this.localMkdirBusy) return;
+      if (!this.localWriteAvailable()) {
+        this.toast(this.localWriteUnavailableTip);
+        return;
+      }
+      const error = this.localFolderNameError(this.localMkdirName);
+      if (error) {
+        this.localMkdirError = error;
+        return;
+      }
+      const name = String(this.localMkdirName || '').trim();
+      this.localMkdirBusy = true;
+      this.localMkdirError = '';
+      try {
+        const resp = await fetch('/api/local/mkdir', {
+          method: 'POST',
+          headers: Object.assign({ 'Content-Type': 'application/json' }, this.localAuthHeaders()),
+          body: JSON.stringify({ parentDir: this.currentLocalRelativeDir(), name })
+        });
+        let data = null;
+        try { data = await resp.json(); } catch (_) {}
+        if (!resp.ok || !data || !data.ok) {
+          const rawErr = (data && data.error) ? data.error : ('HTTP ' + resp.status);
+          if (resp.status === 401 || rawErr === 'PIN_INVALID' || rawErr === 'HTTP_401') {
+            this.markLocalAuthFailed('PIN_INVALID');
+          }
+          this.localMkdirError = rawErr === 'PIN_INVALID' ? 'PIN 码不匹配，请在配对页核对 PIN' : rawErr;
+          return;
+        }
+        this.markLocalAuthSuccess();
+        this.localMkdirOpen = false;
+        this.localMkdirName = '';
+        this.toast(data.alreadyExists ? '目录已存在，已刷新当前列表' : ('已创建目录：' + (data.path || name)));
+        await this.loadLocalDir(this.currentParentId);
+      } catch (e) {
+        this.localMkdirError = '创建失败：' + ((e && e.message) || '网络异常');
+      } finally {
+        this.localMkdirBusy = false;
+      }
+    },
+
+    resetLocalUploadState() {
+      this.localUploadDir = this.resolveLocalUploadTargetDir(this.currentLocalRelativeDir());
+      this.localUploadTargetLabel = this.localUploadDialogTargetLabel();
+      this.localUploadConflictPolicy = 'skip';
+      this.localUploadSelected = [];
+      this.localUploadFilteredCount = 0;
+      this.localUploadRunning = false;
+      this.localUploadCancelled = false;
+      this.localUploadFinished = false;
+      this.localUploadCurrentName = '';
+      this.localUploadCurrentProgress = 0;
+      this.localUploadCurrentSize = 0;
+      this.localUploadCompletedBytes = 0;
+      this.localUploadTotalBytes = 0;
+      this.localUploadTotalCount = 0;
+      this.localUploadProcessedCount = 0;
+      this.localUploadSuccessCount = 0;
+      this.localUploadSkippedCount = 0;
+      this.localUploadFailedCount = 0;
+      this.localUploadErrors = [];
+      this._localUploadXhr = null;
+    },
+
+    openLocalUploadDialog() {
+      if (!this.localWriteAvailable()) {
+        this.toast(this.localWriteUnavailableTip);
+        return;
+      }
+      this.resetLocalUploadState();
+      this.localUploadOpen = true;
+    },
+
+    closeLocalUploadDialog() {
+      if (this.localUploadRunning) return;
+      this.localUploadOpen = false;
+    },
+
+    normalizeLocalUploadRelativePath(raw) {
+      return String(raw || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+    },
+
+    isAllowedLocalUploadFile(file) {
+      const name = String((file && file.name) || '');
+      if (!name || name.startsWith('.')) return false;
+      const idx = name.lastIndexOf('.');
+      if (idx <= 0 || idx === name.length - 1) return false;
+      const ext = name.slice(idx + 1).toLowerCase();
+      return ['mp3', 'm4a', 'aac', 'flac', 'wav', 'ogg', 'opus', 'wma', 'ape', 'alac',
+        'mp4', 'mkv', 'mov', 'webm', 'm4v', 'avi', 'ts', 'flv'].includes(ext);
+    },
+
+    onLocalUploadFilesPicked(event, isFolder) {
+      const input = event && event.target;
+      const files = Array.from((input && input.files) || []);
+      if (input) {
+        try { input.value = ''; } catch (_) {}
+      }
+      const selected = [];
+      let filtered = 0;
+      files.forEach((file) => {
+        if (!file || !this.isAllowedLocalUploadFile(file)) {
+          filtered += 1;
+          return;
+        }
+        let relativePath = '';
+        if (isFolder) {
+          relativePath = this.normalizeLocalUploadRelativePath(file.webkitRelativePath || file.name || '');
+        }
+        selected.push({ file, relativePath });
+      });
+      this.localUploadSelected = selected;
+      this.localUploadFilteredCount = filtered;
+      this.localUploadRunning = false;
+      this.localUploadCancelled = false;
+      this.localUploadFinished = false;
+      this.localUploadCurrentName = '';
+      this.localUploadCurrentProgress = 0;
+      this.localUploadCurrentSize = 0;
+      this.localUploadCompletedBytes = 0;
+      this.localUploadProcessedCount = 0;
+      this.localUploadSuccessCount = 0;
+      this.localUploadSkippedCount = 0;
+      this.localUploadFailedCount = 0;
+      this.localUploadErrors = [];
+      this.localUploadTotalCount = selected.length;
+      this.localUploadTotalBytes = selected.reduce((sum, item) => sum + Number((item.file && item.file.size) || 0), 0);
+      if (filtered > 0) this.toast(`已过滤 ${filtered} 个非音频文件`);
+      if (selected.length === 0 && files.length > 0) this.toast('未选择可上传的音频文件');
+    },
+
+    localUploadOverallPercent() {
+      const total = Number(this.localUploadTotalBytes || 0);
+      const completed = Number(this.localUploadCompletedBytes || 0);
+      const currentSize = Number(this.localUploadCurrentSize || 0);
+      const currentLoaded = this.localUploadRunning
+        ? currentSize * (Number(this.localUploadCurrentProgress || 0) / 100)
+        : 0;
+      if (total <= 0) return this.localUploadFinished ? 100 : 0;
+      return Math.max(0, Math.min(100, Math.round(((completed + currentLoaded) / total) * 100)));
+    },
+
+    localUploadStatusText() {
+      return `已处理 ${this.localUploadProcessedCount || 0} / ${this.localUploadTotalCount || 0}，成功 ${this.localUploadSuccessCount || 0} · 跳过 ${this.localUploadSkippedCount || 0} · 失败 ${this.localUploadFailedCount || 0}`;
+    },
+
+    uploadSingleLocalFile(item) {
+      return new Promise((resolve) => {
+        let xhr = null;
+        let settled = false;
+        const finish = (result) => {
+          if (settled) return;
+          settled = true;
+          if (this._localUploadXhr === xhr) this._localUploadXhr = null;
+          resolve(result);
+        };
+        try {
+          xhr = new XMLHttpRequest();
+        } catch (_) {
+          resolve({ status: 'failed', error: '当前浏览器不支持上传' });
+          return;
+        }
+        const params = new URLSearchParams();
+        const baseDir = this.localUploadDir || this.resolveLocalUploadTargetDir(this.currentLocalRelativeDir());
+        params.set('dir', baseDir);
+        if (item.relativePath) {
+          params.set('relativePath', item.relativePath);
+        } else {
+          params.set('filename', item.file.name);
+        }
+        params.set('conflictPolicy', this.localUploadConflictPolicy === 'overwrite' ? 'overwrite' : 'skip');
+        params.set('fileSize', String(Number(item.file.size || 0)));
+        xhr.open('POST', '/api/local/upload?' + params.toString(), true);
+        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+        const pin = String((this.pairForm && this.pairForm.pin) || '').trim();
+        if (pin) xhr.setRequestHeader('X-Xunting-Pin', pin);
+        xhr.upload.onprogress = (e) => {
+          if (!e || !e.lengthComputable || !e.total) return;
+          this.localUploadCurrentProgress = Math.max(0, Math.min(100, Math.round((e.loaded / e.total) * 100)));
+        };
+        xhr.onload = () => {
+          let data = null;
+          try { data = JSON.parse(xhr.responseText || '{}'); } catch (_) {}
+          if (xhr.status >= 200 && xhr.status < 300 && data && data.ok) {
+            this.markLocalAuthSuccess();
+            finish({ status: data.status || 'uploaded', data });
+          } else {
+            const err = (data && data.error) ? data.error : ('HTTP ' + xhr.status);
+            if (xhr.status === 401 || err === 'PIN_INVALID' || err === 'HTTP_401') {
+              this.markLocalAuthFailed('PIN_INVALID');
+            }
+            finish({
+              status: 'failed',
+              error: err === 'PIN_INVALID' ? 'PIN 码不匹配，请在配对页核对 PIN' : err
+            });
+          }
+        };
+        xhr.onerror = () => finish({ status: 'failed', error: '网络错误或连接中断' });
+        xhr.onabort = () => finish({ status: 'aborted' });
+        xhr.onloadend = () => {
+          if (this._localUploadXhr === xhr) this._localUploadXhr = null;
+        };
+        try {
+          try { Object.defineProperty(xhr, '__v_skip', { value: true, enumerable: false, configurable: false }); } catch (_) {}
+          this._localUploadXhr = xhr;
+          xhr.send(item.file);
+        } catch (e) {
+          finish({ status: 'failed', error: '上传失败：' + ((e && e.message) || '未知错误') });
+        }
+      });
+    },
+
+    async startLocalUploadQueue() {
+      if (!this.localWriteAvailable()) {
+        this.toast(this.localWriteUnavailableTip);
+        return;
+      }
+      if (this.localUploadRunning) return;
+      const queue = (this.localUploadSelected || []).slice();
+      if (!queue.length) {
+        this.toast('请先选择音频文件或文件夹');
+        return;
+      }
+      this.localUploadRunning = true;
+      this.localUploadCancelled = false;
+      this.localUploadFinished = false;
+      this.localUploadProcessedCount = 0;
+      this.localUploadSuccessCount = 0;
+      this.localUploadSkippedCount = 0;
+      this.localUploadFailedCount = 0;
+      this.localUploadErrors = [];
+      this.localUploadCompletedBytes = 0;
+      this.localUploadCurrentName = '';
+      this.localUploadCurrentProgress = 0;
+      this.localUploadCurrentSize = 0;
+      this.localUploadTotalCount = queue.length;
+      this.localUploadTotalBytes = queue.reduce(
+        (sum, item) => sum + Number((item.file && item.file.size) || 0),
+        0
+      );
+      try {
+        for (let i = 0; i < queue.length; i++) {
+          if (this.localUploadCancelled) break;
+          const item = queue[i];
+          this.localUploadCurrentName = item.file.name || item.relativePath || '';
+          this.localUploadCurrentSize = Number(item.file.size || 0);
+          this.localUploadCurrentProgress = 0;
+          const result = await this.uploadSingleLocalFile(item);
+          if (this.localUploadCancelled || result.status === 'aborted') {
+            this.localUploadCancelled = true;
+            break;
+          }
+          this.localUploadProcessedCount += 1;
+          this.localUploadCompletedBytes += this.localUploadCurrentSize;
+          this.localUploadCurrentProgress = 100;
+          if (result.status === 'skipped') {
+            this.localUploadSkippedCount += 1;
+          } else if (result.status === 'failed') {
+            this.localUploadFailedCount += 1;
+            this.localUploadErrors.push(
+              (item.relativePath || item.file.name || '文件') + '：' + (result.error || '上传失败')
+            );
+          } else {
+            this.localUploadSuccessCount += 1;
+          }
+        }
+      } finally {
+        this.localUploadRunning = false;
+        this.localUploadFinished = true;
+        this._localUploadXhr = null;
+        await this.loadLocalDir(this.currentParentId);
+        if (this.localUploadCancelled) {
+          this.toast('已取消上传，已上传成功的文件已保留');
+        } else if (this.localUploadFailedCount > 0) {
+          this.toast(`上传完成：成功 ${this.localUploadSuccessCount}，跳过 ${this.localUploadSkippedCount}，失败 ${this.localUploadFailedCount}`);
+        } else if (this.localUploadSuccessCount > 0 || this.localUploadSkippedCount > 0) {
+          this.toast(`上传完成：成功 ${this.localUploadSuccessCount}，跳过 ${this.localUploadSkippedCount}`);
+        }
+      }
+    },
+
+    cancelLocalUpload() {
+      if (!this.localUploadRunning) return;
+      this.localUploadCancelled = true;
+      const xhr = this._localUploadXhr;
+      this._localUploadXhr = null;
+      if (xhr) {
+        try { xhr.abort(); } catch (_) {}
+      }
+    },
+
     parentCloudPath(path) {
       const segments = String(path || '/').replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
       if (segments.length <= 1) return '/';
@@ -6484,6 +6952,8 @@ onWheelScroll(e) {
       this.transport = null;
       window.XuntingTransport.clearConfig();
       this.pairForm = { v: 2, m: 'pool', d: '', k: '', lan: this.savedLanUrl || '', pub: this.savedRemoteUrl || window.XuntingTransport.DEFAULT_REMOTE_URL || '', wss: '', u: '', p: '', pin: '', rev: '' };
+      this.localAuthenticated = false;
+      this.localAuthError = '';
       this.deviceOnline = false;
       this.connPhase = 'offline';
       this.connText = '已清除配对';

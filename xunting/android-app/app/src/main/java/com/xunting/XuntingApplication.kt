@@ -227,7 +227,13 @@ class XuntingApplication : Application() {
             scope = appScope,
             prefs = preferences,
             telemetryBuilder = telemetryBuilder,
-            commandRouter = commandRouter
+            commandRouter = commandRouter,
+            onLocalFileIndexed = { rootDir, file ->
+                mediaScanner.indexUploadedLocalFile(rootDir.absolutePath, file)
+            },
+            onLocalDirectoryIndexed = { rootDir, relativeDirPath ->
+                mediaScanner.ensureLocalDirectoryIndexed(rootDir.absolutePath, relativeDirPath)
+            }
         )
 
         // 本机 OpenList 独立自举协程：不受其它启动步骤异常影响；全新安装首次自动拉起服务、

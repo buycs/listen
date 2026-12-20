@@ -101,6 +101,18 @@ assert.ok(js.includes('_recordLibraryHistoryEntry') && js.includes("addEventList
 assert.ok(css.includes('.lib-up-row') && css.includes('.lib-up-main') && css.includes('.lib-up-target'), '返回上一级整行热区样式缺失');
 
 // 6. 版本号
-assert.ok(html.includes('?v=217') && sw.includes('xunting-shell-v217') && js.includes("webShellVersion: 'v217'"), 'Web 壳版本未升级至 v217');
+assert.ok(html.includes('?v=218') && sw.includes('xunting-shell-v218') && js.includes("webShellVersion: 'v218'"), 'Web 壳版本未升级至 v218');
+
+// 7. 设备本地新建目录 / 上传入口（v218）
+assert.ok(html.includes('+ 新建目录') && html.includes('↑ 上传'), '设备本地顶栏缺少新建目录/上传按钮');
+assert.ok(html.includes('openLocalMkdirDialog()') && html.includes('openLocalUploadDialog()'), '新建目录/上传按钮未绑定入口');
+assert.ok(html.includes('lib-write-btn') && css.includes('.lib-write-btn'), '设备本地写入按钮样式缺失');
+assert.ok(html.includes('localMkdirOpen') && html.includes('localUploadOpen'), '新建目录/上传弹窗缺失');
+assert.ok(html.includes('webkitdirectory') && html.includes('localUploadFolderInput'), '上传弹窗缺少文件夹选择输入');
+assert.ok(html.includes('同名跳过') && html.includes('同名覆盖'), '上传弹窗缺少同名处理选项');
+assert.ok(html.includes('取消上传') && html.includes('upload-progress-track'), '上传队列取消与进度 UI 缺失');
+assert.ok(js.includes('/api/local/mkdir') && js.includes('/api/local/upload'), 'Web 未对接局域网新建目录/流式上传接口');
+assert.ok(js.includes('XMLHttpRequest') && js.includes('xhr.abort()') && js.includes('onprogress'), 'Web 上传队列未使用串行 XHR + 进度/取消');
+assert.ok(js.includes("transportMode === 'LOCAL'") && js.includes('新建目录与上传本地音频仅支持居家 Wi-Fi'), '居家/外出模式边界提示缺失');
 
 console.log('PASS web library symmetric UI regression');

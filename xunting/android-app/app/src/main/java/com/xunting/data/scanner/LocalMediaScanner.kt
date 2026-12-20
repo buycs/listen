@@ -162,6 +162,12 @@ class LocalMediaScanner(
                     }
                 }
 
+                val keepCreatedEmptyLocalDir = existingFolder != null &&
+                    com.xunting.data.model.LibrarySource.normalize(existingFolder.source) ==
+                    com.xunting.data.model.LibrarySource.LOCAL &&
+                    existingFolder.remotePath == null &&
+                    existingFolder.sourceId == null &&
+                    dir.exists()
                 if (hasAnyContent) {
                     visitedFolderIds.add(folderId)
                     folderCount++
@@ -170,8 +176,11 @@ class LocalMediaScanner(
                         foldersFound = folderCount,
                         tracksFound = trackCount
                     )
+                } else if (keepCreatedEmptyLocalDir) {
+                    // 通过 Web「新建目录」创建且物理仍存在的纯本地空目录保留在目录树中，避免刷新后消失
+                    visitedFolderIds.add(folderId)
                 } else if (existingFolder == null || existingFolder.remotePath == null) {
-                    // 纯本地空目录不留在目录树中，保持界面清爽
+                    // 非新建的纯本地空目录不留在目录树中，保持界面清爽
                     folderDao.deleteById(folderId)
                 }
                 return hasAnyContent
@@ -212,6 +221,190 @@ class LocalMediaScanner(
             _progress.value = err
             err
         }
+    }
+
+    /**
+     * 局域网新建目录后轻量写入目录树（纯 LOCAL 来源，不触发全量扫描）。
+     * 仅写入数据库；物理目录由调用方在安全校验后创建。
+     */
+    suspend fun ensureLocalDirectoryIndexed(rootPath: String, relativeDirPath: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val root = File(rootPath)
+            if (!root.exists()) runCatching { root.mkdirs() }
+            val rootCanon = runCatching { root.canonicalFile }.getOrElse { return@withContext false }
+            val clean = relativeDirPath.trim().trim('/')
+            if (clean.isEmpty()) return@withContext false
+            val segments = clean.split('/').filter { it.isNotBlank() }
+            if (segments.isEmpty() || segments.any { it == "." || it == ".." }) return@withContext false
+            val target = runCatching {
+                File(rootCanon, segments.joinToString(File.separator)).canonicalFile
+            }.getOrNull() ?: return@withContext false
+            val rootPrefix = rootCanon.path.trimEnd(File.separatorChar) + File.separator
+            if (!target.path.startsWith(rootPrefix) || !target.exists() || !target.isDirectory) {
+                return@withContext false
+            }
+            runCatching {
+                ensureFolderHierarchy(db.folderDao(), segments, markLastAsAlbum = false)
+                true
+            }.getOrElse {
+                Log.e(TAG, "新建目录增量入库失败", it)
+                false
+            }
+        }
+
+    /**
+     * 局域网单文件上传落盘后的轻量增量入库：
+     * - 仅处理目标文件所在目录链与当前文件，不扫描整个曲库；
+     * - 复用 LOCAL 来源、音频白名单与虚拟根专辑（_根目录）规则。
+     */
+    suspend fun indexUploadedLocalFile(rootPath: String, uploadedFile: File): Boolean =
+        withContext(Dispatchers.IO) {
+            val root = File(rootPath)
+            if (!root.exists()) runCatching { root.mkdirs() }
+            val rootCanon = runCatching { root.canonicalFile }.getOrElse { return@withContext false }
+            val fileCanon = runCatching { uploadedFile.canonicalFile }.getOrElse { return@withContext false }
+            val rootPrefix = rootCanon.path.trimEnd(File.separatorChar) + File.separator
+            if (!fileCanon.path.startsWith(rootPrefix)) return@withContext false
+            if (!fileCanon.exists() || !fileCanon.isFile) return@withContext false
+            if (!MediaFilter.isValidAudioFile(fileCanon.name, fileCanon.length())) return@withContext false
+            val relative = runCatching {
+                fileCanon.relativeTo(rootCanon).path.replace(File.separatorChar, '/')
+            }.getOrNull()?.takeIf { it.isNotBlank() } ?: return@withContext false
+            val parentRelative = relative.substringBeforeLast('/', "")
+            try {
+                val folderDao = db.folderDao()
+                val trackDao = db.trackDao()
+                val folderId: Long
+                if (parentRelative.isBlank()) {
+                    val rootAlbumPath = "_根目录"
+                    val existing = folderDao.getBySourceAndRelativePath(
+                        com.xunting.data.model.LibrarySource.LOCAL,
+                        rootAlbumPath
+                    )
+                    folderId = if (existing != null) {
+                        if (existing.isAlbum != 1) {
+                            folderDao.update(existing.copy(isAlbum = 1))
+                        }
+                        existing.id
+                    } else {
+                        folderDao.insert(
+                            FolderEntity(
+                                parentId = null,
+                                name = "根目录音频",
+                                relativePath = rootAlbumPath,
+                                isAlbum = 1,
+                                source = com.xunting.data.model.LibrarySource.LOCAL
+                            )
+                        )
+                    }
+                } else {
+                    val segments = parentRelative.split('/').filter { it.isNotBlank() }
+                    if (segments.isEmpty() || segments.any { it == "." || it == ".." }) {
+                        return@withContext false
+                    }
+                    folderId = ensureFolderHierarchy(folderDao, segments, markLastAsAlbum = true)
+                }
+
+                val existingTracks = trackDao.getByFolderAndSource(
+                    folderId,
+                    com.xunting.data.model.LibrarySource.LOCAL
+                )
+                val absPath = fileCanon.absolutePath
+                val size = fileCanon.length()
+                val ext = MediaFilter.extractExtension(fileCanon.name)
+                val title = MediaFilter.titleWithoutExtension(fileCanon.name)
+                val old = existingTracks.firstOrNull { it.localPath == absPath }
+                    ?: existingTracks.firstOrNull { it.fileName == fileCanon.name }
+                if (old != null) {
+                    val sizeChanged = old.fileSize != size
+                    trackDao.update(
+                        old.copy(
+                            folderId = folderId,
+                            title = title,
+                            fileName = fileCanon.name,
+                            source = com.xunting.data.model.LibrarySource.LOCAL,
+                            localPath = absPath,
+                            remotePath = null,
+                            isCached = 1,
+                            fileSize = size,
+                            sortOrder = existingTracks.indexOf(old).coerceAtLeast(0),
+                            format = ext,
+                            durationMs = if (sizeChanged) 0L else old.durationMs,
+                            isCorrupted = if (sizeChanged) 0 else old.isCorrupted
+                        )
+                    )
+                } else {
+                    trackDao.insert(
+                        TrackEntity(
+                            folderId = folderId,
+                            title = title,
+                            fileName = fileCanon.name,
+                            source = com.xunting.data.model.LibrarySource.LOCAL,
+                            localPath = absPath,
+                            remotePath = null,
+                            isCached = 1,
+                            fileSize = size,
+                            sortOrder = existingTracks.size,
+                            durationMs = 0L,
+                            format = ext
+                        )
+                    )
+                }
+                startAsyncDurationProbing()
+                true
+            } catch (t: Throwable) {
+                Log.e(TAG, "上传文件增量入库失败", t)
+                false
+            }
+        }
+
+    private suspend fun ensureFolderHierarchy(
+        folderDao: com.xunting.data.db.FolderDao,
+        segments: List<String>,
+        markLastAsAlbum: Boolean
+    ): Long {
+        var parentId: Long? = null
+        var acc = ""
+        var lastId = 0L
+        segments.forEachIndexed { index, segment ->
+            acc = if (acc.isEmpty()) segment else "$acc/$segment"
+            val existing = folderDao.getBySourceAndRelativePath(
+                com.xunting.data.model.LibrarySource.LOCAL,
+                acc
+            )
+            val isLast = index == segments.lastIndex
+            val desiredAlbum = if (isLast && markLastAsAlbum) 1 else (existing?.isAlbum ?: 0)
+            lastId = if (existing != null) {
+                if (existing.parentId != parentId ||
+                    existing.name != segment ||
+                    existing.isAlbum != desiredAlbum ||
+                    existing.source != com.xunting.data.model.LibrarySource.LOCAL
+                ) {
+                    folderDao.update(
+                        existing.copy(
+                            parentId = parentId,
+                            name = segment,
+                            relativePath = acc,
+                            isAlbum = desiredAlbum,
+                            source = com.xunting.data.model.LibrarySource.LOCAL
+                        )
+                    )
+                }
+                existing.id
+            } else {
+                folderDao.insert(
+                    FolderEntity(
+                        parentId = parentId,
+                        name = segment,
+                        relativePath = acc,
+                        isAlbum = desiredAlbum,
+                        source = com.xunting.data.model.LibrarySource.LOCAL
+                    )
+                )
+            }
+            parentId = lastId
+        }
+        return lastId
     }
 
     private suspend fun upsertTracksForFolder(folderId: Long, files: List<File>): Int {

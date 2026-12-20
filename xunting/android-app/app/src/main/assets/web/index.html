@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=217" />
+  <link rel="stylesheet" href="css/style.css?v=218" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=217"></script>
-  <script src="js/transport.js?v=217"></script>
-  <script src="js/qr-decoder.js?v=217"></script>
-  <script src="js/app.js?v=217"></script>
+  <script src="js/crypto.js?v=218"></script>
+  <script src="js/transport.js?v=218"></script>
+  <script src="js/qr-decoder.js?v=218"></script>
+  <script src="js/app.js?v=218"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -1192,10 +1192,16 @@
                 </span>
               </template>
             </div>
-            <button type="button" class="lib-head-btn" title="刷新本地目录" aria-label="刷新本地目录"
-                    :disabled="isPending('localScan')" @click.stop="refreshLocalLibrary()">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg>
-            </button>
+            <div class="row lib-head-actions">
+              <button type="button" class="lib-write-btn" :class="transportMode === 'LOCAL' ? '' : 'weak'"
+                      @click.stop="openLocalMkdirDialog()">+ 新建目录</button>
+              <button type="button" class="lib-write-btn" :class="transportMode === 'LOCAL' ? '' : 'weak'"
+                      @click.stop="openLocalUploadDialog()">↑ 上传</button>
+              <button type="button" class="lib-head-btn" title="刷新本地目录" aria-label="刷新本地目录"
+                      :disabled="isPending('localScan')" @click.stop="refreshLocalLibrary()">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg>
+              </button>
+            </div>
           </div>
 
           <template x-if="localBreadcrumbs.length > 0">
@@ -2076,6 +2082,82 @@
     </div>
   </div>
 
+  <!-- 设备本地：新建目录弹窗 -->
+  <div class="modal-backdrop" x-show="localMkdirOpen" :hidden="!localMkdirOpen" hidden @click.self="closeLocalMkdirDialog()" style="z-index:79;" x-cloak>
+    <div class="modal-sheet col" style="gap:8px;">
+      <div class="row between">
+        <span class="modal-title">新建目录</span>
+        <button type="button" class="sm outline" @click="closeLocalMkdirDialog()">关闭</button>
+      </div>
+      <div class="small muted" x-text="'位置：' + localMkdirTargetLabel"></div>
+      <input type="text" x-model="localMkdirName" maxlength="80" placeholder="输入新目录名称，例如：英语启蒙"
+             @keydown.enter.prevent="submitLocalMkdir()" />
+      <div class="small" style="color:var(--danger);" x-show="!!localMkdirError" x-text="localMkdirError"></div>
+      <div class="small muted">仅支持居家 Wi-Fi 局域网上传；目录创建后会立即刷新当前列表。</div>
+      <div class="row" style="justify-content:flex-end;gap:6px;">
+        <button type="button" class="sm outline" @click="closeLocalMkdirDialog()">取消</button>
+        <button type="button" class="sm" :disabled="localMkdirBusy" @click="submitLocalMkdir()"
+                x-text="localMkdirBusy ? '创建中…' : '创建目录'"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 设备本地：上传音频弹窗（手机多选 / 电脑整夹上传，串行 XHR 队列） -->
+  <div class="modal-backdrop" x-show="localUploadOpen" :hidden="!localUploadOpen" hidden @click.self="closeLocalUploadDialog()" style="z-index:80;" x-cloak>
+    <div class="modal-sheet col" style="gap:8px;">
+      <div class="row between">
+        <span class="modal-title">上传到设备本地</span>
+        <button type="button" class="sm outline" :disabled="localUploadRunning" @click="closeLocalUploadDialog()">关闭</button>
+      </div>
+      <div class="small muted" x-text="'上传到：' + localUploadTargetLabel"></div>
+      <div class="row" style="gap:8px;">
+        <button type="button" class="sm outline flex-1" :disabled="localUploadRunning" @click="$refs.localUploadFileInput.click()">选择音频文件</button>
+        <button type="button" class="sm outline flex-1" :disabled="localUploadRunning" @click="$refs.localUploadFolderInput.click()">选择文件夹</button>
+      </div>
+      <input type="file" x-ref="localUploadFileInput" multiple hidden
+             accept="audio/*,.mp3,.m4a,.aac,.flac,.wav,.ogg,.opus,.wma,.ape,.alac,.mp4,.mkv,.mov,.webm,.m4v,.avi,.ts,.flv"
+             @change="onLocalUploadFilesPicked($event, false)" />
+      <input type="file" x-ref="localUploadFolderInput" webkitdirectory directory multiple hidden
+             @change="onLocalUploadFilesPicked($event, true)" />
+      <div class="row" style="gap:12px;align-items:center;">
+        <label class="row" style="gap:4px;">
+          <input type="radio" name="localUploadConflict" value="skip" x-model="localUploadConflictPolicy" :disabled="localUploadRunning" />
+          <span class="small">同名跳过</span>
+        </label>
+        <label class="row" style="gap:4px;">
+          <input type="radio" name="localUploadConflict" value="overwrite" x-model="localUploadConflictPolicy" :disabled="localUploadRunning" />
+          <span class="small">同名覆盖</span>
+        </label>
+      </div>
+      <div class="small muted" x-show="localUploadFilteredCount > 0" x-text="'已过滤 ' + localUploadFilteredCount + ' 个非音频文件'"></div>
+      <div class="small muted" x-show="localUploadSelected.length > 0"
+           x-text="'已选择 ' + localUploadSelected.length + ' 个音频文件 · 总大小 ' + formatBytes(localUploadTotalBytes)"></div>
+      <div class="col" style="gap:6px;" x-show="localUploadRunning || localUploadFinished || localUploadProcessedCount > 0">
+        <div class="row between small">
+          <span x-text="localUploadRunning ? ('正在上传：' + (localUploadCurrentName || '…')) : (localUploadFinished ? '上传任务已结束' : '准备上传')"></span>
+          <span x-text="localUploadOverallPercent() + '%'"></span>
+        </div>
+        <div class="upload-progress-track">
+          <div class="upload-progress-fill" :style="'width:' + localUploadOverallPercent() + '%'"></div>
+        </div>
+        <div class="small muted" x-show="localUploadRunning" x-text="'当前文件进度：' + localUploadCurrentProgress + '%'"></div>
+        <div class="small muted" x-text="localUploadStatusText()"></div>
+        <div class="small muted" x-show="localUploadCancelled && localUploadFinished">已取消上传，已上传成功的文件已保留</div>
+        <template x-for="(err, idx) in localUploadErrors.slice(0, 5)" :key="'lue_' + idx">
+          <div class="small" style="color:var(--danger);" x-text="err"></div>
+        </template>
+        <div class="small muted" x-show="localUploadErrors.length > 5" x-text="'另有 ' + (localUploadErrors.length - 5) + ' 个失败项'"></div>
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:6px;">
+        <button type="button" class="sm danger" x-show="localUploadRunning" @click="cancelLocalUpload()">取消上传</button>
+        <button type="button" class="sm outline" x-show="!localUploadRunning && !localUploadFinished" @click="closeLocalUploadDialog()">取消</button>
+        <button type="button" class="sm" x-show="!localUploadRunning && !localUploadFinished"
+                :disabled="localUploadSelected.length === 0" @click="startLocalUploadQueue()">开始上传</button>
+        <button type="button" class="sm" x-show="localUploadFinished && !localUploadRunning" @click="closeLocalUploadDialog()">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 本地文件安全删除弹窗 -->
   <div class="modal-backdrop" x-show="localDeleteOpen" :hidden="!localDeleteOpen" hidden @click.self="cancelLocalDelete()" style="z-index:74;" x-cloak>
     <div class="modal-sheet">
@@ -2335,7 +2417,7 @@
           </div>
           <div class="form-grid-2">
             <div class="field"><label>播放端 ID</label><input type="text" x-model="pairForm.d" placeholder="xt-xxxxxxxx" /></div>
-            <div class="field"><label>PIN 码</label><input type="text" x-model="pairForm.pin" placeholder="请输入 4 位 PIN" /></div>
+            <div class="field"><label>PIN 码</label><input type="text" x-model="pairForm.pin" @input="onPairingPinChanged()" placeholder="请输入 4 位 PIN" /></div>
           </div>
           <div class="field">
             <label>AES-256 密钥（Base64）</label>
