@@ -39,9 +39,9 @@ data class PermissionChecklistItem(
  * 权限检测分 API 策略与摘要计算（纯 JVM）。
  *
  * 本地音频存储权限判定：
- * - Android 13+（API 33+）：READ_MEDIA_AUDIO 媒体音频权限 或 所有文件访问，二者其一即通过；
- * - Android 11–12（API 30–32）：需要所有文件访问（MANAGE_EXTERNAL_STORAGE）；
- * - Android 10 及以下（API < 30）：需要传统存储权限（READ/WRITE_EXTERNAL_STORAGE）。
+ * - Android 11+（API 30+）：必须授予所有文件访问权限（MANAGE_EXTERNAL_STORAGE，对应
+ *   Environment.isExternalStorageManager()）；
+ * - Android 10 及以下（API < 30）：按 READ_EXTERNAL_STORAGE 判断。
  *
  * 精确闹钟权限：Android 12+（API 31+）才需要检测，低版本视为已满足。
  * 通知权限：Android 13+ 需 POST_NOTIFICATIONS，低版本由系统通知开关决定（同样按 notificationsEnabled 判断）。
@@ -55,15 +55,15 @@ object PermissionChecklistPolicy {
 
     fun evaluate(snapshot: PermissionSnapshot): List<PermissionChecklistItem> {
         val sdk = snapshot.sdkInt
-        val storagePassed = when {
-            sdk >= API_ANDROID_13 -> snapshot.hasAllFilesAccess || snapshot.hasReadMediaAudio
-            sdk >= API_ANDROID_11 -> snapshot.hasAllFilesAccess
-            else -> snapshot.hasLegacyStoragePermission
+        val storagePassed = if (sdk >= API_ANDROID_11) {
+            snapshot.hasAllFilesAccess
+        } else {
+            snapshot.hasLegacyStoragePermission
         }
-        val storageDesc = when {
-            sdk >= API_ANDROID_13 -> "读取本地音频：媒体音频权限或所有文件访问"
-            sdk >= API_ANDROID_11 -> "读取本地音频与自动备份：所有文件访问"
-            else -> "读取本地音频与自动备份：存储权限"
+        val storageDesc = if (sdk >= API_ANDROID_11) {
+            "读取本地音频与自动备份：所有文件访问权限（MANAGE_EXTERNAL_STORAGE）"
+        } else {
+            "读取本地音频与自动备份：存储权限（READ_EXTERNAL_STORAGE）"
         }
         val notificationDesc = if (sdk >= API_ANDROID_13) {
             "Android 13+ 通知权限，前台播控常驻通知与提醒不被拦截"

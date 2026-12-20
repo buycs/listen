@@ -63,6 +63,15 @@ class OpenListProcessManager(
         private const val HEARTBEAT_INTERVAL_MS = 10_000L
     }
 
+    /**
+     * 在内部目录创建/服务器启动前记录：本次启动是否属于 OpenList 数据目录首次为空。
+     * 用于全新安装首次密码托管；老用户已有数据目录时绝不擅自覆盖其管理员密码。
+     */
+    val isFreshOpenListDataDirAtLaunch: Boolean = runCatching {
+        val dir = File(context.filesDir, "openlist")
+        !dir.exists() || dir.listFiles()?.isEmpty() != false
+    }.getOrDefault(false)
+
     private val _state = MutableStateFlow(inspectInitialState())
     val state: StateFlow<OpenListProcessState> = _state.asStateFlow()
 
@@ -71,6 +80,11 @@ class OpenListProcessManager(
 
     @Volatile
     private var manuallyStopped: Boolean = false
+
+    /** 进程重启/新进程拉起代际：用于重置 429 限流熔断并确认重启后已换成新进程 */
+    @Volatile
+    var recoveryEpoch: Long = 0L
+        private set
 
     @Volatile
     private var cachedPasswordHint: String? = null
@@ -113,13 +127,14 @@ class OpenListProcessManager(
                 redirectErrorStream(true)
             }
             val p = pb.start()
-            BufferedReader(InputStreamReader(p.inputStream)).use { it.readText() }
+            val output = BufferedReader(InputStreamReader(p.inputStream)).use { it.readText() }
             val finished = p.waitFor(8, TimeUnit.SECONDS)
             val exit = if (finished) p.exitValue() else -1
             if (!finished) runCatching { p.destroyForcibly() }
-            // 严禁打印 output 回显口令，仅记录退出码
-            Log.i(TAG, "admin set 执行完成: exit=$exit")
-            exit == 0
+            // 严禁打印 output 回显口令，仅依据 OpenList 官方 CLI 成功/失败文案与退出码判定
+            val success = finished && OpenListBootstrapPolicy.isAdminSetOutputSuccessful(exit, output)
+            Log.i(TAG, "admin set 执行完成: exit=$exit success=$success")
+            success
         }.onFailure { e ->
             Log.w(TAG, "执行 libopenlist.so admin set 失败", e)
         }.getOrDefault(false)
@@ -150,6 +165,16 @@ class OpenListProcessManager(
     fun restart() {
         manuallyStopped = false
         supervisorJob?.cancel()
+        recoveryEpoch += 1L
+        publishState(
+            OpenListProcessState(
+                phase = OpenListPhase.STARTING,
+                alive = false,
+                message = "正在重启内嵌 OpenList...",
+                binaryFound = getBinaryFile().exists(),
+                initialPasswordHint = cachedPasswordHint
+            )
+        )
         supervisorJob = scope.launch(Dispatchers.IO) {
             destroyProcessSync()
             delay(400L)
@@ -385,6 +410,7 @@ class OpenListProcessManager(
             }
             val proc = pb.start()
             process = proc
+            recoveryEpoch += 1L
             startLogConsumer(proc)
             Log.i(TAG, "已拉起内嵌 OpenList 子进程: ${binFile.absolutePath} server --data ${dataDir.absolutePath}")
             true

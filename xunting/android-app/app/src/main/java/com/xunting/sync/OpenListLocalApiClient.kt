@@ -72,6 +72,18 @@ private data class OpenListStorageListData(
 )
 
 @Serializable
+private data class OpenListInitStatusData(
+    val initialized: Boolean = false
+)
+
+@Serializable
+private data class OpenListInitSetupRequest(
+    val username: String,
+    val password: String,
+    @SerialName("site_title") val siteTitle: String = ""
+)
+
+@Serializable
 private data class OpenListApiResp<T>(
     val code: Int = 0,
     val message: String = "",
@@ -251,6 +263,10 @@ class OpenListLocalApiClient(
             val lower = "$message ${raw.orEmpty()}".lowercase()
             val clean = message.trim()
             return when {
+                httpCode == 429 || lower.contains("too many unsuccessful") ||
+                    lower.contains("too many attempts") || lower.contains("认证尝试过于频繁") -> {
+                    OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE
+                }
                 httpCode == 401 || httpCode == 403 ||
                     lower.contains("invalid username or password") ||
                     lower.contains("token is expired") ||
@@ -405,8 +421,73 @@ class OpenListLocalApiClient(
 
     private fun url(path: String): String = "${baseUrl.trimEnd('/')}$path"
 
+    /** 查询 OpenList 是否已创建管理员（v4.2.10 全新空库需先走 /api/public/init/setup） */
+    suspend fun initStatus(): Result<Boolean> = withContext(Dispatchers.IO) {
+        runCatching {
+            val req = Request.Builder()
+                .url(url("/api/public/init_status"))
+                .get()
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw OpenListApiException(
+                        resp.code,
+                        formatOpenListApiError(resp.code, raw, "查询 OpenList 初始化状态")
+                    )
+                }
+                val parsed = runCatching {
+                    json.decodeFromString<OpenListApiResp<OpenListInitStatusData>>(raw)
+                }.getOrElse {
+                    throw OpenListApiException(resp.code, "OpenList 初始化状态数据格式异常")
+                }
+                if (parsed.code != 200) {
+                    val code = parsed.code.takeIf { it > 0 } ?: resp.code
+                    throw OpenListApiException(code, formatOpenListApiError(code, raw, "查询 OpenList 初始化状态"))
+                }
+                parsed.data?.initialized ?: false
+            }
+        }
+    }
+
+    /** v4.2.10 全新空库首次创建管理员（默认权限 0x71FF 含 WebDAV 读取位） */
+    suspend fun setupInitialAdmin(username: String, password: String): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!OpenListBootstrapPolicy.hasNonEmptyCredentials(username, password)) {
+                error("管理员账号或密码为空，已阻止无效初始化请求")
+            }
+            val body = json.encodeToString(OpenListInitSetupRequest(username.trim(), password, ""))
+                .toRequestBody(JSON_MEDIA_TYPE)
+            val req = Request.Builder()
+                .url(url("/api/public/init/setup"))
+                .post(body)
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw OpenListApiException(
+                        resp.code,
+                        formatOpenListApiError(resp.code, raw, "初始化 OpenList 管理员")
+                    )
+                }
+                val parsed = runCatching {
+                    json.decodeFromString<OpenListApiResp<JsonObject>>(raw)
+                }.getOrElse {
+                    throw OpenListApiException(resp.code, "OpenList 初始化返回数据格式异常")
+                }
+                if (parsed.code != 200) {
+                    val code = parsed.code.takeIf { it > 0 } ?: resp.code
+                    throw OpenListApiException(code, formatOpenListApiError(code, raw, "初始化 OpenList 管理员"))
+                }
+            }
+        }
+    }
+
     suspend fun login(username: String, password: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
+            if (!OpenListBootstrapPolicy.hasNonEmptyCredentials(username, password)) {
+                error("OpenList 管理员账号或密码为空，已阻止无效登录请求")
+            }
             val body = json.encodeToString(OpenListLoginRequest(username.trim(), password))
                 .toRequestBody(JSON_MEDIA_TYPE)
             val req = Request.Builder().url(url("/api/auth/login")).post(body).build()

@@ -261,6 +261,8 @@ class XuntingPreferences private constructor(
         val REMOTE_AES_KEY = stringPreferencesKey("remote_aes_key")
         val PUBLIC_WEB_BASE_URL = stringPreferencesKey("public_web_base_url")
         val OPENLIST_ADMIN_PASSWORD = stringPreferencesKey("openlist_admin_password")
+        // 本机 OpenList 首次初始化未完成标记（仅本机；成功托管密码并绑定 WebDAV 源后清除）
+        val OPENLIST_BOOTSTRAP_PENDING = booleanPreferencesKey("openlist_bootstrap_pending")
         val CACHE_LIMIT_MB = intPreferencesKey("cache_limit_mb")
         val DAILY_TARGET_MINUTES = intPreferencesKey("daily_target_minutes")
         val LOCK_SCREEN_PLAYER_ENABLED = booleanPreferencesKey("lock_screen_player_enabled")
@@ -552,11 +554,28 @@ class XuntingPreferences private constructor(
     }
 
     suspend fun ensureOpenListAdminPassword(): String {
-        val current = getSettings().openListAdminPassword
-        if (current.isNotBlank()) return current
-        val generated = "xt_" + UUID.randomUUID().toString().replace("-", "").take(12)
-        dataStore.edit { it[Keys.OPENLIST_ADMIN_PASSWORD] = generated }
-        return generated
+        var resolved = ""
+        dataStore.edit { prefs ->
+            val password = com.xunting.sync.OpenListBootstrapPolicy.resolveManagedAdminPassword(
+                prefs[Keys.OPENLIST_ADMIN_PASSWORD]
+            ) {
+                "xt_" + UUID.randomUUID().toString().replace("-", "").take(12)
+            }
+            prefs[Keys.OPENLIST_ADMIN_PASSWORD] = password
+            resolved = password
+        }
+        return resolved
+    }
+
+    suspend fun isOpenListBootstrapPending(): Boolean =
+        dataStore.data.first()[Keys.OPENLIST_BOOTSTRAP_PENDING] == true
+
+    suspend fun markOpenListBootstrapPending() {
+        dataStore.edit { it[Keys.OPENLIST_BOOTSTRAP_PENDING] = true }
+    }
+
+    suspend fun clearOpenListBootstrapPending() {
+        dataStore.edit { it[Keys.OPENLIST_BOOTSTRAP_PENDING] = false }
     }
 
     suspend fun saveOpenListAdminPassword(password: String) {

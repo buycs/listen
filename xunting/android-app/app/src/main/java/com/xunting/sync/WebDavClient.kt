@@ -203,8 +203,44 @@ class WebDavClient(
     }
 
     suspend fun getDefaultSource(): CloudSourceEntity? = withContext(Dispatchers.IO) {
-        db.cloudSourceDao().getAll().firstOrNull { it.enabled == 1 }
-            ?: db.cloudSourceDao().getAll().firstOrNull()
+        val sources = db.cloudSourceDao().getAll()
+        sources.firstOrNull { it.enabled == 1 && OpenListBootstrapPolicy.isSourceCredentialReady(it) }
+            ?: sources.firstOrNull { OpenListBootstrapPolicy.isSourceCredentialReady(it) }
+    }
+
+    /**
+     * 用 WebDAV PROPFIND Depth:0 验证基本认证与端点就绪（不依赖已挂载任何网盘目录）：
+     * - 正确管理员凭据返回 207 Multi-Status（2xx）；
+     * - 错密码/空凭据返回 401；429 为认证限流；
+     * - 注意不能用 OPTIONS，OpenList 对未认证 OPTIONS 同样返回 200，无法校验凭据；
+     * - 也不能用 Depth:1，空库尚无挂载时列目录会返回 500 storage not found。
+     */
+    suspend fun verifyAccess(source: CloudSourceEntity): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!OpenListBootstrapPolicy.isSourceCredentialReady(source)) {
+                error("本机 OpenList 尚未完成凭据初始化，已阻止空凭据 WebDAV 请求")
+            }
+            val url = source.baseUrl.trim().trimEnd('/') + "/"
+            val reqBuilder = Request.Builder()
+                .url(url)
+                .method("PROPFIND", null)
+                .header("Depth", "0")
+            buildAuthHeader(source)?.let { reqBuilder.header("Authorization", it) }
+            okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                if (!OpenListBootstrapPolicy.isWebDavProbeAccepted(resp.code)) {
+                    val message = when {
+                        OpenListBootstrapPolicy.isRateLimitError(OpenListApiException(resp.code, "")) ->
+                            OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE
+                        resp.code == 401 || resp.code == 403 ->
+                            "OpenList WebDAV 认证失败 (HTTP ${resp.code})，请确认管理员密码已同步到本机 WebDAV 源"
+                        else ->
+                            "OpenList WebDAV 访问失败 (HTTP ${resp.code})，请确认 OpenList 已启动且账号/路径正确"
+                    }
+                    throw IllegalStateException(message)
+                }
+                resp.code
+            }
+        }
     }
 
     /**
@@ -214,6 +250,9 @@ class WebDavClient(
         source: CloudSourceEntity,
         remotePath: String = "/"
     ): List<WebDavEntry> = withContext(Dispatchers.IO) {
+        if (!OpenListBootstrapPolicy.isSourceCredentialReady(source)) {
+            error("本机 OpenList 尚未完成凭据初始化，已阻止空凭据 WebDAV 请求")
+        }
         val url = WebDavXmlParser.buildRequestUrl(source.baseUrl, remotePath)
         val reqBuilder = Request.Builder()
             .url(url)
@@ -226,6 +265,9 @@ class WebDavClient(
                 // 401/403 先旁路通知监控，回调异常绝不影响原有抛错逻辑
                 if (CloudAuthErrorClassifier.isAuthHttpCode(resp.code)) {
                     runCatching { onAuthHttpError?.invoke(remotePath, resp.code) }
+                }
+                if (resp.code == 429) {
+                    error(OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE)
                 }
                 error("OpenList WebDAV 访问失败 (HTTP ${resp.code})，请确认 OpenList 已启动且账号/路径正确")
             }

@@ -43,38 +43,33 @@ import com.xunting.ui.theme.XuntingDimens
 
 /**
  * 权限与保活体检统一动作分发：
- * - Android 13+ 存储权限：优先弹 READ_MEDIA_AUDIO 系统授权；拒绝后回落「所有文件访问」设置页；
- * - Android 11–12：跳转所有文件访问设置页；Android 10 及以下：弹传统存储权限，拒绝后回落应用详情；
+ * - Android 11+ 存储权限：准确跳转「所有文件访问权限」系统开关页（ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION，
+ *   带 package:$packageName，失败回退 ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION）；
+ * - Android 10 及以下：弹 READ_EXTERNAL_STORAGE/WRITE_EXTERNAL_STORAGE 传统存储授权，拒绝后回落应用详情；
  * - Android 13+ 通知：优先弹 POST_NOTIFICATIONS 系统授权，拒绝后回落通知设置页；
  * - 电池优化 / 精确闹钟：直接跳对应系统设置页。
- * 每次返回或授权结果都会刷新状态，保证清单实时回刷。
+ * 每次返回或授权结果都会刷新状态并触发目录确保/扫描刷新。
  */
 @Composable
 fun rememberPermissionChecklistActionHandler(viewModel: MainViewModel): (PermissionItemId) -> Unit {
     val context = LocalContext.current
-    val mediaAudioLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        viewModel.refreshKeepAliveStatus()
-        if (!granted) KeepAliveHelper.openAllFilesPermission(context)
-    }
     val notificationLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        viewModel.refreshKeepAliveStatus()
+        viewModel.onAppForegrounded()
         if (!granted) KeepAliveHelper.openNotificationSettings(context)
     }
     val legacyStorageLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { result ->
-        viewModel.refreshKeepAliveStatus()
-        if (result.values.none { it }) KeepAliveHelper.openAppDetails(context)
+        viewModel.onAppForegrounded()
+        if (result[Manifest.permission.READ_EXTERNAL_STORAGE] != true) {
+            KeepAliveHelper.openAppDetails(context)
+        }
     }
     return { id ->
         when (id) {
             PermissionItemId.STORAGE -> when {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
-                    mediaAudioLauncher.launch(Manifest.permission.READ_MEDIA_AUDIO)
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.R ->
                     KeepAliveHelper.openAllFilesPermission(context)
                 else -> legacyStorageLauncher.launch(

@@ -41,11 +41,17 @@ fun KeepAliveStatus.toPermissionSnapshot(): PermissionSnapshot = PermissionSnaps
  */
 object KeepAliveHelper {
 
-    fun hasAllFilesAccess(@Suppress("UNUSED_PARAMETER") context: Context): Boolean {
+    /**
+     * 本地文件访问权限：
+     * - Android 11+（API 30+）严格使用 Environment.isExternalStorageManager()（所有文件访问权限）；
+     * - Android 10 及以下按 READ_EXTERNAL_STORAGE 判断。
+     */
+    fun hasAllFilesAccess(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Environment.isExternalStorageManager()
         } else {
-            true
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+                PackageManager.PERMISSION_GRANTED
         }
     }
 
@@ -56,17 +62,11 @@ object KeepAliveHelper {
             PackageManager.PERMISSION_GRANTED
     }
 
-    /** Android 12 及以下的传统存储权限（READ_EXTERNAL_STORAGE，Android 10 及以下还需 WRITE） */
+    /** Android 10 及以下本地读取权限：按 READ_EXTERNAL_STORAGE 判断 */
     fun hasLegacyStoragePermission(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) return false
-        val readGranted = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) return false
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) ==
             PackageManager.PERMISSION_GRANTED
-        if (!readGranted) return false
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.Q) {
-            return ContextCompat.checkSelfPermission(context, Manifest.permission.WRITE_EXTERNAL_STORAGE) ==
-                PackageManager.PERMISSION_GRANTED
-        }
-        return true
     }
 
     fun inspectStatus(context: Context): KeepAliveStatus {

@@ -39,7 +39,7 @@ class DownloadManager(
         sourceProvider = { sourceId ->
             val source = sourceId?.let { db.cloudSourceDao().getById(it) }
                 ?: webDavClient.getDefaultSource()
-            source?.let {
+            source?.takeIf { OpenListBootstrapPolicy.isSourceCredentialReady(it) }?.let {
                 DownloadSource(
                     baseUrl = it.baseUrl,
                     authHeader = webDavClient.buildAuthHeader(it)

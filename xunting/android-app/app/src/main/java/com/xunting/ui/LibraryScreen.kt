@@ -61,6 +61,9 @@ import com.xunting.data.model.LibrarySource
 import com.xunting.data.prefs.AppSettings
 import com.xunting.data.scanner.MediaFilter
 import com.xunting.data.scanner.ScanProgress
+import com.xunting.domain.library.LocalLibraryEmptyState
+import com.xunting.domain.library.LocalLibraryEmptyStatePolicy
+import com.xunting.permissions.PermissionItemId
 import com.xunting.sync.DownloadTaskDto
 import com.xunting.sync.WebDavEntry
 
@@ -78,6 +81,8 @@ fun LibraryScreen(viewModel: MainViewModel) {
     val cachePreviewDialog by viewModel.cachePreviewDialog.collectAsState()
     val cloudCacheScanningPath by viewModel.cloudCacheScanningPath.collectAsState()
     val deleteDialog by viewModel.deleteDialog.collectAsState()
+    val keepAlive by viewModel.keepAliveStatus.collectAsState()
+    val permissionAction = rememberPermissionChecklistActionHandler(viewModel)
 
     var taskPanelOpen by remember { mutableStateOf(false) }
     var largeCloudPlayConfirm by remember { mutableStateOf<WebDavEntry?>(null) }
@@ -147,6 +152,8 @@ fun LibraryScreen(viewModel: MainViewModel) {
                 currentFolderId = currentFolderId,
                 childFolders = childFolders,
                 tracks = tracks,
+                hasLocalFileAccess = keepAlive.hasAllFilesAccess,
+                onRequestFileAccess = { permissionAction(PermissionItemId.STORAGE) },
                 viewModel = viewModel
             )
         } else {
@@ -220,6 +227,8 @@ private fun LocalLibraryPage(
     currentFolderId: Long?,
     childFolders: List<FolderEntity>,
     tracks: List<TrackEntity>,
+    hasLocalFileAccess: Boolean,
+    onRequestFileAccess: () -> Unit,
     viewModel: MainViewModel
 ) {
     val currentFolder = allFolders.firstOrNull { it.id == currentFolderId }
@@ -262,26 +271,62 @@ private fun LocalLibraryPage(
         )
     }
 
-    if (childFolders.isEmpty() && tracks.isEmpty()) {
+    val emptyState = LocalLibraryEmptyStatePolicy.resolve(
+        hasLocalFileAccess = hasLocalFileAccess,
+        currentFolderId = currentFolder?.id,
+        childFolderCount = childFolders.size,
+        trackCount = tracks.size
+    )
+    if (emptyState != null) {
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "暂无本地音频",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Text(
-                    text = if (currentFolder == null) {
-                        "请确认已授予“所有文件访问权限”，将音频放到 ${settings.rootDirPath} 后点击右上角刷新。"
-                    } else {
-                        "当前目录暂无本地音频"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                when (emptyState) {
+                    LocalLibraryEmptyState.NO_PERMISSION -> {
+                        Text(
+                            text = "未授予本地文件访问权限",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "未授予本地文件访问权限，无法读取或缓存本机音频。请点击下方按钮前往系统设置开启「所有文件访问权限」，返回后会自动检测权限并刷新列表。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onRequestFileAccess,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp)
+                        ) {
+                            Text("立即前往授权", maxLines = 1, softWrap = false)
+                        }
+                    }
+                    LocalLibraryEmptyState.NO_AUDIO_ROOT -> {
+                        Text(
+                            text = "暂无本地音频",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "权限已开启，可将音频放到 ${settings.rootDirPath} 后点击右上角刷新，或切换到「网盘资源」直接缓存音频。",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    LocalLibraryEmptyState.EMPTY_DIRECTORY -> {
+                        Text(
+                            text = "暂无本地音频",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "当前目录暂无本地音频",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
             }
         }
     } else {

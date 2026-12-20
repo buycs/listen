@@ -11,6 +11,7 @@ import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.xunting.AppBrandConfig
 import com.xunting.BuildConfig
 import com.xunting.XuntingApplication
@@ -394,6 +395,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile
     private var initialScanRestoreCheckRunning = false
+    private var lastLocalFileAccessGranted: Boolean? = null
 
     // 三模式排课页状态
     private val _scheduleUi = MutableStateFlow(ScheduleUiState())
@@ -571,6 +573,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { app.preferences.setPermissionWizardHandled(true) }
         }
+        // 向导完成/跳过关闭时立即重检权限；若已获权则静默创建根目录并触发一次本地音频扫描
+        onAppForegrounded()
     }
 
     /** 手动检查更新：拉取 version.json 对比 versionCode；网络异常 / 清单异常只返回友好失败结果，绝不崩溃 */
@@ -716,22 +720,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshKeepAliveStatus()
         // 前台恢复时旁路触发一次低频网盘凭证巡检（受 30 分钟冷却与 OpenList 就绪保护）
         app.triggerCloudAuthActiveInspectAsync()
+        val hasAccess = KeepAliveHelper.hasAllFilesAccess(app)
+        val previous = lastLocalFileAccessGranted
+        lastLocalFileAccessGranted = hasAccess
+        val justGranted = hasAccess && previous == false
+        if (!hasAccess) return
         if (initialScanRestoreCheckRunning) return
-        if (!KeepAliveHelper.hasAllFilesAccess(app)) return
         initialScanRestoreCheckRunning = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val root = app.preferences.getSettings().rootDirPath
-                // 来源隔离升级后首次启动：无论备份是否已处理，先补扫一次本地物理目录，
-                // 让硬盘上原有网盘缓存文件以 LOCAL 身份进入本地资源库
-                if (!app.preferences.isSourceSplitLocalScanDone()) {
+                // 获权后静默确保根目录存在
+                runCatching { java.io.File(root).mkdirs() }
+                val needScan = justGranted || !app.preferences.isSourceSplitLocalScanDone()
+                if (needScan) {
                     val scanRes = app.mediaScanner.scanRoot(root)
                     if (scanRes.lastError == null) app.preferences.markSourceSplitLocalScanDone()
+                    if (scanRes.lastError != null) return@launch
                 }
+                // 本地扫描入库完成后检测外置共享备份，保证目录 ID 已建立
                 if (app.preferences.isAutoBackupRestoreResolved()) return@launch
                 if (_pendingRestoreDialog.value != null) return@launch
-                // 必须在首次本地扫描入库完成后再触发备份检测，确保本地目录已建立全新自增 ID 供语义映射
-                app.mediaScanner.scanRoot(root)
                 val summary = app.autoBackupManager.inspectPendingRestoreAfterScan()
                 if (summary != null) {
                     _pendingRestoreDialog.value = summary
@@ -822,7 +831,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val source = app.webDavClient.getDefaultSource()
+                var source = app.webDavClient.getDefaultSource()
+                if (source == null) {
+                    // 全新安装本机 OpenList 源可能尚未绑定凭据：先自动自举，绝不拿空账密直接打 /dav
+                    val authRes = app.openListBootstrap.authenticate()
+                    if (authRes.isFailure) {
+                        _netdiskLibrary.value = _netdiskLibrary.value.copy(
+                            path = normalized,
+                            loading = false,
+                            entries = emptyList(),
+                            error = authRes.exceptionOrNull()?.message
+                                ?: "本机 OpenList 尚未完成初始化，请稍后重试",
+                            loaded = false
+                        )
+                        return@launch
+                    }
+                    source = app.webDavClient.getDefaultSource()
+                }
                 if (source == null) {
                     _netdiskLibrary.value = _netdiskLibrary.value.copy(
                         path = normalized,
@@ -832,6 +857,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         loaded = true
                     )
                     return@launch
+                }
+                if (com.xunting.sync.OpenListBootstrapPolicy.isLocalOpenListUrl(source.baseUrl) &&
+                    app.openListBootstrap.isRateLimitCircuitOpen()
+                ) {
+                    error(com.xunting.sync.OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE)
                 }
                 val entries = app.webDavClient.listDirectory(source, normalized)
                 _netdiskLibrary.value = _netdiskLibrary.value.copy(
@@ -1613,124 +1643,157 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveOpenListSource(baseUrl: String, username: String, password: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            val existing = app.database.cloudSourceDao().getAll().firstOrNull()
-            val cleanUrl = baseUrl.trim().ifBlank { "http://127.0.0.1:5244/dav" }
-            if (existing != null) {
-                app.database.cloudSourceDao().update(
-                    existing.copy(baseUrl = cleanUrl, username = username.trim(), password = password, enabled = 1)
-                )
+            val cleanUrl = baseUrl.trim().ifBlank { com.xunting.sync.OpenListBootstrapPolicy.DEFAULT_LOCAL_WEBDAV_URL }
+            val cleanUser = username.trim()
+            if (com.xunting.sync.OpenListBootstrapPolicy.isLocalOpenListUrl(cleanUrl)) {
+                val currentSources = app.database.cloudSourceDao().getAll()
+                val existingLocal = com.xunting.sync.OpenListBootstrapPolicy.findLocalSource(currentSources)
+                val existing = existingLocal ?: currentSources.firstOrNull()
+                val storedPwd = app.preferences.getSettings().openListAdminPassword
+                val switchingFromExternal = existingLocal == null && existing != null &&
+                    !com.xunting.sync.OpenListBootstrapPolicy.isLocalOpenListUrl(existing.baseUrl)
+                var finalPwd = if (switchingFromExternal) {
+                    storedPwd.ifBlank { password.trim() }
+                } else {
+                    password.trim().ifBlank {
+                        existing?.password.orEmpty().ifBlank { storedPwd }
+                    }
+                }
+                if (finalPwd.isBlank()) {
+                    val authRes = app.openListBootstrap.authenticate()
+                    if (authRes.isFailure) {
+                        _toastMessage.value = authRes.exceptionOrNull()?.message ?: "初始化本机 OpenList 失败"
+                        return@launch
+                    }
+                    finalPwd = app.preferences.getSettings().openListAdminPassword
+                }
+                val targetUser = com.xunting.sync.OpenListBootstrapPolicy.DEFAULT_ADMIN_USERNAME
+                val passwordChanged = finalPwd.isNotBlank() &&
+                    (existing?.password != finalPwd || storedPwd != finalPwd)
+                if (passwordChanged) {
+                    val syncRes = app.openListBootstrap.updateLocalAdminPassword(finalPwd)
+                    if (syncRes.isFailure) {
+                        _toastMessage.value = "同步本机 OpenList 密码失败：${syncRes.exceptionOrNull()?.message ?: "请重试"}"
+                        return@launch
+                    }
+                }
+                app.database.withTransaction {
+                    val latest = app.database.cloudSourceDao().getAll()
+                    val target = com.xunting.sync.OpenListBootstrapPolicy.findLocalSource(latest) ?: latest.firstOrNull()
+                    if (target != null) {
+                        app.database.cloudSourceDao().update(
+                            target.copy(
+                                type = target.type.ifBlank { "WEBDAV" },
+                                name = target.name.ifBlank { com.xunting.sync.OpenListBootstrapPolicy.DEFAULT_SOURCE_NAME },
+                                baseUrl = cleanUrl,
+                                username = targetUser,
+                                password = finalPwd,
+                                enabled = 1
+                            )
+                        )
+                    } else {
+                        app.database.cloudSourceDao().insert(
+                            CloudSourceEntity(
+                                type = "WEBDAV",
+                                name = com.xunting.sync.OpenListBootstrapPolicy.DEFAULT_SOURCE_NAME,
+                                baseUrl = cleanUrl,
+                                username = targetUser,
+                                password = finalPwd,
+                                enabled = 1
+                            )
+                        )
+                    }
+                }
+                app.preferences.saveOpenListAdminPassword(finalPwd)
+                runCatching { app.preferences.clearOpenListBootstrapPending() }
+                _toastMessage.value = "本机 OpenList 配置已保存并同步"
             } else {
-                app.database.cloudSourceDao().insert(
-                    CloudSourceEntity(name = "本机 OpenList", baseUrl = cleanUrl, username = username.trim(), password = password, enabled = 1)
-                )
+                // 外部 WebDAV：仅保存外部配置，不触碰本机 OpenList 管理员密码
+                val existing = app.database.cloudSourceDao().getAll().firstOrNull()
+                if (existing != null) {
+                    app.database.cloudSourceDao().update(
+                        existing.copy(baseUrl = cleanUrl, username = cleanUser, password = password, enabled = 1)
+                    )
+                } else {
+                    app.database.cloudSourceDao().insert(
+                        CloudSourceEntity(
+                            type = "WEBDAV",
+                            name = "外部 WebDAV",
+                            baseUrl = cleanUrl,
+                            username = cleanUser,
+                            password = password,
+                            enabled = 1
+                        )
+                    )
+                }
+                _toastMessage.value = "外部 WebDAV 配置已保存（未改动本机 OpenList）"
             }
-            _toastMessage.value = "OpenList WebDAV 配置已保存"
         }
     }
 
     fun restartOpenList() {
         app.openListProcessManager.restart()
-        _toastMessage.value = "正在重启内嵌 OpenList 服务..."
+        _toastMessage.value = "正在重启内嵌 OpenList 服务（将清除认证限流状态）..."
+    }
+
+    fun resetOpenListPassword() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = app.openListBootstrap.resetLocalAdminPassword()
+            res.onSuccess {
+                _toastMessage.value = "已重置本机 OpenList 管理密码并同步到本地 WebDAV 源"
+            }.onFailure {
+                _toastMessage.value = "重置本机 OpenList 密码失败：${it.message ?: "请重试"}"
+            }
+        }
     }
 
     fun testOpenListConnection() {
         viewModelScope.launch(Dispatchers.IO) {
-            val source = app.webDavClient.getDefaultSource()
+            var source = app.webDavClient.getDefaultSource()
+            if (source == null) {
+                val authRes = app.openListBootstrap.authenticate()
+                if (authRes.isFailure) {
+                    _toastMessage.value = "连接失败：${authRes.exceptionOrNull()?.message ?: "本机 OpenList 尚未就绪"}"
+                    return@launch
+                }
+                source = app.webDavClient.getDefaultSource()
+            }
             if (source == null) {
                 _toastMessage.value = "尚未配置 OpenList 网盘源"
                 return@launch
             }
-            runCatching {
-                app.webDavClient.listDirectory(source, "/")
-            }.onSuccess { list ->
-                _toastMessage.value = "OpenList 连接成功！根目录发现 ${list.size} 项内容"
-            }.onFailure { err ->
-                _toastMessage.value = "连接失败：${err.message}"
+            if (com.xunting.sync.OpenListBootstrapPolicy.isLocalOpenListUrl(source.baseUrl)) {
+                if (app.openListBootstrap.isRateLimitCircuitOpen()) {
+                    _toastMessage.value = "连接失败：${com.xunting.sync.OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE}"
+                    return@launch
+                }
+                app.webDavClient.verifyAccess(source)
+                    .onSuccess { code ->
+                        _toastMessage.value = "OpenList 连接成功！已使用已托管凭据通过 WebDAV 认证（HTTP $code）"
+                    }
+                    .onFailure { err ->
+                        _toastMessage.value = "连接失败：${err.message ?: "请重试"}"
+                    }
+            } else {
+                runCatching {
+                    app.webDavClient.listDirectory(source, "/")
+                }.onSuccess { list ->
+                    _toastMessage.value = "OpenList 连接成功！根目录发现 ${list.size} 项内容"
+                }.onFailure { err ->
+                    _toastMessage.value = "连接失败：${err.message}"
+                }
             }
         }
-    }
-
-    /** 等待内嵌 OpenList 真正监听就绪，避免刚拉起服务就调用管理 API 导致连接失败 */
-    private suspend fun awaitLocalOpenListReady(timeoutMs: Long = 10_000L): Boolean {
-        val manager = app.openListProcessManager
-        if (manager.isAliveNow() && manager.state.value.phase == OpenListPhase.RUNNING) return true
-        manager.ensureStarted()
-        var waitedMs = 0L
-        while (waitedMs <= timeoutMs) {
-            val state = manager.state.value
-            if (manager.isAliveNow() && state.phase == OpenListPhase.RUNNING) return true
-            if (waitedMs >= 900L && !manager.isAliveNow() && state.phase == OpenListPhase.MISSING_BINARY) {
-                return false
-            }
-            delay(300L)
-            waitedMs += 300L
-        }
-        return manager.isAliveNow() && manager.state.value.phase == OpenListPhase.RUNNING
-    }
-
-    private suspend fun loginLocalOpenListWithRetry(
-        username: String,
-        password: String,
-        attempts: Int = 3
-    ): Result<String> {
-        var lastError: Throwable? = null
-        for (attempt in 0 until attempts) {
-            val res = app.openListApiClient.login(username, password)
-            if (res.isSuccess) return res
-            val err = res.exceptionOrNull()
-            lastError = err
-            // 401 表示账号密码不匹配，重试无意义
-            if (err is OpenListApiException && err.httpCode == 401) return res
-            if (attempt < attempts - 1) delay(350L)
-        }
-        return Result.failure(lastError ?: IllegalStateException("本地 OpenList 登录失败"))
     }
 
     /**
-     * 自动获取本机 OpenList (127.0.0.1:5244) 管理员 Bearer Token，并同步写入 WebDAV 配置。
-     * 优先兼容用户已配好的账密；若尚未初始化则自动生成并调用 `admin set` 设定。
-     * 调用前必须等待本地服务就绪，避免启动窗口期直接连接失败。
+     * 统一委托本机 OpenList 自举协调器：自动等待服务就绪/首次初始化密码/同步本机 WebDAV 源凭据，
+     * 内部 Mutex 串行化启动自举、设置页刷新与挂载流程，避免全新安装首次初始化并发竞态。
      */
     private suspend fun authenticateLocalOpenList(): Result<Triple<String, String, String>> {
-        if (!awaitLocalOpenListReady()) {
-            return Result.failure(
-                IllegalStateException("本地 OpenList 服务未就绪，请等待启动完成或点击「一键重启」后重试")
-            )
+        return app.openListBootstrap.authenticate().map { auth ->
+            Triple(auth.token, auth.username, auth.password)
         }
-        val primary = app.database.cloudSourceDao().getAll().firstOrNull()
-        val storedPwd = app.preferences.getSettings().openListAdminPassword
-        val candidates = buildList<Pair<String, String>> {
-            val primaryPwd = primary?.password.orEmpty()
-            if (primary != null && primaryPwd.isNotBlank()) {
-                val primaryUser = primary.username?.ifBlank { "admin" } ?: "admin"
-                add(primaryUser to primaryPwd)
-            }
-            if (storedPwd.isNotBlank()) {
-                add("admin" to storedPwd)
-            }
-        }.distinct()
-
-        for ((user, pwd) in candidates) {
-            val loginRes = loginLocalOpenListWithRetry(user, pwd)
-            if (loginRes.isSuccess) {
-                persistLocalWebDavCredentials(user, pwd)
-                return Result.success(Triple(loginRes.getOrThrow(), user, pwd))
-            }
-        }
-
-        // 兜底：首次全新安装尚未初始化密码时，自动设定本机随机管理员密码
-        val autoPwd = app.preferences.ensureOpenListAdminPassword()
-        if (app.openListProcessManager.trySetAdminPassword(autoPwd)) {
-            delay(500L)
-            val loginRes = loginLocalOpenListWithRetry("admin", autoPwd)
-            if (loginRes.isSuccess) {
-                persistLocalWebDavCredentials("admin", autoPwd)
-                return Result.success(Triple(loginRes.getOrThrow(), "admin", autoPwd))
-            }
-        }
-        return Result.failure(
-            IllegalStateException("无法自动登录本地 OpenList（请先确认 OpenList 运行中，或在下方「高级网盘管理」核对管理员密码）")
-        )
     }
 
     private fun isOpenListAuthExpired(err: Throwable?): Boolean {
@@ -1761,10 +1824,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         providerLabel: String,
         item: com.xunting.sync.OpenListStorageItem
     ): Result<Int> {
-        val source = app.database.cloudSourceDao().getAll().firstOrNull { s ->
-            val base = s.baseUrl.lowercase()
-            base.contains("127.0.0.1") || base.contains("localhost")
-        } ?: app.webDavClient.getDefaultSource()
+        val allSources = app.database.cloudSourceDao().getAll()
+        val source = com.xunting.sync.OpenListBootstrapPolicy.findLocalSource(allSources)
+            ?: app.webDavClient.getDefaultSource()
             ?: return Result.failure(IllegalStateException("本地 WebDAV 网盘源未配置，请重新登录后重试"))
         val mountPath = item.mountPath.trim().ifBlank { "/" }
         return runCatching {
@@ -1780,6 +1842,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun formatMountProbeError(providerLabel: String, err: Throwable): String {
         val raw = err.message.orEmpty().trim()
         return when {
+            com.xunting.sync.OpenListBootstrapPolicy.isRateLimitError(err) || raw.contains("HTTP 429") -> {
+                com.xunting.sync.OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE
+            }
             raw.contains("HTTP 401") || raw.contains("HTTP 403") -> {
                 "${providerLabel}挂载已写入，但目录读取被拒绝（凭证未被 OpenList 接受），请重新登录更新凭证"
             }
@@ -1810,29 +1875,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             msg
         } else {
             "${providerLabel}${action}失败：${msg.take(120).ifBlank { "请稍后重试" }}"
-        }
-    }
-
-    private suspend fun persistLocalWebDavCredentials(username: String, password: String) {
-        app.preferences.saveOpenListAdminPassword(password)
-        val existing = app.database.cloudSourceDao().getAll().firstOrNull()
-        val cleanUrl = existing?.baseUrl?.takeIf { it.isNotBlank() } ?: "http://127.0.0.1:5244/dav"
-        if (existing != null) {
-            if (existing.username != username || existing.password != password || existing.enabled != 1) {
-                app.database.cloudSourceDao().update(
-                    existing.copy(baseUrl = cleanUrl, username = username, password = password, enabled = 1)
-                )
-            }
-        } else {
-            app.database.cloudSourceDao().insert(
-                CloudSourceEntity(
-                    name = "本机 OpenList",
-                    baseUrl = cleanUrl,
-                    username = username,
-                    password = password,
-                    enabled = 1
-                )
-            )
         }
     }
 

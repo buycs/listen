@@ -7,7 +7,8 @@ import org.junit.Test
 
 /**
  * 权限体检分 API 策略测试（纯 JVM）：
- * - 本地音频存储权限：Android 13+ 看 READ_MEDIA_AUDIO / 所有文件访问；Android 11–12 看所有文件访问；Android 10 及以下看传统存储权限；
+ * - 本地音频存储权限：Android 11+（API 30+）必须授予所有文件访问（MANAGE_EXTERNAL_STORAGE），
+ *   仅 READ_MEDIA_AUDIO 或传统存储权限不得通过；Android 10 及以下按 READ_EXTERNAL_STORAGE 判定；
  * - 通知权限与电池优化按开关状态判定；
  * - 精确闹钟 Android 12+ 才检测，低版本视为已满足；
  * - 首启关键项缺失计数与设置入口摘要文案。
@@ -60,32 +61,33 @@ class PermissionChecklistPolicyTest {
     }
 
     @Test
-    fun `android 13 plus storage passes with either media audio permission or all files access`() {
-        // 两者皆无：未通过
-        assertFalse(item(PermissionChecklistPolicy.evaluate(snapshot(sdkInt = 33)), PermissionItemId.STORAGE).passed)
-        // 仅 READ_MEDIA_AUDIO：通过
-        assertTrue(
-            item(
-                PermissionChecklistPolicy.evaluate(snapshot(sdkInt = 33, mediaAudio = true)),
-                PermissionItemId.STORAGE
-            ).passed
-        )
-        // 仅所有文件访问：通过
-        assertTrue(
-            item(
-                PermissionChecklistPolicy.evaluate(snapshot(sdkInt = 33, allFiles = true)),
-                PermissionItemId.STORAGE
-            ).passed
-        )
-        // Android 14 同样适用
-        assertTrue(
-            item(
-                PermissionChecklistPolicy.evaluate(snapshot(sdkInt = 34, mediaAudio = true)),
-                PermissionItemId.STORAGE
-            ).passed
-        )
+    fun `android 11 plus storage strictly requires all files access even with media audio permission`() {
+        listOf(30, 31, 32, 33, 34).forEach { sdk ->
+            // 两者皆无：未通过
+            assertFalse(
+                "API $sdk 无所有文件访问权限必须未通过",
+                item(PermissionChecklistPolicy.evaluate(snapshot(sdkInt = sdk)), PermissionItemId.STORAGE).passed
+            )
+            // 仅 READ_MEDIA_AUDIO 不再能绕过所有文件访问权限
+            assertFalse(
+                "API $sdk 仅媒体音频权限不得通过本地文件权限体检",
+                item(
+                    PermissionChecklistPolicy.evaluate(snapshot(sdkInt = sdk, mediaAudio = true)),
+                    PermissionItemId.STORAGE
+                ).passed
+            )
+            // 所有文件访问：通过
+            assertTrue(
+                "API $sdk 所有文件访问必须通过",
+                item(
+                    PermissionChecklistPolicy.evaluate(snapshot(sdkInt = sdk, allFiles = true)),
+                    PermissionItemId.STORAGE
+                ).passed
+            )
+        }
         val desc = item(PermissionChecklistPolicy.evaluate(snapshot(sdkInt = 33)), PermissionItemId.STORAGE).desc
-        assertTrue(desc.contains("媒体音频"))
+        assertTrue(desc.contains("所有文件访问权限"))
+        assertTrue(desc.contains("MANAGE_EXTERNAL_STORAGE"))
     }
 
     @Test
@@ -109,7 +111,7 @@ class PermissionChecklistPolicyTest {
             )
         }
         val desc = item(PermissionChecklistPolicy.evaluate(snapshot(sdkInt = 31)), PermissionItemId.STORAGE).desc
-        assertTrue(desc.contains("所有文件访问"))
+        assertTrue(desc.contains("所有文件访问权限"))
     }
 
     @Test
@@ -183,14 +185,14 @@ class PermissionChecklistPolicyTest {
     @Test
     fun `missing count and summary text drive first-run wizard and settings entry`() {
         val allReady = PermissionChecklistPolicy.evaluate(
-            snapshot(sdkInt = 33, mediaAudio = true, notifications = true, battery = true, exactAlarm = true)
+            snapshot(sdkInt = 33, allFiles = true, notifications = true, battery = true, exactAlarm = true)
         )
         assertEquals(0, PermissionChecklistPolicy.missingRequiredCount(allReady))
         assertEquals("已就绪", PermissionChecklistPolicy.summaryText(allReady))
         assertTrue(PermissionChecklistPolicy.missingItems(allReady).isEmpty())
 
         val twoMissing = PermissionChecklistPolicy.evaluate(
-            snapshot(sdkInt = 33, mediaAudio = false, allFiles = false, notifications = true, battery = false, exactAlarm = true)
+            snapshot(sdkInt = 33, mediaAudio = true, allFiles = false, notifications = true, battery = false, exactAlarm = true)
         )
         assertEquals(2, PermissionChecklistPolicy.missingRequiredCount(twoMissing))
         assertEquals("2 项待开启", PermissionChecklistPolicy.summaryText(twoMissing))

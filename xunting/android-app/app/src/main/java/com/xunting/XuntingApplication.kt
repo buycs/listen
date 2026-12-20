@@ -1,6 +1,7 @@
 package com.xunting
 
 import android.app.Application
+import android.util.Log
 import com.xunting.data.db.AutoBackupManager
 import com.xunting.data.db.BackupManager
 import com.xunting.data.db.XuntingDatabase
@@ -23,6 +24,7 @@ import com.xunting.sync.CacheLruEvictor
 import com.xunting.sync.CloudAuthAlertMonitor
 import com.xunting.sync.DownloadManager
 import com.xunting.sync.DownloadQueueService
+import com.xunting.sync.OpenListBootstrapManager
 import com.xunting.sync.OpenListLocalApiClient
 import com.xunting.sync.OpenListPhase
 import com.xunting.sync.OpenListProcessManager
@@ -93,6 +95,8 @@ class XuntingApplication : Application() {
         private set
     lateinit var openListApiClient: OpenListLocalApiClient
         private set
+    lateinit var openListBootstrap: OpenListBootstrapManager
+        private set
     lateinit var cloudAuthAlertMonitor: CloudAuthAlertMonitor
         private set
 
@@ -152,6 +156,13 @@ class XuntingApplication : Application() {
             }
         )
         webDavClient = WebDavClient(database) { preferences.getSettings().rootDirPath }
+        openListBootstrap = OpenListBootstrapManager(
+            preferences = preferences,
+            database = database,
+            processManager = openListProcessManager,
+            apiClient = openListApiClient,
+            webDavClient = webDavClient
+        )
         // 被动钩子：WebDAV 访问或下载重试耗尽遇到 401/403 时触发凭证失效核验
         webDavClient.onAuthHttpError = { remotePath, code ->
             cloudAuthAlertMonitor.onAuthFailureExhausted(remotePath, "HTTP $code")
@@ -218,6 +229,19 @@ class XuntingApplication : Application() {
             telemetryBuilder = telemetryBuilder,
             commandRouter = commandRouter
         )
+
+        // 本机 OpenList 独立自举协程：不受其它启动步骤异常影响；全新安装首次自动拉起服务、
+        // 托管管理员密码并写入本机 WebDAV 源；老用户仅复用既有凭据不覆盖其密码/挂载。
+        appScope.launch(Dispatchers.IO) {
+            runCatching {
+                openListBootstrap.markFreshDataDirPendingIfNeeded()
+                openListBootstrap.ensureInitialized().onFailure { err ->
+                    Log.w("XuntingApplication", "OpenList 后台自举未完成: ${err.message}")
+                }
+            }.onFailure { err ->
+                Log.w("XuntingApplication", "OpenList 后台自举异常", err)
+            }
+        }
 
         appScope.launch(Dispatchers.IO) {
             preferences.ensureDeviceId()
@@ -292,6 +316,9 @@ class XuntingApplication : Application() {
     private suspend fun inspectOpenListStoragesSilently(): Result<List<OpenListStorageItem>> =
         withContext(Dispatchers.IO) {
             runCatching {
+                if (openListBootstrap.isRateLimitCircuitOpen()) {
+                    error(com.xunting.sync.OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE)
+                }
                 if (!openListProcessManager.isAliveNow()) {
                     error("OpenList 未运行")
                 }
@@ -321,6 +348,9 @@ class XuntingApplication : Application() {
                         return@runCatching openListApiClient.listStorages(token).getOrThrow()
                     }
                     lastError = loginRes.exceptionOrNull()
+                    if (openListBootstrap.noteRateLimitObserved(lastError)) {
+                        throw IllegalStateException(com.xunting.sync.OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE)
+                    }
                 }
                 throw lastError ?: IllegalStateException("无法登录本地 OpenList")
             }
@@ -331,7 +361,9 @@ class XuntingApplication : Application() {
         if (!::cloudAuthAlertMonitor.isInitialized) return
         appScope.launch(Dispatchers.IO) {
             val hasCloudSources = runCatching {
-                database.cloudSourceDao().getAll().isNotEmpty()
+                database.cloudSourceDao().getAll().any {
+                    com.xunting.sync.OpenListBootstrapPolicy.isSourceCredentialReady(it)
+                }
             }.getOrDefault(false)
             cloudAuthAlertMonitor.triggerActiveInspectAsync(hasCloudSources)
         }

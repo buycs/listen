@@ -84,6 +84,7 @@ import com.xunting.remote.MqttConnPhase
 import com.xunting.remote.QrCodeGenerator
 import com.xunting.sync.CacheLruEvictor
 import com.xunting.sync.CacheStatsSnapshot
+import com.xunting.sync.OpenListBootstrapPolicy
 import com.xunting.sync.OpenListLocalApiClient
 import com.xunting.sync.OpenListPhase
 import com.xunting.sync.OpenListProcessManager
@@ -2085,7 +2086,7 @@ private fun StorageSection(
             }
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Button(
                     onClick = {
@@ -2104,10 +2105,31 @@ private fun StorageSection(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 38.dp),
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                 ) {
                     Text(
                         "打开管理页 (5244)",
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                OutlinedButton(
+                    onClick = {
+                        if (openListPass.isNotBlank()) {
+                            clipboard.setText(AnnotatedString(openListPass))
+                            viewModel.showToast("已复制本机 OpenList 管理密码")
+                        } else {
+                            viewModel.showToast("管理密码尚未初始化完成，请稍候重试")
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 38.dp),
+                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        "复制管理密码",
+                        style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -2119,10 +2141,11 @@ private fun StorageSection(
                         viewModel.showToast("已复制 ${OpenListProcessManager.ADMIN_URL}")
                     },
                     modifier = Modifier.heightIn(min = 38.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                    contentPadding = PaddingValues(horizontal = 7.dp, vertical = 4.dp)
                 ) {
                     Text(
                         "复制入口",
+                        style = MaterialTheme.typography.labelSmall,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -2131,9 +2154,12 @@ private fun StorageSection(
             }
         }
         SettingsDivider()
+        val localOpenListMode = OpenListBootstrapPolicy.isLocalOpenListUrl(
+            openListUrl.ifBlank { OpenListBootstrapPolicy.DEFAULT_LOCAL_WEBDAV_URL }
+        )
         SettingsListRow(
             title = "手动 WebDAV 地址",
-            value = openListUrl.ifBlank { "未设置" },
+            value = openListUrl.ifBlank { OpenListBootstrapPolicy.DEFAULT_LOCAL_WEBDAV_URL },
             onClick = { editWebDavField = "url" }
         )
         SettingsDivider()
@@ -2145,17 +2171,24 @@ private fun StorageSection(
         SettingsDivider()
         SettingsListRow(
             title = "手动 WebDAV 密码",
-            value = SettingsFormValidators.maskSecret(openListPass),
+            value = when {
+                openListPass.isBlank() -> "未设置"
+                localOpenListMode -> "已自动托管"
+                else -> SettingsFormValidators.maskSecret(openListPass)
+            },
             onClick = { editWebDavField = "pass" }
         )
         SettingsDivider()
         SettingsListRow(
+            title = "重置本机 OpenList 管理密码",
+            desc = "自动生成新密码并同步到 OpenList 与本地 WebDAV 源",
+            onClick = { viewModel.resetOpenListPassword() }
+        )
+        SettingsDivider()
+        SettingsListRow(
             title = "测试 WebDAV 连通性",
-            desc = "保存当前手动配置并测试连接",
-            onClick = {
-                viewModel.saveOpenListSource(openListUrl, openListUser, openListPass)
-                viewModel.testOpenListConnection()
-            }
+            desc = "使用当前配置测试连接（本机 OpenList 自动使用已托管凭据）",
+            onClick = { viewModel.testOpenListConnection() }
         )
     }
 
