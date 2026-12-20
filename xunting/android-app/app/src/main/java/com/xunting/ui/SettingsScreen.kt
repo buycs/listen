@@ -1836,6 +1836,7 @@ private fun StorageSection(
     val clipboard = LocalClipboardManager.current
     var showAdvancedFallback by rememberSaveable { mutableStateOf(false) }
     var showCacheLimitDialog by remember { mutableStateOf(false) }
+    var showOpenListAdminDialog by rememberSaveable { mutableStateOf(false) }
     var editWebDavField by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
@@ -2090,17 +2091,8 @@ private fun StorageSection(
             ) {
                 Button(
                     onClick = {
-                        runCatching {
-                            val activity = context.findForegroundActivity()
-                            if (!BackupShareIntentFactory.isUsableForegroundActivity(activity)) {
-                                error("当前页面已不可用")
-                            }
-                            activity!!.startActivity(
-                                Intent(Intent.ACTION_VIEW, Uri.parse(OpenListProcessManager.ADMIN_URL))
-                            )
-                        }.onFailure {
-                            viewModel.showToast("未找到可用浏览器，请手动访问 ${OpenListProcessManager.ADMIN_URL}")
-                        }
+                        viewModel.ensureOpenListStartedForAdmin()
+                        showOpenListAdminDialog = true
                     },
                     modifier = Modifier
                         .weight(1f)
@@ -2230,6 +2222,15 @@ private fun StorageSection(
                 onOpenListPassChange(value)
                 viewModel.saveOpenListSource(openListUrl, openListUser, value)
             }
+        )
+    }
+
+    if (showOpenListAdminDialog) {
+        OpenListAdminWebViewDialog(
+            managedPassword = settings.openListAdminPassword.ifBlank { openListPass },
+            onDismiss = { showOpenListAdminDialog = false },
+            onEnsureOpenListStarted = { viewModel.ensureOpenListStartedForAdmin() },
+            awaitOpenListReady = { viewModel.awaitOpenListReadyForAdmin() }
         )
     }
 }

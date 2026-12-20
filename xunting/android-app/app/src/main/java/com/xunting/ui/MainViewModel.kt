@@ -1736,6 +1736,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _toastMessage.value = "正在重启内嵌 OpenList 服务（将清除认证限流状态）..."
     }
 
+    /** 应用内打开 OpenList 管理页前，确保内嵌服务已启动（保持前台不被系统冻结） */
+    fun ensureOpenListStartedForAdmin() {
+        runCatching { app.openListProcessManager.ensureStarted() }
+    }
+
+    suspend fun awaitOpenListReadyForAdmin(timeoutMs: Long = 8_000L): Boolean =
+        app.openListBootstrap.awaitLocalOpenListReady(timeoutMs)
+
     fun resetOpenListPassword() {
         viewModelScope.launch(Dispatchers.IO) {
             val res = app.openListBootstrap.resetLocalAdminPassword()
