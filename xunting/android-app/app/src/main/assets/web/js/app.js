@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v220',
+    webShellVersion: 'v221',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -1610,7 +1610,7 @@ function xuntingApp() {
       }
     },
 
-    /** 远程控制 -> 局域网直连：仅请求同源 /cdn-cgi/trace 核对公网出口 IP，绝不拦截 */
+    /** 远程控制 -> 局域网直连：按网络/协议策略决定跳过被 Mixed Content 拦截的探活或保留原有同网校验 */
     async requestSwitchToLan() {
       if (this.lanSwitchChecking) return;
       const targetUrl = String(this.savedLanUrl || this.pairForm.lan || '').trim();
@@ -1619,10 +1619,31 @@ function xuntingApp() {
         if (!this.pairingOpen && !this.isPaired()) this.openPairing();
         return;
       }
-      // 点击/触发后立即按目标模式展示轻量过渡遮罩并写入切换标记
-      this.beginModeSwitch('local');
+      const connection = (typeof navigator !== 'undefined' && navigator && navigator.connection) || null;
+      const strategy = window.XuntingTransport.decideLanSwitchStrategy({
+        currentProtocol: (typeof window !== 'undefined' && window.location && window.location.protocol) || '',
+        targetUrl,
+        connectionType: (connection && connection.type) || ''
+      });
       this.lanSwitchChecking = true;
       try {
+        if (strategy && strategy.action === 'confirm' && strategy.kind === 'CELLULAR') {
+          // 明确处于移动蜂窝网络：不发起探活，直接弹出移动数据二次确认
+          this.finishModeSwitching();
+          this.lanSwitchConfirm = {
+            open: true,
+            kind: 'CELLULAR',
+            targetUrl
+          };
+          return;
+        }
+        // 点击/触发后立即按目标模式展示轻量过渡遮罩并写入切换标记
+        this.beginModeSwitch('local');
+        if (strategy && strategy.action === 'direct') {
+          // HTTPS -> HTTP 私有局域网：跳过会被 Mixed Content / PNA 拦截的后台 fetch 探活，直接整页跳转
+          window.location.href = this.withModeTargetQuery(targetUrl, 'local', 'remote');
+          return;
+        }
         const clientIp = await window.XuntingTransport.fetchClientPublicIp(2000);
         const devicePublicIp = (this.status && this.status.health && this.status.health.publicIp) || '';
         const verdict = window.XuntingTransport.evaluateLanSwitchCheck(clientIp, devicePublicIp);

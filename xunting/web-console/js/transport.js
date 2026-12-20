@@ -343,6 +343,39 @@
   }
 
   /**
+   * 点击「居家模式」切换局域网直连的前置策略（纯函数，便于 Node 单测）：
+   * 1. 明确处于移动蜂窝网络（navigator.connection.type === 'cellular'）→ 弹出移动数据二次确认；
+   * 2. HTTPS 页面切 HTTP 私有局域网 → 跳过会被 Mixed Content / PNA 拦截的后台 fetch 探活，直接整页跳转；
+   * 3. HTTP 页面切 HTTP 局域网 → 保留原有连通性探活及不可达/不一致时的二次确认弹窗。
+   * 返回 { action: 'confirm' | 'direct' | 'probe', kind, skipProbe, reason }。
+   */
+  function decideLanSwitchStrategy(options) {
+    const opts = options || {};
+    const currentProtocol = String(opts.currentProtocol || '').trim().toLowerCase();
+    const targetUrl = String(opts.targetUrl || '').trim();
+    let targetProtocol = '';
+    try {
+      targetProtocol = new URL(targetUrl, 'http://localhost/').protocol.toLowerCase();
+    } catch (_) {
+      targetProtocol = /^https:\/\//i.test(targetUrl)
+        ? 'https:'
+        : (/^http:\/\//i.test(targetUrl) ? 'http:' : '');
+    }
+    const targetIsLan = isLanUrl(targetUrl);
+    const connectionType = String(opts.connectionType || '').trim().toLowerCase();
+    if (connectionType === 'cellular' || opts.cellular === true) {
+      return { action: 'confirm', kind: 'CELLULAR', skipProbe: true, reason: 'cellular' };
+    }
+    if (currentProtocol === 'https:' && targetProtocol === 'http:' && targetIsLan) {
+      return { action: 'direct', kind: 'CROSS_PROTOCOL', skipProbe: true, reason: 'https-to-http-lan' };
+    }
+    if (currentProtocol === 'http:' && targetProtocol === 'http:' && targetIsLan) {
+      return { action: 'probe', kind: 'SAME_PROTOCOL', skipProbe: false, reason: 'http-to-http-lan' };
+    }
+    return { action: 'probe', kind: 'SAME_PROTOCOL', skipProbe: false, reason: 'legacy-probe' };
+  }
+
+  /**
    * 处理 xunting/{id}/online 消息时的防覆写判定：
    * - 带时间戳的 online:true / online:false 必须不早于当前已知最新时间戳；
    * - Broker LWT 遗嘱（ts <= 0）若在刚收到有效在线/心跳后的保护窗（12s）内到达，判定为旧半开会话被踢的滞后遗嘱，忽略不覆写。
@@ -1680,6 +1713,7 @@
     parseCloudflareTraceIp,
     fetchClientPublicIp,
     evaluateLanSwitchCheck,
+    decideLanSwitchStrategy,
     evaluateOnlineEvent,
     canHealOnlineFromStatus,
     pickBestProbeCandidate,
