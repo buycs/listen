@@ -1,7 +1,7 @@
 /**
  * Web v221 HTTPS -> HTTP 切居家模式误报修复回归测试（Node 原生）
  * 覆盖：
- * 1. v221 版本号一致性与移动数据提醒文案/按钮；
+ * 1. v222 版本号一致性与移动数据提醒文案/按钮；
  * 2. decideLanSwitchStrategy 三场景纯策略；
  * 3. https + 非移动数据切 http 局域网：跳过 fetch 探活、不弹误报框、直接跳转并保留 #cfg；
  * 4. https + cellular：弹移动数据提醒，点击「仍要切换」正常跳转；
@@ -22,8 +22,8 @@ const REMOTE_ORIGIN = 'https://listen.xtbox.top';
 const CELLULAR_TEXT = '检测到当前手机正在使用移动数据，切到局域网可能无法打开，是否仍要切换？';
 
 assert.ok(
-  html.includes('?v=221') && sw.includes('xunting-shell-v221') && appSource.includes("webShellVersion: 'v221'"),
-  'Web 壳版本应为 v221'
+  html.includes('?v=222') && sw.includes('xunting-shell-v222') && appSource.includes("webShellVersion: 'v222'"),
+  'Web 壳版本应为 v222'
 );
 assert.ok(html.includes(CELLULAR_TEXT), '缺少移动数据二次确认精确文案');
 assert.ok(html.includes("lanSwitchConfirm.kind === 'CELLULAR'"), '缺少 CELLULAR 弹窗分支');

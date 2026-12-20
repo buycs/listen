@@ -1260,7 +1260,8 @@ button.slot-form-submit {
 .play-controls {
   display: flex;
   align-items: center;
-  justify-content: space-evenly;
+  justify-content: center;
+  gap: 16px;
   padding: 0;
 }
 .icon-btn {
@@ -1289,7 +1290,7 @@ button.slot-form-submit {
   box-shadow: 0 4px 12px rgba(46, 125, 50, 0.28);
 }
 .player-card {
-  gap: 10px;
+  gap: 12px;
   padding: 14px 14px;
 }
 .player-page {
@@ -1297,8 +1298,9 @@ button.slot-form-submit {
   min-height: 100dvh;
 }
 .player-page .player-card {
-  flex: 1 0 auto;
-  justify-content: space-between;
+  flex: 0 0 auto;
+  justify-content: flex-start;
+  gap: 12px;
 }
 .player-card .row { gap: 8px; }
 .player-card .tonal { min-height: 40px; }
@@ -3672,4 +3674,93 @@ input[type="range"]::-webkit-slider-thumb {
   border-radius: 8px;
   padding: 8px;
   gap: 4px;
+}
+
+/* ==================== PC 桌面端居中卡片壳（Web v222） ==================== */
+/* 手机窄屏（<768px）完全沿用上方全屏贴边布局；仅在桌面宽屏收口为居中卡片，避免播控区被 100vh 拉散 */
+@media (min-width: 768px) {
+  html, body {
+    background: #e8efe9;
+  }
+
+  .app-shell {
+    width: 100%;
+    max-width: 452px;
+    min-height: 0;
+    height: auto;
+    max-height: calc(100vh - 48px);
+    max-height: calc(100dvh - 48px);
+    margin: 24px auto;
+    display: flex;
+    flex-direction: column;
+    background: var(--bg);
+    border-radius: 16px;
+    box-shadow: 0 10px 30px rgba(20, 45, 25, 0.14);
+    overflow: hidden;
+  }
+
+  /* 顶栏不再 fixed 脱离卡片，改为卡片壳顶部固定区块 */
+  .app-shell > .topbar {
+    position: static;
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    flex-shrink: 0;
+    border-radius: 16px 16px 0 0;
+  }
+
+  /* 主内容区在卡片内部滚动：内容少时按内容自适应，内容多时内部滚动 */
+  .app-shell > .page {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    padding-top: 10px;
+    padding-bottom: 12px;
+    scroll-margin-top: 0;
+  }
+  .app-shell > .page.player-page {
+    min-height: 0;
+  }
+
+  /* 底部 Tab 栏贴紧卡片底部，不再 fixed 到浏览器视口最底端 */
+  .app-shell > .bottom-nav {
+    position: static;
+    width: 100%;
+    flex-shrink: 0;
+    border-radius: 0 0 16px 16px;
+    padding-bottom: 0;
+  }
+  .app-shell > .bottom-nav .bottom-nav-inner {
+    max-width: none;
+  }
+
+  /* 批量选择操作栏在卡片内部吸底 */
+  .app-shell .selection-action-bar {
+    position: sticky;
+    bottom: 0;
+    width: 100%;
+    border-radius: 0;
+  }
+
+  /* 弹窗/抽屉：遮罩仍覆盖整个视口，弹层在视口内居中且宽度与卡片协调 */
+  .modal-backdrop,
+  .wheel-backdrop {
+    align-items: center;
+    padding: 24px 12px;
+  }
+  .modal-sheet,
+  .wheel-sheet {
+    width: 100%;
+    max-width: 430px;
+    max-height: calc(100vh - 64px);
+    max-height: calc(100dvh - 64px);
+    border-radius: 16px;
+    padding-bottom: 14px;
+  }
+
+  .toast {
+    bottom: calc(var(--bottom-nav-h) + 40px);
+  }
 }
