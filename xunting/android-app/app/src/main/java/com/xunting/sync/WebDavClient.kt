@@ -30,6 +30,7 @@ data class WebDavEntry(
     val isDirectory: Boolean,
     val fileSize: Long = 0L,
     val format: String = "",
+    val source: String = com.xunting.data.model.LibrarySource.NETDISK,
     val isCached: Boolean = false,
     val trackId: Long? = null
 )
@@ -173,7 +174,8 @@ object WebDavXmlParser {
  * 对接本机 OpenList WebDAV（Native Proxy）的客户端与目录同步器
  */
 class WebDavClient(
-    private val db: XuntingDatabase
+    private val db: XuntingDatabase,
+    private val rootDirProvider: suspend () -> String = { "" }
 ) {
     companion object {
         private const val PROPFIND_XML =
@@ -230,15 +232,24 @@ class WebDavClient(
             val xml = resp.body?.string().orEmpty()
             val parsed = WebDavXmlParser.parsePropfindResponse(xml, source.baseUrl, remotePath)
 
-            // 关联本地数据库缓存状态
+            // 关联本地数据库缓存状态（只读查询，以本地完整镜像文件为准，绝不污染 LOCAL 仓库）
             val trackDao = db.trackDao()
+            val rootDir = java.io.File(rootDirProvider())
             parsed.map { entry ->
                 if (entry.isDirectory) {
-                    entry
+                    entry.copy(source = com.xunting.data.model.LibrarySource.NETDISK)
                 } else {
-                    val existing = trackDao.getByRemotePath(entry.remotePath)
+                    val existing = trackDao.getBySourceAndRemotePath(
+                        com.xunting.data.model.LibrarySource.NETDISK,
+                        entry.remotePath
+                    )
                     entry.copy(
-                        isCached = existing?.isCached == 1,
+                        source = com.xunting.data.model.LibrarySource.NETDISK,
+                        isCached = com.xunting.domain.library.NetdiskCachePolicy.isLocallyCached(
+                            rootDir = rootDir,
+                            remotePath = entry.remotePath,
+                            track = existing
+                        ),
                         trackId = existing?.id
                     )
                 }
@@ -335,7 +346,10 @@ class WebDavClient(
         val segments = remoteDirPath.trim('/').split('/').filter { it.isNotBlank() }
         if (segments.isEmpty()) {
             val rootRel = "_网盘根目录"
-            val existing = folderDao.getByRelativePath(rootRel)
+            val existing = folderDao.getBySourceAndRelativePath(
+                com.xunting.data.model.LibrarySource.NETDISK,
+                rootRel
+            )
             if (existing != null) return existing
             val id = folderDao.insert(
                 FolderEntity(
@@ -343,6 +357,7 @@ class WebDavClient(
                     name = "网盘根目录",
                     relativePath = rootRel,
                     isAlbum = if (isAlbum) 1 else 0,
+                    source = com.xunting.data.model.LibrarySource.NETDISK,
                     sourceId = source.id,
                     remotePath = "/"
                 )
@@ -356,12 +371,16 @@ class WebDavClient(
         segments.forEachIndexed { idx, seg ->
             accRel = if (accRel.isEmpty()) seg else "$accRel/$seg"
             val isLast = idx == segments.lastIndex
-            val existing = folderDao.getByRelativePath(accRel)
+            val existing = folderDao.getBySourceAndRelativePath(
+                com.xunting.data.model.LibrarySource.NETDISK,
+                accRel
+            )
             if (existing != null) {
                 val shouldBeAlbum = existing.isAlbum == 1 || (isLast && isAlbum)
                 val updated = existing.copy(
                     parentId = parentId ?: existing.parentId,
                     isAlbum = if (shouldBeAlbum) 1 else 0,
+                    source = com.xunting.data.model.LibrarySource.NETDISK,
                     sourceId = existing.sourceId ?: source.id,
                     remotePath = existing.remotePath ?: "/$accRel"
                 )
@@ -375,6 +394,7 @@ class WebDavClient(
                         name = seg,
                         relativePath = accRel,
                         isAlbum = if (isLast && isAlbum) 1 else 0,
+                        source = com.xunting.data.model.LibrarySource.NETDISK,
                         sourceId = source.id,
                         remotePath = "/$accRel"
                     )
@@ -392,7 +412,10 @@ class WebDavClient(
         sortOrder: Int,
         trackDao: com.xunting.data.db.TrackDao
     ): TrackEntity {
-        val existing = trackDao.getByRemotePath(entry.remotePath)
+        val existing = trackDao.getBySourceAndRemotePath(
+            com.xunting.data.model.LibrarySource.NETDISK,
+            entry.remotePath
+        )
         val title = MediaFilter.titleWithoutExtension(entry.name)
         val ext = entry.format.ifBlank { MediaFilter.extractExtension(entry.name) }
         return if (existing != null) {
@@ -400,6 +423,7 @@ class WebDavClient(
                 folderId = folderId,
                 title = title,
                 fileName = entry.name,
+                source = com.xunting.data.model.LibrarySource.NETDISK,
                 remotePath = entry.remotePath,
                 fileSize = if (entry.fileSize > 0L) entry.fileSize else existing.fileSize,
                 sortOrder = sortOrder,
@@ -413,6 +437,7 @@ class WebDavClient(
                     folderId = folderId,
                     title = title,
                     fileName = entry.name,
+                    source = com.xunting.data.model.LibrarySource.NETDISK,
                     localPath = null,
                     remotePath = entry.remotePath,
                     isCached = 0,

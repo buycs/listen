@@ -244,8 +244,18 @@ class CacheLruEvictor(
         val protected = HashSet<Long>()
         val plans = db.listeningPlanDao().getAll().filter { it.id in activePlanIds }
         for (plan in plans) {
-            val folder = db.folderDao().getByRelativePath(plan.sourceUri.trim('/')) ?: continue
-            val tracks = PlanTrackSelection.apply(plan, db.trackDao().getByFolder(folder.id))
+            if (com.xunting.data.model.LibrarySource.normalize(plan.source) != com.xunting.data.model.LibrarySource.NETDISK) continue
+            val folder = db.folderDao().getBySourceAndRelativePath(
+                com.xunting.data.model.LibrarySource.NETDISK,
+                plan.sourceUri.trim('/')
+            ) ?: continue
+            val tracks = PlanTrackSelection.apply(
+                plan,
+                db.trackDao().getByFolderAndSource(
+                    folder.id,
+                    com.xunting.data.model.LibrarySource.NETDISK
+                )
+            )
             if (tracks.isEmpty()) continue
             if (plan.playMode == PlaybackMode.SLIDING_WINDOW) {
                 val window = SlidingWindowCalculator.calculateWindow(

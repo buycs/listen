@@ -38,10 +38,13 @@ object PlanBinding {
     fun sourceChange(
         plan: ListeningPlanEntity,
         sharedRefCount: Int,
-        newSourceUri: String
+        newSourceUri: String,
+        newSource: String? = null
     ): SourceChangeResult {
         val action = decideSourceChange(sharedRefCount)
         val trimmed = newSourceUri.trim('/')
+        val resolvedSource = newSource?.let { com.xunting.data.model.LibrarySource.normalize(it) }
+            ?: com.xunting.data.model.LibrarySource.normalize(plan.source)
         return when (action) {
             SourceChangeAction.REBIND_NEW_PLAN -> SourceChangeResult(
                 action = action,
@@ -50,6 +53,7 @@ object PlanBinding {
                         id = 0,
                         name = trimmed.trimEnd('/').substringAfterLast('/').ifBlank { plan.name },
                         sourceUri = trimmed,
+                        source = resolvedSource,
                         updatedAt = System.currentTimeMillis()
                     )
                 )
@@ -58,7 +62,11 @@ object PlanBinding {
             SourceChangeAction.UPDATE_IN_PLACE -> SourceChangeResult(
                 action = action,
                 updatedPlan = resetProgress(
-                    plan.copy(sourceUri = trimmed, updatedAt = System.currentTimeMillis())
+                    plan.copy(
+                        sourceUri = trimmed,
+                        source = resolvedSource,
+                        updatedAt = System.currentTimeMillis()
+                    )
                 )
             )
         }
@@ -99,10 +107,12 @@ object PlanBinding {
         val positionShouldReset = edited.cursorIndex != old.cursorIndex ||
             edited.playMode != old.playMode ||
             edited.sourceUri != old.sourceUri ||
+            edited.source != old.source ||
             selectionChanged ||
             (involvesByRounds && windowStructureChanged)
         val resetWindowDays = positionShouldReset || edited.cursorIndex != old.cursorIndex
         return edited.copy(
+            source = com.xunting.data.model.LibrarySource.normalize(edited.source),
             cursorIndex = if (selectionChanged) 0 else edited.cursorIndex,
             ebbinghausDayIndex = if (selectionChanged) 0 else edited.ebbinghausDayIndex,
             windowPlayedDays = if (resetWindowDays) 0 else edited.windowPlayedDays,

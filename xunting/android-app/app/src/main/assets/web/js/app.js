@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v211',
+    webShellVersion: 'v215',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -141,15 +141,27 @@ function xuntingApp() {
     libSource: 'local', // local | cloud
     currentParentId: null,
     currentParentFolder: null,
+    localBreadcrumbs: [],
+    localAutoScanned: false,
     dirFolders: [],
     dirTracks: [],
     cloudSource: null,
-    cloudConfigOpen: false,
-    cloudForm: { id: 0, baseUrl: 'http://127.0.0.1:5244/dav', username: '', password: '' },
     cloudPath: '/',
     cloudEntries: [],
     cloudLoading: false,
     cloudError: '',
+    cloudLoadedOnce: false,
+    cloudLargeConfirm: { open: false, entry: null },
+    cacheScanPath: '',
+    cacheScanToken: 0,
+    cacheConfirm: { open: false, entry: null, preview: null },
+    cacheTaskPanelOpen: false,
+    cancelAllConfirmOpen: false,
+    downloadTaskSummary: {
+      tasks: [], activeCount: 0, queuedCount: 0, failedCount: 0, completedCount: 0, cancelledCount: 0
+    },
+    _downloadPollTimer: null,
+    _taskTerminalSig: undefined,
 
     // 计划编辑器弹窗状态
     editorPreview: { units: [], totalUnits: 0, totalMinutes: 0 },
@@ -250,9 +262,11 @@ function xuntingApp() {
     localDeleteOpen: false,
     localDeleteIsFolder: false,
     localDeleteTarget: null,
+    localDeletePath: '',
     localDeleteTargetName: '',
     localDeleteLines: [],
     localDeleteAffected: [],
+    localDeleteAffectedCount: 0,
 
     // 轻提示与双向切换 / 断外网 4 秒超时监视状态
     toastText: '',
@@ -306,6 +320,8 @@ function xuntingApp() {
         this.playlistOpen || this.sleepTimerOpen || this.slotEditOpen ||
         this.timeWheelOpen || this.wheelOpen || this.pauseSheetOpen ||
         this.customRenameOpen || this.actionMenuOpen || this.localDeleteOpen ||
+        this.cacheTaskPanelOpen || !!(this.cloudLargeConfirm && this.cloudLargeConfirm.open) ||
+        !!(this.cacheConfirm && this.cacheConfirm.open) ||
         this.deletePlayLogOpen || this.statsGoalEditOpen || this.roleTagPickerOpen ||
         this.roleManageOpen || this.pairingOpen || !!(this.lanSwitchConfirm && this.lanSwitchConfirm.open) ||
         !!(this.remotePinPrompt && this.remotePinPrompt.open)
@@ -322,6 +338,9 @@ function xuntingApp() {
     closeTopmostModal() {
       const layers = [
         { open: !!(this.remotePinPrompt && this.remotePinPrompt.open), close: () => this.cancelRemotePinPrompt() },
+        { open: !!(this.cacheConfirm && this.cacheConfirm.open), close: () => this.cancelCacheCloudConfirm() },
+        { open: !!(this.cloudLargeConfirm && this.cloudLargeConfirm.open), close: () => this.cancelLargeCloudConfirm() },
+        { open: this.cacheTaskPanelOpen, close: () => this.closeCacheTaskPanel() },
         { open: !!(this.lanSwitchConfirm && this.lanSwitchConfirm.open), close: () => this.cancelLanSwitchConfirm() },
         { open: this.roleManageOpen, close: () => this.closeRoleManage() },
         { open: this.pairingOpen, close: () => this.closePairing() },
@@ -396,7 +415,8 @@ function xuntingApp() {
 
     _loadCurrentTabData() {
       if (this.tab === 'library') {
-        this.loadLocalDir(this.currentParentId);
+        if (this.libSource === 'cloud') this.loadCloudDir(this.cloudPath || '/');
+        else this.loadLocalDir(this.currentParentId);
         this.refreshDownloads();
       } else if (this.tab === 'stats') {
         this.refreshStats();
@@ -933,7 +953,8 @@ function xuntingApp() {
             setTimeout(() => {
               this.refreshStats();
               if (this.tab === 'library') {
-                this.loadLocalDir(this.currentParentId);
+                if (this.libSource === 'cloud') this.loadCloudDir(this.cloudPath || '/');
+                else this.loadLocalDir(this.currentParentId);
                 this.refreshDownloads();
               } else if (this.tab === 'schedules') {
                 this.loadScheduleState();
@@ -1038,10 +1059,13 @@ function xuntingApp() {
       } catch (e) {
         this.lastCmdError = e;
         if (!silent) {
-          if (String(e.message).includes('PIN_INVALID')) {
+          const errMsg = String((e && e.message) || '');
+          if (errMsg.includes('PIN_INVALID')) {
             this.toast('PIN 码不匹配，请在配对抽屉中核对 PIN 码');
+          } else if (errMsg.includes('该目录下暂无直属音视频')) {
+            this.toast(errMsg);
           } else {
-            this.toast('操作失败：' + (e.message || '网络异常'));
+            this.toast('操作失败：' + (errMsg || '网络异常'));
           }
         }
         return null;
@@ -3899,14 +3923,19 @@ function xuntingApp() {
         await this.cmd('CHANGE_PLAN_SOURCE', {
           planId: planId,
           stepId: stepId || undefined,
-          sourceUri: synced.folderPath
+          sourceUri: synced.folderPath,
+          source: 'NETDISK'
         });
         await this.loadScheduleState();
         this.toast(stepId ? '已更换当前步骤目录，其他时间槽不受影响' : '已更换目录，进度与内容选择已重置');
         return;
       }
       const planName = synced.folderName || name;
-      const created = await this.cmd('CREATE_PLAN', { sourceUri: synced.folderPath, name: planName });
+      const created = await this.cmd('CREATE_PLAN', {
+        sourceUri: synced.folderPath,
+        source: 'NETDISK',
+        name: planName
+      });
       this.planFolderPickerOpen = false;
       const attachSlotId = Number(this.addStepForSlotId) || 0;
       if (attachSlotId && created && created.planId) {
@@ -3972,13 +4001,18 @@ function xuntingApp() {
         await this.cmd('CHANGE_PLAN_SOURCE', {
           planId: planId,
           stepId: stepId || undefined,
-          sourceUri: f.path
+          sourceUri: f.path,
+          source: f.source || 'LOCAL'
         });
         await this.loadScheduleState();
         this.toast(stepId ? '已更换当前步骤目录，其他时间槽不受影响' : '已更换目录，进度与内容选择已重置');
         return;
       }
-      const res = await this.cmd('CREATE_PLAN', { sourceUri: f.path, name: f.name });
+      const res = await this.cmd('CREATE_PLAN', {
+        sourceUri: f.path,
+        source: f.source || 'LOCAL',
+        name: f.name
+      });
       this.planFolderPickerOpen = false;
       const attachSlotId = Number(this.addStepForSlotId) || 0;
       if (attachSlotId && res && res.planId) {
@@ -4586,6 +4620,7 @@ async addCurrentCloudDirToNewSchedule() {
       const name = this.cloudPath.replace(/\/+$/, '').split('/').pop() || '网盘计划';
       const created = await this.cmd('CREATE_PLAN', {
         sourceUri: this.cloudPath.replace(/^\/+/, ''),
+        source: 'NETDISK',
         name: name
       });
       if (created) {
@@ -4621,26 +4656,71 @@ onWheelScroll(e) {
 
 // ==================== Tab 3: 资源库与网盘 ====================
 
-    async loadLocalDir(parentId) {
+    async loadLocalDir(parentId, crumbs) {
       this.currentParentId = parentId || null;
+      if (Array.isArray(crumbs)) {
+        this.localBreadcrumbs = crumbs;
+      } else if (!parentId) {
+        this.localBreadcrumbs = [];
+      }
       const data = await this.cmd('LIST_LOCAL_DIR', { parentId: parentId || 0 }, true);
       if (data) {
         this.currentParentFolder = data.parentFolder || null;
         this.dirFolders = data.folders || [];
-        // 本地视图只展示本机文件与已缓存音频，纯云端条目不进入本地列表
-        this.dirTracks = (data.tracks || []).filter((t) => !t.remotePath || t.localPath);
+        this.dirTracks = (data.tracks || []).filter((t) => !t.remotePath && t.localPath);
         if (parentId) {
           this.tracksCacheByFolder[parentId] = this.dirTracks;
+        }
+        if (!parentId) this.localBreadcrumbs = [];
+        // 来源隔离升级后首次进入本地资源页：若本地列表为空自动补扫一次，让旧缓存文件以 LOCAL 展示
+        if (!parentId && this.dirFolders.length === 0 && this.dirTracks.length === 0 && !this.localAutoScanned) {
+          this.localAutoScanned = true;
+          await this.refreshLocalLibrary(false);
         }
       }
     },
 
-    switchLibrarySource(source) {
-      this.libSource = source;
-      if (source === 'local') {
-        this.loadLocalDir(this.currentParentId);
+    async openLocalFolder(folder) {
+      if (!folder) return;
+      await this.loadLocalDir(folder.id, this.localBreadcrumbs.concat([{ id: folder.id, name: folder.name, relativePath: folder.relativePath }]));
+    },
+
+    async openLocalCrumb(index) {
+      const stack = Array.isArray(this.localBreadcrumbs) ? this.localBreadcrumbs : [];
+      const target = stack[index];
+      if (!target) {
+        await this.loadLocalDir(0, []);
+        return;
+      }
+      await this.loadLocalDir(target.id, stack.slice(0, index + 1));
+    },
+
+    async refreshLocalLibrary(showToast = true) {
+      if (this.pending.localScan) return;
+      this.pending.localScan = true;
+      try {
+        const res = await this.cmd('SCAN_LOCAL_DIR', {}, true);
+        if (showToast && res) {
+          this.toast(`本地目录已刷新：${res.foldersFound || 0} 个目录，${res.tracksFound || 0} 首音频`);
+        }
+        await this.loadLocalDir(this.currentParentId);
+      } finally {
+        this.pending.localScan = false;
+      }
+    },
+
+    async switchLibrarySource(source) {
+      const next = source === 'cloud' ? 'cloud' : 'local';
+      this.libSource = next;
+      if (next === 'local') {
+        await this.loadLocalDir(this.currentParentId);
+        if (!this.dirFolders.length && !this.dirTracks.length && !this.localAutoScanned) {
+          this.localAutoScanned = true;
+          await this.refreshLocalLibrary(false);
+        }
       } else {
-        this.loadCloudDir(this.cloudPath || '/');
+        await this.loadCloudDir(this.cloudPath || '/');
+        await this.refreshDownloads();
       }
     },
 
@@ -4678,54 +4758,62 @@ onWheelScroll(e) {
       return `已删除 ${res.deletedFiles} 个文件，释放 ${this.formatBytes(res.freedBytes)}${err}`;
     },
 
-    async deleteLocalTrack(t) {
-      const preview = await this.cmd('PREVIEW_DELETE_LOCAL_TRACK', { trackId: t.id }, true);
+    async previewDeleteLocalPath(rawPath, name, isFolder) {
+      if (!rawPath) {
+        this.toast('本地路径无效，无法删除');
+        return;
+      }
+      const preview = await this.cmd('PREVIEW_DELETE_LOCAL_PATH', { path: rawPath }, true);
       if (!preview) return;
       this.localDeleteOpen = true;
-      this.localDeleteIsFolder = false;
-      this.localDeleteTarget = t;
-      this.localDeleteTargetName = t.title || '本地音频';
-      this.localDeleteLines = this.buildLocalDeleteSummary(preview, false);
+      this.localDeleteIsFolder = !!isFolder;
+      this.localDeletePath = rawPath;
+      this.localDeleteTarget = { path: rawPath };
+      this.localDeleteTargetName = name || (rawPath.split('/').pop() || '本地文件');
+      this.localDeleteLines = this.buildLocalDeleteSummary(preview, !!isFolder);
       this.localDeleteAffected = preview.affectedScheduleNames || [];
+      this.localDeleteAffectedCount = Number(preview.affectedScheduleStepCount) || 0;
+    },
+
+    async deleteLocalTrack(t) {
+      await this.previewDeleteLocalPath(t && t.localPath, (t && (t.title || t.fileName)) || '本地音频', false);
     },
 
     async deleteLocalFolder(f) {
-      const preview = await this.cmd('PREVIEW_DELETE_LOCAL_FOLDER', { folderId: f.id }, true);
-      if (!preview) return;
-      this.localDeleteOpen = true;
-      this.localDeleteIsFolder = true;
-      this.localDeleteTarget = f;
-      this.localDeleteTargetName = f.name || '本地文件夹';
-      this.localDeleteLines = this.buildLocalDeleteSummary(preview, true);
-      this.localDeleteAffected = preview.affectedScheduleNames || [];
+      await this.previewDeleteLocalPath(f && f.relativePath, (f && f.name) || '本地文件夹', true);
     },
 
     cancelLocalDelete() {
       this.localDeleteOpen = false;
       this.localDeleteTarget = null;
+      this.localDeletePath = '';
+      this.localDeleteTargetName = '';
       this.localDeleteLines = [];
       this.localDeleteAffected = [];
+      this.localDeleteAffectedCount = 0;
     },
 
     async confirmLocalDelete() {
-      if (!this.localDeleteTarget || this.pending.deleteLocal) return;
+      if (!this.localDeletePath || this.pending.deleteLocal) return;
       this.pending.deleteLocal = true;
       try {
-        const res = this.localDeleteIsFolder
-          ? await this.cmd('DELETE_LOCAL_FOLDER', { folderId: this.localDeleteTarget.id })
-          : await this.cmd('DELETE_LOCAL_TRACK', { trackId: this.localDeleteTarget.id });
+        const res = await this.cmd('DELETE_LOCAL_PATH', { path: this.localDeletePath });
         if (res) {
           this.toast(this.localDeleteToast(res));
           this.cancelLocalDelete();
           await this.loadLocalDir(this.currentParentId);
+          // 删除本地缓存后同步刷新网盘“已缓存”状态与已联动清理的缓存任务列表
+          if (this.cloudLoadedOnce || this.libSource === 'cloud') {
+            await this.loadCloudDir(this.cloudPath || '/', true);
+          }
+          await this.refreshDownloads();
         }
       } finally {
         this.pending.deleteLocal = false;
       }
     },
 
-    async loadCloudDir(path) {
-      this.libSource = 'cloud';
+    async loadCloudDir(path, silent) {
       const targetPath = path || this.cloudPath || '/';
       this.cloudPath = targetPath;
       this.cloudLoading = true;
@@ -4734,16 +4822,9 @@ onWheelScroll(e) {
         const data = await this.cmd('LIST_CLOUD_DIR', { remotePath: targetPath }, true);
         if (data) {
           this.cloudSource = data.source || null;
-          if (data.source) {
-            this.cloudForm = {
-              id: data.source.id || 0,
-              baseUrl: data.source.baseUrl || 'http://127.0.0.1:5244/dav',
-              username: data.source.username || '',
-              password: data.source.password || ''
-            };
-          }
           this.cloudPath = data.currentPath || targetPath;
           this.cloudEntries = data.entries || [];
+          this.cloudLoadedOnce = true;
         } else {
           this.cloudError = '无法连接网盘服务，请先在设备「系统设置」页确认网盘服务为运行中';
           this.cloudEntries = [];
@@ -4751,51 +4832,245 @@ onWheelScroll(e) {
       } finally {
         this.cloudLoading = false;
       }
+      if (!silent) this.refreshDownloads();
     },
 
-    cloudParentPath() {
-      if (!this.cloudPath || this.cloudPath === '/') return '/';
-      const trimmed = this.cloudPath.replace(/\/+$/, '');
-      const idx = trimmed.lastIndexOf('/');
-      return idx <= 0 ? '/' : trimmed.slice(0, idx);
-    },
-
-    async saveCloudSourceConfig() {
-      if (this.pending.saveCloud) return;
-      this.pending.saveCloud = true;
-      try {
-        const saved = await this.cmd('UPSERT_CLOUD_SOURCE', {
-          id: this.cloudForm.id || 0,
-          name: '本机网盘',
-          baseUrl: this.cloudForm.baseUrl,
-          username: this.cloudForm.username,
-          password: this.cloudForm.password
-        });
-        if (saved) {
-          this.cloudConfigOpen = false;
-          this.toast('网盘配置已保存，正在刷新目录...');
-          this.loadCloudDir('/');
-        }
-      } finally {
-        this.pending.saveCloud = false;
-      }
-    },
-
-    async cacheCloudEntry(entry, syncOnly) {
-      this.toast(syncOnly ? '正在同步网盘目录结构...' : `正在加入缓存队列：${entry.name}`);
-      const res = await this.cmd('ENQUEUE_DOWNLOAD', {
-        sourceId: this.cloudSource ? this.cloudSource.id : null,
-        recursive: !!entry.isDirectory,
-        syncOnly: !!syncOnly,
-        entries: [entry]
+    cloudBreadcrumbs() {
+      const path = String(this.cloudPath || '/').trim();
+      if (!path || path === '/') return [];
+      const segs = path.replace(/^\/+|\/+$/g, '').split('/').filter(Boolean);
+      let acc = '';
+      return segs.map((seg) => {
+        acc += '/' + seg;
+        return { name: seg, path: acc };
       });
-      if (res) {
-        if (syncOnly) {
-          this.toast(`已入库 ${res.syncedCount} 首网盘曲目，可直接在「播放计划」编排`);
-        } else {
-          this.toast(`已同步 ${res.syncedCount} 首，新增 ${res.enqueuedCount} 条下载任务`);
-        }
+    },
+
+    cloudEntryDownloading(entry) {
+      if (!entry) return false;
+      const active = (this.downloadTasks || []).filter((t) => t.status === 'DOWNLOADING' || t.status === 'QUEUED');
+      return active.some((t) => t.remotePath === entry.remotePath ||
+        (entry.isDirectory && String(t.remotePath || '').startsWith(String(entry.remotePath).replace(/\/+$/, '') + '/')));
+    },
+
+    cloudEntryScanning(entry) {
+      return !!entry && !!this.cacheScanPath && this.cacheScanPath === entry.remotePath;
+    },
+
+    cancelCloudCacheScan() {
+      this.cacheScanToken = (this.cacheScanToken || 0) + 1;
+      this.cacheScanPath = '';
+      this.toast('已取消目录扫描');
+    },
+
+    cancelCacheCloudConfirm() {
+      this.cacheConfirm = { open: false, entry: null, preview: null };
+    },
+
+    isLargeOrVideoCloud(entry) {
+      if (!entry || entry.isDirectory || entry.isCached) return false;
+      if (Number(entry.fileSize || 0) >= 50 * 1024 * 1024) return true;
+      const ext = String(entry.format || (entry.name || '').split('.').pop() || '').toLowerCase();
+      return ['mp4', 'mkv', 'mov', 'webm', 'm4v', 'avi', 'ts', 'flv'].includes(ext);
+    },
+
+    handleCloudPlay(entry) {
+      if (!entry) return;
+      if (this.isLargeOrVideoCloud(entry)) {
+        this.cloudLargeConfirm = { open: true, entry };
+        return;
       }
+      this.playCloudEntry(entry);
+    },
+
+    cancelLargeCloudConfirm() {
+      this.cloudLargeConfirm = { open: false, entry: null };
+    },
+
+    confirmLargeCloudCache() {
+      const entry = this.cloudLargeConfirm && this.cloudLargeConfirm.entry;
+      this.cancelLargeCloudConfirm();
+      if (entry) this.cacheCloudEntry(entry);
+    },
+
+    confirmLargeCloudStream() {
+      const entry = this.cloudLargeConfirm && this.cloudLargeConfirm.entry;
+      this.cancelLargeCloudConfirm();
+      if (entry) this.playCloudEntry(entry);
+    },
+
+    async playCloudEntry(entry) {
+      if (!entry) return;
+      if (entry.isDirectory) {
+        const res = await this.cmd('PLAY_CLOUD_DIR', {
+          sourceId: this.cloudSource ? this.cloudSource.id : null,
+          remotePath: entry.remotePath,
+          name: entry.name
+        });
+        if (res) this.toast('已发送网盘目录播放指令');
+        return;
+      }
+      this.toast(`正在试播网盘音频：${entry.name}`);
+      await this.cmd('PLAY_CLOUD_TRACK', {
+        sourceId: this.cloudSource ? this.cloudSource.id : null,
+        remotePath: entry.remotePath,
+        name: entry.name,
+        fileSize: entry.fileSize || 0
+      });
+    },
+
+    async cacheCloudEntry(entry) {
+      if (!entry) return;
+      if (!entry.isDirectory) {
+        if (this.pending.cacheCloudFile) return;
+        this.pending.cacheCloudFile = true;
+        this.toast(`正在加入缓存队列：${entry.name}`);
+        try {
+          const res = await this.cmd('ENQUEUE_DOWNLOAD', {
+            sourceId: this.cloudSource ? this.cloudSource.id : null,
+            recursive: false,
+            syncOnly: false,
+            entries: [entry]
+          });
+          if (res) {
+            const added = Number(res.enqueuedCount) || 0;
+            this.toast(added > 0 ? `已加入缓存队列：${entry.name}` : '该曲目已缓存或已在缓存队列');
+            await this.refreshDownloads();
+            await this.loadCloudDir(this.cloudPath || '/', true);
+          }
+        } finally {
+          this.pending.cacheCloudFile = false;
+        }
+        return;
+      }
+      if (this.cloudEntryScanning(entry)) {
+        this.cancelCloudCacheScan();
+        return;
+      }
+      const token = (this.cacheScanToken || 0) + 1;
+      this.cacheScanToken = token;
+      this.cacheScanPath = entry.remotePath;
+      try {
+        const preview = await this.cmd('PREVIEW_CACHE_CLOUD_DIR', {
+          sourceId: this.cloudSource ? this.cloudSource.id : null,
+          remotePath: entry.remotePath
+        });
+        if (token !== this.cacheScanToken) return;
+        if (!preview) return;
+        if (Number(preview.scannedMediaFiles) === 0) {
+          this.toast('该目录及子目录下暂无可缓存音视频');
+          return;
+        }
+        if (Number(preview.pendingCount) === 0) {
+          this.toast('该目录已全部缓存');
+          await this.loadCloudDir(this.cloudPath || '/', true);
+          return;
+        }
+        if (!preview.needsConfirm) {
+          await this.enqueueCacheCloudDir(entry);
+          return;
+        }
+        this.cacheConfirm = { open: true, entry, preview };
+      } finally {
+        if (token === this.cacheScanToken) this.cacheScanPath = '';
+      }
+    },
+
+    async enqueueCacheCloudDir(entry) {
+      if (!entry || this.pending.cacheCloudDir) return;
+      this.pending.cacheCloudDir = true;
+      try {
+        const res = await this.cmd('CACHE_CLOUD_DIR', {
+          sourceId: this.cloudSource ? this.cloudSource.id : null,
+          remotePath: entry.remotePath,
+          recursive: true,
+          maxDepth: 3,
+          maxFiles: 200
+        });
+        if (!res) return;
+        if (res.message) {
+          this.toast(res.message);
+        } else {
+          this.toast(`已加入 ${Number(res.enqueuedCount) || 0} 个文件到缓存队列`);
+        }
+        await this.refreshDownloads();
+        await this.loadCloudDir(this.cloudPath || '/', true);
+      } finally {
+        this.pending.cacheCloudDir = false;
+      }
+    },
+
+    async confirmCacheCloudDir() {
+      const confirm = this.cacheConfirm;
+      if (!confirm || !confirm.open || !confirm.entry || this.pending.cacheCloudDir) return;
+      const entry = confirm.entry;
+      this.cacheConfirm = { open: false, entry: null, preview: null };
+      await this.enqueueCacheCloudDir(entry);
+    },
+
+    async createLibraryPlan(payload) {
+      const res = await this.cmd('CREATE_PLAN', payload);
+      if (res && res.planId) {
+        this.toast(`已创建计划「${payload.name || ''}」，请到「播放计划」添加时间槽`);
+      }
+    },
+
+    async playLocalFolder(f) {
+      if (!f) return;
+      await this.runCmd('playLocalFolder_' + f.id, 'PLAY_FOLDER', { folderId: f.id, source: 'LOCAL' }, { success: '已发送本地播放指令' });
+    },
+
+    async playLocalTrack(t) {
+      if (!t) return;
+      await this.runCmd('playLocalTrack_' + t.id, 'PLAY_TRACK', { trackId: t.id, source: 'LOCAL' }, { success: '已发送本地播放指令' });
+    },
+
+    async addLocalFolderToPlan(f) {
+      if (!f) return;
+      await this.createLibraryPlan({
+        sourceUri: f.relativePath || '',
+        source: 'LOCAL',
+        name: f.name || '本地计划'
+      });
+    },
+
+    async addLocalTrackToPlan(t) {
+      const parent = this.currentParentFolder;
+      if (!parent) {
+        this.toast('请先进入音频所在目录');
+        return;
+      }
+      await this.createLibraryPlan({
+        sourceUri: parent.relativePath || '',
+        source: 'LOCAL',
+        name: parent.name || '本地计划'
+      });
+    },
+
+    async addCloudEntryToPlan(entry) {
+      if (!entry) return;
+      const dirPath = entry.isDirectory
+        ? entry.remotePath
+        : (entry.remotePath.substring(0, entry.remotePath.lastIndexOf('/')) || '/');
+      const name = entry.isDirectory
+        ? entry.name
+        : (dirPath.split('/').filter(Boolean).pop() || '网盘计划');
+      const synced = await this.cmd('ENQUEUE_DOWNLOAD', {
+        sourceId: this.cloudSource ? this.cloudSource.id : null,
+        remoteDirPath: dirPath,
+        recursive: false,
+        syncOnly: true,
+        entries: []
+      });
+      if (!synced || !synced.syncedCount) {
+        this.toast('该目录下暂无直属音视频，请进入子目录操作');
+        return;
+      }
+      await this.createLibraryPlan({
+        sourceUri: dirPath.replace(/^\/+/, ''),
+        source: 'NETDISK',
+        name: name
+      });
     },
 
     async cacheCurrentCloudDir(syncOnly) {
@@ -4816,60 +5091,216 @@ onWheelScroll(e) {
       }
     },
 
-    async playCloudTrack(entry) {
-      this.toast(`正在边播边存：${entry.name}`);
-      await this.cmd('PLAY_CLOUD_TRACK', {
-        sourceId: this.cloudSource ? this.cloudSource.id : null,
-        remotePath: entry.remotePath,
-        name: entry.name,
-        fileSize: entry.fileSize || 0
+    // ==================== 资源库下载任务（单实例队列管理） ====================
+
+    async refreshDownloads() {
+      try {
+        let summary = await this.cmd('LIST_DOWNLOAD_TASKS', {}, true);
+        if (!summary || !Array.isArray(summary.tasks)) {
+          const tasks = await this.cmd('LIST_DOWNLOADS', {}, true);
+          const list = Array.isArray(tasks) ? tasks : [];
+          summary = {
+            tasks: list,
+            activeCount: list.filter((t) => t.status === 'DOWNLOADING').length,
+            queuedCount: list.filter((t) => t.status === 'QUEUED' || t.status === 'PENDING').length,
+            failedCount: list.filter((t) => t.status === 'FAILED').length,
+            completedCount: list.filter((t) => t.status === 'COMPLETED' || t.status === 'DONE').length,
+            cancelledCount: list.filter((t) => t.status === 'CANCELLED').length
+          };
+        }
+        this.downloadTaskSummary = {
+          tasks: summary.tasks || [],
+          activeCount: Number(summary.activeCount) || 0,
+          queuedCount: Number(summary.queuedCount) || 0,
+          failedCount: Number(summary.failedCount) || 0,
+          completedCount: Number(summary.completedCount) || 0,
+          cancelledCount: Number(summary.cancelledCount) || 0
+        };
+        this.downloadTasks = this.downloadTaskSummary.tasks;
+        if (this.downloadActiveCount() <= 0) this.cancelAllConfirmOpen = false;
+        const terminalSig = this.downloadTasks
+          .filter((t) => t.status === 'COMPLETED' || t.status === 'DONE' || t.status === 'FAILED' || t.status === 'CANCELLED')
+          .map((t) => `${t.taskId}:${t.status}:${t.downloadedBytes}`)
+          .join(',');
+        if (this._taskTerminalSig !== undefined && this._taskTerminalSig !== terminalSig && this.cloudLoadedOnce) {
+          this.loadCloudDir(this.cloudPath || '/', true);
+        }
+        this._taskTerminalSig = terminalSig;
+      } catch (_) {
+      } finally {
+        this.syncDownloadPolling();
+      }
+    },
+
+    hasActiveDownloadTasks() {
+      return this.downloadActiveCount() > 0;
+    },
+
+    downloadActiveCount() {
+      const tasks = this.downloadTasks || [];
+      const active = tasks.filter((t) =>
+        t.status === 'DOWNLOADING' || t.status === 'QUEUED' || t.status === 'PENDING').length;
+      if (active > 0) return active;
+      const s = this.downloadTaskSummary || {};
+      return (Number(s.activeCount) || 0) + (Number(s.queuedCount) || 0);
+    },
+
+    downloadFinishedCount() {
+      const tasks = this.downloadTasks || [];
+      const finished = tasks.filter((t) =>
+        t.status === 'COMPLETED' || t.status === 'DONE' ||
+        t.status === 'FAILED' || t.status === 'CANCELLED').length;
+      if (finished > 0) return finished;
+      const s = this.downloadTaskSummary || {};
+      return (Number(s.completedCount) || 0) +
+        (Number(s.failedCount) || 0) +
+        (Number(s.cancelledCount) || 0);
+    },
+
+    async cancelAllDownloads() {
+      if (this.pending.cancelAllDownloads) return;
+      this.pending.cancelAllDownloads = true;
+      this.cancelAllConfirmOpen = false;
+      try {
+        const res = await this.cmd('CANCEL_ALL_DOWNLOAD_TASKS', {});
+        if (res) {
+          const count = Number(res.cancelledCount) || Number(res.terminatedCount) || 0;
+          this.toast(count > 0
+            ? `已终止并移除 ${count} 个缓存任务，未完成临时文件已清理`
+            : '当前没有进行中或排队中的缓存任务');
+        }
+        await this.refreshDownloads();
+      } finally {
+        this.pending.cancelAllDownloads = false;
+      }
+    },
+
+    syncDownloadPolling() {
+      const shouldPoll = !!this.cacheTaskPanelOpen || this.hasActiveDownloadTasks();
+      if (shouldPoll) {
+        if (!this._downloadPollTimer) {
+          this._downloadPollTimer = setInterval(() => { this.refreshDownloads(); }, 1200);
+        }
+      } else if (this._downloadPollTimer) {
+        clearInterval(this._downloadPollTimer);
+        this._downloadPollTimer = null;
+      }
+    },
+
+    openCacheTaskPanel() {
+      this.cacheTaskPanelOpen = true;
+      this.cancelAllConfirmOpen = false;
+      this.refreshDownloads();
+    },
+
+    closeCacheTaskPanel() {
+      this.cacheTaskPanelOpen = false;
+      this.cancelAllConfirmOpen = false;
+      this.syncDownloadPolling();
+    },
+
+    downloadBadgeCount() {
+      const s = this.downloadTaskSummary || {};
+      const computed = (Number(s.activeCount) || 0) + (Number(s.queuedCount) || 0) + (Number(s.failedCount) || 0);
+      if (computed > 0) return computed;
+      return (this.downloadTasks || []).filter((t) =>
+        t.status === 'DOWNLOADING' || t.status === 'QUEUED' || t.status === 'PENDING' || t.status === 'FAILED').length;
+    },
+
+    downloadBadgeHasFailure() {
+      return (this.downloadTasks || []).some((t) => t.status === 'FAILED');
+    },
+
+    sortedDownloadTasks() {
+      const rank = {
+        DOWNLOADING: 0,
+        QUEUED: 1,
+        PENDING: 1,
+        FAILED: 2,
+        COMPLETED: 3,
+        DONE: 3,
+        CANCELLED: 3
+      };
+      return (this.downloadTasks || []).slice().sort((a, b) => {
+        const ra = rank[a.status] != null ? rank[a.status] : 9;
+        const rb = rank[b.status] != null ? rank[b.status] : 9;
+        if (ra !== rb) return ra - rb;
+        return Number(b.updatedAt || 0) - Number(a.updatedAt || 0);
       });
     },
 
-    formatPriorityLabel(p) {
-      if (p >= 10) return '课表预缓存';
-      if (p >= 5) return '试听转正';
-      return '手动缓存';
+    downloadStatusLabel(status) {
+      switch (status) {
+        case 'DOWNLOADING': return '下载中';
+        case 'QUEUED':
+        case 'PENDING': return '排队中';
+        case 'FAILED': return '失败';
+        case 'COMPLETED':
+        case 'DONE': return '已完成';
+        case 'CANCELLED': return '已取消';
+        default: return status || '';
+      }
     },
 
-    formatDlPercent(dl) {
-      if (dl.status === 'DONE') return 100;
-      if (!dl.expectedSize || dl.expectedSize <= 0) return 0;
-      return Math.min(100, Math.round((dl.downloadedBytes * 100) / dl.expectedSize));
+    downloadTaskTitle(task) {
+      return (task && (task.title || String(task.remotePath || '').split('/').pop())) || '音频';
     },
 
-    async scanLocalOnDevice() {
-      this.toast('正在触发扫描本地目录...');
-      const res = await this.cmd('SCAN_LOCAL_DIR');
+    downloadTaskProgressPercent(task) {
+      if (!task) return 0;
+      if (task.status === 'COMPLETED' || task.status === 'DONE') return 100;
+      const total = Number(task.totalBytes || task.expectedSize || 0);
+      const done = Number(task.downloadedBytes || 0);
+      if (total <= 0) return 0;
+      return Math.max(0, Math.min(100, Math.round((done * 100) / total)));
+    },
+
+    downloadTaskBytesText(task) {
+      if (!task) return '';
+      const total = Number(task.totalBytes || task.expectedSize || 0);
+      const done = Number(task.downloadedBytes || 0);
+      const filePart = `${Number(task.completedFiles) || 0}/${Math.max(1, Number(task.totalFiles) || 1)}`;
+      const sizePart = `${this.formatBytes(done)} / ${total > 0 ? this.formatBytes(total) : '--'}`;
+      const speed = Number(task.speedBytesPerSec || 0);
+      const speedPart = speed > 0 ? ` · ${this.formatBytes(speed)}/s` : '';
+      return `文件 ${filePart} · ${sizePart}${speedPart}`;
+    },
+
+    async cancelDownloadTask(taskId) {
+      const res = await this.cmd('CANCEL_DOWNLOAD_TASK', { taskId });
       if (res) {
-        this.toast(`扫描完成：${res.foldersFound} 目录，${res.tracksFound} 音频`);
-        this.loadLocalDir(this.currentParentId);
+        this.toast(res.cancelled
+          ? '已取消并从列表移除缓存任务'
+          : '任务已结束或不存在，任务列表已刷新');
       }
+      await this.refreshDownloads();
     },
 
-    // ==================== 资源库下载进度（保留 downloadTasks） ====================
-
-    async refreshDownloads() {
-      const tasks = await this.cmd('LIST_DOWNLOADS', {}, true);
-      if (Array.isArray(tasks)) this.downloadTasks = tasks;
+    async retryDownloadTask(taskId) {
+      const res = await this.cmd('RETRY_DOWNLOAD_TASK', { taskId });
+      if (res) this.toast('已重新排队缓存任务');
+      await this.refreshDownloads();
     },
 
-    downloadStripVisible() {
-      const d = this.status.download || {};
-      return !!(d.active || (Number(d.pendingCount) || 0) > 0);
-    },
-
-    downloadStripText() {
-      const d = this.status.download || {};
-      if (d.active) {
-        return '正在缓存：' + (d.fileName || '音频') + ' · 等待 ' + (Number(d.pendingCount) || 0) + ' 项';
+    async deleteDownloadTask(taskId) {
+      const res = await this.cmd('DELETE_DOWNLOAD_TASK', { taskId });
+      if (res) {
+        this.toast(res.deleted
+          ? '已移除任务记录，不会删除已缓存的本地文件'
+          : '任务记录已不存在，任务列表已刷新');
       }
-      return '缓存队列等待中 · ' + (Number(d.pendingCount) || 0) + ' 项';
+      await this.refreshDownloads();
     },
 
-    downloadStripPercent() {
-      const d = this.status.download || {};
-      return d.active ? Math.min(100, Math.max(0, Number(d.percent) || 0)) : 0;
+    async clearFinishedDownloads() {
+      const res = await this.cmd('CLEAR_FINISHED_DOWNLOADS', {});
+      if (res) {
+        const count = Number(res.clearedCount) || 0;
+        this.toast(count > 0
+          ? `已清空 ${count} 条历史记录，不会删除已缓存的本地文件`
+          : '当前没有可清空的历史记录');
+      }
+      await this.refreshDownloads();
     },
 
     // ==================== 多孩角色管理（UPSERT_ROLE / DELETE_ROLE） ====================

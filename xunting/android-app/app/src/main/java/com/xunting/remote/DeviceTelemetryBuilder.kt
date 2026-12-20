@@ -53,8 +53,12 @@ class DeviceTelemetryBuilder(
             var total = 0
             steps.forEach { step ->
                 val plan = db.listeningPlanDao().getById(step.planId) ?: return@forEach
-                val folder = db.folderDao().getByRelativePath(plan.sourceUri.trim('/')) ?: return@forEach
-                val tracks = db.trackDao().getByFolder(folder.id)
+                val planSource = com.xunting.data.model.LibrarySource.normalize(plan.source)
+                val folder = db.folderDao().getBySourceAndRelativePath(
+                    planSource,
+                    plan.sourceUri.trim('/')
+                ) ?: return@forEach
+                val tracks = db.trackDao().getByFolderAndSource(folder.id, planSource)
                 total += tracks.size
                 cached += tracks.count { it.isCached == 1 }
             }
@@ -75,7 +79,7 @@ class DeviceTelemetryBuilder(
 
         val tasks = db.downloadTaskDao().getAll()
         val activeTask = tasks.firstOrNull { it.status == DownloadStatus.DOWNLOADING }
-        val pendingCount = tasks.count { it.status == DownloadStatus.PENDING }
+        val pendingCount = tasks.count { it.status == DownloadStatus.QUEUED }
         val failedCount = tasks.count { it.status == DownloadStatus.FAILED }
         val dlPercent = if (activeTask != null && activeTask.expectedSize > 0L) {
             ((activeTask.downloadedBytes * 100.0) / activeTask.expectedSize).roundToInt().coerceIn(0, 100)
@@ -227,8 +231,14 @@ class DeviceTelemetryBuilder(
         val stepsBySlot = db.scheduleStepDao().getAll().groupBy { it.slotId }
         val strategyStatesByPlan = db.strategyStateDao().getAll().associateBy { it.scheduleItemId }
         val plans = db.listeningPlanDao().getAll().map { plan ->
-            val folder = db.folderDao().getByRelativePath(plan.sourceUri.trim('/'))
-            val folderTracks = folder?.let { f -> db.trackDao().getByFolder(f.id) } ?: emptyList()
+            val planSource = com.xunting.data.model.LibrarySource.normalize(plan.source)
+            val folder = db.folderDao().getBySourceAndRelativePath(
+                planSource,
+                plan.sourceUri.trim('/')
+            )
+            val folderTracks = folder?.let { f ->
+                db.trackDao().getByFolderAndSource(f.id, planSource)
+            } ?: emptyList()
             val totalTrackCount = com.xunting.domain.compiler.PlanTrackSelection.playable(folderTracks).size
             val selectedTracks = folder?.let {
                 com.xunting.domain.compiler.PlanTrackSelection.apply(plan, folderTracks)
@@ -241,6 +251,7 @@ class DeviceTelemetryBuilder(
                 id = plan.id,
                 name = plan.name,
                 sourceUri = plan.sourceUri,
+                source = planSource,
                 targetType = plan.targetType,
                 rangeStart = plan.rangeStart,
                 rangeEnd = plan.rangeEnd,
@@ -334,6 +345,7 @@ class DeviceTelemetryBuilder(
                     parentId = folder.parentId,
                     name = folder.name,
                     path = folder.relativePath,
+                    source = com.xunting.data.model.LibrarySource.LOCAL,
                     isAlbum = folder.isAlbum == 1,
                     playable = folder.id in playableAlbumIds
                 )

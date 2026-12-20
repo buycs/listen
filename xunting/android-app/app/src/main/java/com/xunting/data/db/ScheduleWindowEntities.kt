@@ -45,6 +45,9 @@ data class ListeningPlanEntity(
     val name: String,
     @ColumnInfo(name = "source_uri")
     val sourceUri: String,
+    /** 显式来源：LOCAL 纯本地离线 / NETDISK 网盘（播放时允许优先读完整本地镜像缓存） */
+    @ColumnInfo(name = "source", defaultValue = "'LOCAL'")
+    val source: String = com.xunting.data.model.LibrarySource.LOCAL,
     /** 播放内容：整个目录 / 按序号范围 / 勾选指定音频 */
     @ColumnInfo(name = "target_type")
     val targetType: String = TargetType.FOLDER,

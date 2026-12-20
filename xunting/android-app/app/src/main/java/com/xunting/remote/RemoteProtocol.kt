@@ -255,6 +255,8 @@ data class ListeningPlanDto(
     val id: Long = 0,
     val name: String = "",
     val sourceUri: String = "",
+    /** 显式来源：LOCAL / NETDISK */
+    val source: String = "LOCAL",
     /** FOLDER / TRACK_RANGE / SPECIFIC_TRACKS */
     val targetType: String = "FOLDER",
     val rangeStart: Int? = null,
@@ -302,6 +304,7 @@ data class PlanFolderDto(
     val parentId: Long? = null,
     val name: String = "",
     val path: String = "",
+    val source: String = "LOCAL",
     val isAlbum: Boolean = false,
     /** 本地有音频文件、可用来新建计划 */
     val playable: Boolean = false

@@ -24,10 +24,13 @@ internal fun visibleLocalFolderIds(
         // 先占位，防止异常数据里的父子环导致无限递归
         memo[folderId] = false
         val folder = byId[folderId]
-        val isPureLocalFolder = folder != null && folder.remotePath == null && folder.sourceId == null
-        val result = folderId in folderIdsWithLocalTracks ||
+        val isLocalSource = folder != null &&
+            com.xunting.data.model.LibrarySource.normalize(folder.source) ==
+            com.xunting.data.model.LibrarySource.LOCAL
+        val isPureLocalFolder = isLocalSource && folder!!.remotePath == null && folder.sourceId == null
+        val result = (isLocalSource && folderId in folderIdsWithLocalTracks) ||
             isPureLocalFolder ||
-            childrenByParent[folderId].orEmpty().any { hasLocalContent(it.id) }
+            (isLocalSource && childrenByParent[folderId].orEmpty().any { hasLocalContent(it.id) })
         memo[folderId] = result
         return result
     }

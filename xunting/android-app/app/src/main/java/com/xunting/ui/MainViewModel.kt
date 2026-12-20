@@ -60,17 +60,23 @@ import com.xunting.remote.LocalWebState
 import com.xunting.remote.MqttBridgeState
 import com.xunting.remote.PairingQrPayload
 import com.xunting.sync.CloudAuthAlertItem
+import com.xunting.sync.CloudCachePreviewDto
 import com.xunting.sync.OpenListProcessState
+import com.xunting.sync.WebDavEntry
+import com.xunting.sync.toDto
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -106,7 +112,14 @@ data class LocalDeleteDialogState(
     val isFolder: Boolean,
     val trackId: Long?,
     val folderId: Long?,
-    val preview: LocalDeletePreview
+    val preview: LocalDeletePreview,
+    val targetPath: String? = null
+)
+
+/** 网盘目录受控递归缓存二次确认弹窗状态 */
+data class CloudCachePreviewDialogState(
+    val entry: WebDavEntry,
+    val preview: CloudCachePreviewDto
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -136,6 +149,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val openListState: StateFlow<OpenListProcessState> = app.openListProcessManager.state
     val cloudSources: StateFlow<List<CloudSourceEntity>> = app.database.cloudSourceDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    /** 网盘缓存任务状态（单实例引擎共享数据源，按条件轻量刷新） */
+    private val _downloadTasks = MutableStateFlow<List<com.xunting.sync.DownloadTaskDto>>(emptyList())
+    val downloadTasks: StateFlow<List<com.xunting.sync.DownloadTaskDto>> = _downloadTasks.asStateFlow()
+
+    fun refreshDownloadTasksNow() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                _downloadTasks.value = app.downloadManager.listTasks().map { it.toDto() }
+            }
+        }
+    }
+
+    // ==================== 资源库双仓库对称浏览状态 ====================
+    private val _librarySource = MutableStateFlow(com.xunting.data.model.LibrarySource.LOCAL)
+    val librarySource: StateFlow<String> = _librarySource.asStateFlow()
+
+    private val _netdiskLibrary = MutableStateFlow(NetdiskLibraryUiState())
+    val netdiskLibrary: StateFlow<NetdiskLibraryUiState> = _netdiskLibrary.asStateFlow()
+
+    private val _cachePreviewDialog = MutableStateFlow<CloudCachePreviewDialogState?>(null)
+    val cachePreviewDialog: StateFlow<CloudCachePreviewDialogState?> = _cachePreviewDialog.asStateFlow()
+
+    private val _cloudCacheScanningPath = MutableStateFlow<String?>(null)
+    val cloudCacheScanningPath: StateFlow<String?> = _cloudCacheScanningPath.asStateFlow()
+    private var cacheScanJob: Job? = null
+    private var cacheScanGeneration = 0L
 
     // 网盘凭证失效告警（播放/下载/主动巡检统一汇聚）
     val cloudAuthAlerts: StateFlow<List<CloudAuthAlertItem>> = app.cloudAuthAlertMonitor.alerts
@@ -241,7 +281,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .flatMapLatest { folderId ->
             if (folderId == null) flowOf(emptyList())
             else app.database.trackDao().observeByFolder(folderId)
-                .map { tracks -> tracks.filter { !it.localPath.isNullOrBlank() } }
+                .map { tracks ->
+                    val root = File(settings.value.rootDirPath)
+                    tracks.filter {
+                        com.xunting.domain.library.LocalLibraryPolicy.isPlayableLocalTrack(it, root)
+                    }
+                }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -393,15 +438,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ) { snapshot, folders, localFolderIds ->
                 val localIds = localFolderIds.toSet()
                 val nextSlotCachedReady = snapshot.nextSlotId?.let { slotId ->
-                    val folderByPath = folders.associateBy { it.relativePath.trim('/') }
+                    val folderBySourceAndPath = folders.associateBy {
+                        "${com.xunting.data.model.LibrarySource.normalize(it.source)}|${it.relativePath.trim('/')}"
+                    }
                     val planById = snapshot.plans.associateBy { it.id }
                     val enabledSteps = snapshot.stepsBySlot[slotId].orEmpty().filter { it.enabled }
                     var cached = 0
                     var total = 0
                     enabledSteps.forEach { step ->
                         val plan = planById[step.planId] ?: return@forEach
-                        val folder = folderByPath[plan.sourceUri.trim('/')] ?: return@forEach
-                        val tracks = app.database.trackDao().getByFolder(folder.id)
+                        val planSource = com.xunting.data.model.LibrarySource.normalize(plan.source)
+                        val folder = folderBySourceAndPath["$planSource|${plan.sourceUri.trim('/')}"]
+                            ?: return@forEach
+                        val tracks = app.database.trackDao().getByFolderAndSource(folder.id, planSource)
                         total += tracks.size
                         cached += tracks.count { it.isCached == 1 }
                     }
@@ -438,6 +487,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 _scheduleUi.value = _scheduleUi.value.copy(slidingRoundsByPlan = map)
             }
+        }
+        // 下载任务状态变化时：同步本地任务快照；终态变化且网盘页已加载时刷新目录 isCached 状态
+        viewModelScope.launch(Dispatchers.IO) {
+            app.database.downloadTaskDao().observeAll().collect { tasks ->
+                _downloadTasks.value = tasks.map { it.toDto() }
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            var lastTerminalSignature = ""
+            var primed = false
+            app.database.downloadTaskDao().observeAll()
+                .map { tasks ->
+                    tasks.filter {
+                        it.status == com.xunting.data.db.DownloadStatus.COMPLETED ||
+                            it.status == com.xunting.data.db.DownloadStatus.FAILED ||
+                            it.status == com.xunting.data.db.DownloadStatus.CANCELLED
+                    }.joinToString(",") { "${it.id}:${it.status}:${it.downloadedBytes}" }
+                }
+                .distinctUntilChanged()
+                .collect { signature ->
+                    if (primed && signature != lastTerminalSignature && _netdiskLibrary.value.loaded) {
+                        loadCloudDir(_netdiskLibrary.value.path)
+                    }
+                    primed = true
+                    lastTerminalSignature = signature
+                }
         }
     }
 
@@ -592,8 +667,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
     fun toggleAbLoop() = withPlaybackService { it.toggleAbLoopPoint() }
     fun setVolume(percent: Int) = withPlaybackService { it.setVolumePercent(percent) }
-    fun playFolder(folderId: Long) = withPlaybackService { it.playFolder(folderId) }
-    fun playTrack(trackId: Long) = withPlaybackService { it.playTrack(trackId) }
+    fun playFolder(folderId: Long) = withPlaybackService {
+        it.playFolder(folderId, source = com.xunting.data.model.LibrarySource.LOCAL)
+    }
+    fun playTrack(trackId: Long) = withPlaybackService {
+        it.playTrack(trackId, source = com.xunting.data.model.LibrarySource.LOCAL)
+    }
 
     // ==================== 本地目录浏览与扫描 ====================
 
@@ -614,12 +693,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (res.lastError != null) {
                 _toastMessage.value = res.lastError
             } else {
+                runCatching { app.preferences.markSourceSplitLocalScanDone() }
                 _toastMessage.value = "扫描完成：${res.foldersFound} 个目录，${res.tracksFound} 首音频"
                 app.notifyRemoteChannels(pushSchedules = true)
                 checkPendingRestoreAfterScan()
             }
         }
     }
+
+    /** 本地资源页顶部刷新：物理目录重扫并同步列表 */
+    fun refreshLocalLibrary() = scanLocalLibrary()
 
     /**
      * 严格执行「存储权限已授予 → 首次本地目录扫描入库完成 → 检测外置共享备份并弹窗恢复」时序：
@@ -635,9 +718,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         initialScanRestoreCheckRunning = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                val root = app.preferences.getSettings().rootDirPath
+                // 来源隔离升级后首次启动：无论备份是否已处理，先补扫一次本地物理目录，
+                // 让硬盘上原有网盘缓存文件以 LOCAL 身份进入本地资源库
+                if (!app.preferences.isSourceSplitLocalScanDone()) {
+                    val scanRes = app.mediaScanner.scanRoot(root)
+                    if (scanRes.lastError == null) app.preferences.markSourceSplitLocalScanDone()
+                }
                 if (app.preferences.isAutoBackupRestoreResolved()) return@launch
                 if (_pendingRestoreDialog.value != null) return@launch
-                val root = app.preferences.getSettings().rootDirPath
                 // 必须在首次本地扫描入库完成后再触发备份检测，确保本地目录已建立全新自增 ID 供语义映射
                 app.mediaScanner.scanRoot(root)
                 val summary = app.autoBackupManager.inspectPendingRestoreAfterScan()
@@ -646,6 +735,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             } finally {
                 initialScanRestoreCheckRunning = false
+            }
+        }
+    }
+
+    /** 进入资源库时兜底：升级后尚未补扫过本地目录则自动扫描一次（权限未授予则等待下次进入/前台） */
+    fun ensureSourceSplitLocalScan() {
+        if (scanProgress.value.scanning) return
+        viewModelScope.launch(Dispatchers.IO) {
+            if (app.preferences.isSourceSplitLocalScanDone()) return@launch
+            if (!KeepAliveHelper.hasAllFilesAccess(app)) return@launch
+            val root = app.preferences.getSettings().rootDirPath
+            val res = app.mediaScanner.scanRoot(root)
+            if (res.lastError == null) {
+                app.preferences.markSourceSplitLocalScanDone()
+                app.notifyRemoteChannels(pushSchedules = true)
             }
         }
     }
@@ -696,6 +800,288 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ==================== 网盘资源浏览 / 缓存 / 排课（NETDISK 显式来源） ====================
+
+    fun switchLibrarySource(source: String) {
+        val normalized = com.xunting.data.model.LibrarySource.normalize(source)
+        _librarySource.value = normalized
+        if (normalized == com.xunting.data.model.LibrarySource.NETDISK) {
+            loadCloudDir(_netdiskLibrary.value.path.ifBlank { "/" })
+        }
+    }
+
+    fun loadCloudDir(path: String = _netdiskLibrary.value.path) {
+        val normalized = com.xunting.sync.WebDavXmlParser.normalizeRemotePath(path.ifBlank { "/" })
+        _netdiskLibrary.value = _netdiskLibrary.value.copy(
+            path = normalized,
+            loading = true,
+            error = null
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val source = app.webDavClient.getDefaultSource()
+                if (source == null) {
+                    _netdiskLibrary.value = _netdiskLibrary.value.copy(
+                        path = normalized,
+                        loading = false,
+                        entries = emptyList(),
+                        error = null,
+                        loaded = true
+                    )
+                    return@launch
+                }
+                val entries = app.webDavClient.listDirectory(source, normalized)
+                _netdiskLibrary.value = _netdiskLibrary.value.copy(
+                    path = normalized,
+                    loading = false,
+                    entries = entries,
+                    error = null,
+                    loaded = true
+                )
+            } catch (t: Throwable) {
+                _netdiskLibrary.value = _netdiskLibrary.value.copy(
+                    path = normalized,
+                    loading = false,
+                    entries = emptyList(),
+                    error = t.message ?: "无法连接网盘服务",
+                    loaded = false
+                )
+            }
+        }
+    }
+
+    fun refreshCloudDir() = loadCloudDir(_netdiskLibrary.value.path)
+
+    fun openCloudDir(entry: com.xunting.sync.WebDavEntry) {
+        if (entry.isDirectory) loadCloudDir(entry.remotePath)
+    }
+
+    /** 不递归预扫描：仅检查/播放当前网盘目录直属音频，纯父目录给出轻提示 */
+    fun playCloudEntry(entry: com.xunting.sync.WebDavEntry) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val source = app.webDavClient.getDefaultSource()
+            if (source == null) {
+                _toastMessage.value = "未找到可用的 OpenList 网盘源"
+                return@launch
+            }
+            runCatching {
+                if (entry.isDirectory) {
+                    val tracks = app.webDavClient.syncCloudFolderToDb(source, entry.remotePath, recursive = false)
+                    val playable = tracks.filter {
+                        com.xunting.domain.library.LocalLibraryPolicy.isPlayableNetdiskTrack(it)
+                    }
+                    if (playable.isEmpty()) {
+                        _toastMessage.value = "该目录下暂无直属音视频，请进入子目录操作"
+                        return@launch
+                    }
+                    val folderId = playable.first().folderId
+                    withContext(Dispatchers.Main.immediate) {
+                        withPlaybackService {
+                            it.playFolder(
+                                folderId = folderId,
+                                source = com.xunting.data.model.LibrarySource.NETDISK
+                            )
+                        }
+                    }
+                    _toastMessage.value = "已发送网盘播放指令"
+                } else {
+                    val track = app.webDavClient.syncSingleCloudFileToDb(source, entry)
+                    withContext(Dispatchers.Main.immediate) {
+                        withPlaybackService {
+                            it.playTrack(
+                                trackId = track.id,
+                                source = com.xunting.data.model.LibrarySource.NETDISK
+                            )
+                        }
+                    }
+                    _toastMessage.value = "正在播放网盘音频：${entry.name}"
+                }
+            }.onFailure {
+                _toastMessage.value = "网盘播放失败：${it.message ?: "网络异常"}"
+            }
+        }
+    }
+
+    fun cacheCloudEntry(entry: com.xunting.sync.WebDavEntry) {
+        if (!entry.isDirectory) {
+            cacheSingleCloudFile(entry)
+            return
+        }
+        if (_cloudCacheScanningPath.value == entry.remotePath) {
+            cancelCloudCacheScan()
+            return
+        }
+        cacheScanJob?.cancel()
+        val generation = ++cacheScanGeneration
+        _cloudCacheScanningPath.value = entry.remotePath
+        cacheScanJob = viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val source = app.webDavClient.getDefaultSource()
+                if (source == null) {
+                    _toastMessage.value = "未找到可用的 OpenList 网盘源"
+                    return@launch
+                }
+                val preview = app.downloadManager.previewCloudCacheDir(
+                    source = source,
+                    remotePath = entry.remotePath
+                )
+                if (generation != cacheScanGeneration) return@launch
+                when {
+                    preview.scannedMediaFiles == 0 -> {
+                        _toastMessage.value = "该目录及子目录下暂无可缓存音视频"
+                    }
+                    preview.pendingCount == 0 -> {
+                        _toastMessage.value = "该目录已全部缓存"
+                        if (_netdiskLibrary.value.loaded) loadCloudDir(_netdiskLibrary.value.path)
+                    }
+                    !preview.needsConfirm -> {
+                        val result = app.downloadManager.cacheCloudDir(
+                            source = source,
+                            remotePath = entry.remotePath,
+                            recursive = true
+                        )
+                        refreshDownloadTasksNow()
+                        _toastMessage.value = result.message.ifBlank {
+                            "已加入 ${result.enqueuedCount} 个文件到缓存队列"
+                        }
+                        if (_netdiskLibrary.value.loaded) loadCloudDir(_netdiskLibrary.value.path)
+                    }
+                    else -> {
+                        _cachePreviewDialog.value = CloudCachePreviewDialogState(
+                            entry = entry,
+                            preview = preview
+                        )
+                    }
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                if (generation == cacheScanGeneration) {
+                    _toastMessage.value = "扫描网盘目录失败：${t.message ?: "网络异常"}"
+                }
+            } finally {
+                if (generation == cacheScanGeneration) {
+                    _cloudCacheScanningPath.value = null
+                    cacheScanJob = null
+                }
+            }
+        }
+    }
+
+    fun cancelCloudCacheScan() {
+        cacheScanGeneration++
+        cacheScanJob?.cancel()
+        cacheScanJob = null
+        _cloudCacheScanningPath.value = null
+        _toastMessage.value = "已取消目录扫描"
+    }
+
+    fun dismissCloudCachePreview() {
+        _cachePreviewDialog.value = null
+    }
+
+    fun confirmCloudCachePreview() {
+        val dialog = _cachePreviewDialog.value ?: return
+        _cachePreviewDialog.value = null
+        viewModelScope.launch(Dispatchers.IO) {
+            val source = app.webDavClient.getDefaultSource()
+            if (source == null) {
+                _toastMessage.value = "未找到可用的 OpenList 网盘源"
+                return@launch
+            }
+            runCatching {
+                val result = app.downloadManager.cacheCloudDir(
+                    source = source,
+                    remotePath = dialog.entry.remotePath,
+                    recursive = true,
+                    maxDepth = com.xunting.sync.CloudCachePlanner.HARD_MAX_DEPTH,
+                    maxFiles = com.xunting.sync.CloudCachePlanner.HARD_MAX_FILES
+                )
+                refreshDownloadTasksNow()
+                _toastMessage.value = result.message.ifBlank {
+                    "已加入 ${result.enqueuedCount} 个文件到缓存队列"
+                }
+                if (_netdiskLibrary.value.loaded) loadCloudDir(_netdiskLibrary.value.path)
+            }.onFailure {
+                _toastMessage.value = "加入缓存队列失败：${it.message ?: "网络异常"}"
+            }
+        }
+    }
+
+    private fun cacheSingleCloudFile(entry: com.xunting.sync.WebDavEntry) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val source = app.webDavClient.getDefaultSource()
+            if (source == null) {
+                _toastMessage.value = "未找到可用的 OpenList 网盘源"
+                return@launch
+            }
+            runCatching {
+                val track = app.webDavClient.syncSingleCloudFileToDb(source, entry)
+                val added = app.downloadManager.enqueueTracks(
+                    tracks = listOf(track),
+                    priority = com.xunting.sync.DownloadManager.PRIORITY_MANUAL,
+                    sourceIdOverride = source.id
+                )
+                refreshDownloadTasksNow()
+                _toastMessage.value = if (added > 0) {
+                    "已加入缓存队列：${entry.name}"
+                } else {
+                    "该曲目已缓存或已在缓存队列"
+                }
+                if (_netdiskLibrary.value.loaded) loadCloudDir(_netdiskLibrary.value.path)
+            }.onFailure {
+                _toastMessage.value = "加入缓存队列失败：${it.message ?: "网络异常"}"
+            }
+        }
+    }
+
+    fun addCloudEntryToPlan(entry: com.xunting.sync.WebDavEntry) {
+        val dirPath = if (entry.isDirectory) {
+            entry.remotePath
+        } else {
+            entry.remotePath.substringBeforeLast('/', "").ifBlank { "/" }
+        }
+        val planName = if (entry.isDirectory) entry.name else {
+            dirPath.trimEnd('/').substringAfterLast('/').ifBlank { "网盘计划" }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val source = app.webDavClient.getDefaultSource()
+            if (source == null) {
+                _toastMessage.value = "未找到可用的 OpenList 网盘源"
+                return@launch
+            }
+            runCatching {
+                // 与播放一致：不做父目录递归预扫描，仅同步当前目录直属音频
+                val tracks = app.webDavClient.syncCloudFolderToDb(source, dirPath, recursive = false)
+                val playable = tracks.filter {
+                    com.xunting.domain.library.LocalLibraryPolicy.isPlayableNetdiskTrack(it)
+                }
+                if (playable.isEmpty()) {
+                    _toastMessage.value = "该目录下暂无直属音视频，请进入子目录操作"
+                    return@launch
+                }
+                val folder = app.database.folderDao().getById(playable.first().folderId)
+                if (folder == null) {
+                    _toastMessage.value = "未找到网盘目录记录"
+                    return@launch
+                }
+                val id = app.database.listeningPlanDao().insert(
+                    ListeningPlanEntity(
+                        name = planName.ifBlank { folder.name },
+                        sourceUri = folder.relativePath,
+                        source = com.xunting.data.model.LibrarySource.NETDISK,
+                        playMode = PlaybackMode.ALL
+                    )
+                )
+                _pendingPlanEdit.value = id
+                refreshScheduleUi()
+                _toastMessage.value = "已创建计划「${planName.ifBlank { folder.name }}」，请选择播放模式"
+            }.onFailure {
+                _toastMessage.value = "加入排课失败：${it.message ?: "网络异常"}"
+            }
+        }
+    }
+
     // ==================== 本地文件安全删除 ====================
 
     fun requestDeleteTrack(track: TrackEntity) {
@@ -732,6 +1118,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 路径级本地删除（覆盖任意本地可见文件/非空目录/空目录，含网盘缓存目录） */
+    fun requestDeletePath(rawPath: String, displayName: String = rawPath) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val preview = app.localMediaDeletionRepository.previewPath(rawPath)
+            if (preview == null) {
+                _toastMessage.value = "目标不存在或路径非法"
+                return@launch
+            }
+            _deleteDialog.value = LocalDeleteDialogState(
+                targetName = displayName,
+                isFolder = preview.folderCount > 0,
+                trackId = null,
+                folderId = null,
+                preview = preview,
+                targetPath = rawPath
+            )
+        }
+    }
+
     fun dismissDeleteDialog() {
         _deleteDialog.value = null
     }
@@ -741,14 +1146,106 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         // 先关闭确认框，避免重复点击触发第二次删除
         _deleteDialog.value = null
         viewModelScope.launch(Dispatchers.IO) {
-            val result = if (dialog.isFolder) {
-                app.localMediaDeletionRepository.deleteFolder(dialog.folderId ?: return@launch)
-            } else {
-                app.localMediaDeletionRepository.deleteTrack(dialog.trackId ?: return@launch)
+            val result = when {
+                dialog.targetPath != null ->
+                    app.localMediaDeletionRepository.deletePath(dialog.targetPath)
+                dialog.isFolder ->
+                    app.localMediaDeletionRepository.deleteFolder(dialog.folderId ?: return@launch)
+                else ->
+                    app.localMediaDeletionRepository.deleteTrack(dialog.trackId ?: return@launch)
             }
-            // 目录与曲目快照可能变化，立即回推远端状态
+            // 目录与曲目快照可能变化，立即回推远端状态；若网盘页已加载则同步刷新已缓存状态
+            app.mediaScanner.startAsyncDurationProbing()
+            refreshDownloadTasksNow()
+            if (_netdiskLibrary.value.loaded) loadCloudDir(_netdiskLibrary.value.path)
             app.notifyRemoteChannels(pushSchedules = true)
             _toastMessage.value = buildDeleteResultMessage(result)
+        }
+    }
+
+    // ==================== 网盘缓存任务管理（单实例 DownloadTaskEngine） ====================
+
+    fun cancelDownloadTask(taskId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val result = app.downloadManager.cancelTask(taskId)
+                refreshDownloadTasksNow()
+                _toastMessage.value = if (result.cancelled) {
+                    "已取消并从列表移除缓存任务"
+                } else {
+                    "任务已结束或不存在，任务列表已刷新"
+                }
+                app.notifyRemoteChannels(pushSchedules = false)
+            }.onFailure {
+                _toastMessage.value = "取消缓存任务失败：${it.message ?: "网络异常"}"
+            }
+        }
+    }
+
+    fun retryDownloadTask(taskId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val task = app.downloadManager.retryTask(taskId)
+            _toastMessage.value = if (task != null) "已重新排队缓存任务" else "任务不存在或当前不可重试"
+            refreshDownloadTasksNow()
+            app.notifyRemoteChannels(pushSchedules = false)
+        }
+    }
+
+    fun deleteDownloadTask(taskId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val result = app.downloadManager.deleteTask(taskId)
+                refreshDownloadTasksNow()
+                _toastMessage.value = when {
+                    result.deleted -> "已移除任务记录（不会删除已缓存的本地文件）"
+                    else -> "任务记录已不存在，列表已刷新"
+                }
+                app.notifyRemoteChannels(pushSchedules = false)
+            }.onFailure {
+                _toastMessage.value = "移除任务记录失败：${it.message ?: "网络异常"}"
+            }
+        }
+    }
+
+    fun clearFinishedDownloadTasks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val count = app.downloadManager.clearFinishedTasks()
+                refreshDownloadTasksNow()
+                _toastMessage.value = if (count > 0) {
+                    "已清空 $count 条历史记录（不会删除已缓存的本地文件）"
+                } else {
+                    "当前没有可清空的历史记录"
+                }
+                app.notifyRemoteChannels(pushSchedules = false)
+            }.onFailure {
+                _toastMessage.value = "清空历史记录失败：${it.message ?: "网络异常"}"
+            }
+        }
+    }
+
+    fun retryAllFailedDownloadTasks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val count = app.downloadManager.retryAllFailed()
+            _toastMessage.value = "已重新排队 $count 条任务"
+        }
+    }
+
+    /** 一键终止全部 DOWNLOADING / QUEUED 缓存任务，立即中断请求并清理临时文件 */
+    fun cancelAllDownloadTasks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val count = app.downloadManager.cancelAllActiveDownloads()
+                refreshDownloadTasksNow()
+                _toastMessage.value = if (count > 0) {
+                    "已终止并移除 $count 个缓存任务，未完成临时文件已清理"
+                } else {
+                    "当前没有进行中或排队中的缓存任务"
+                }
+                app.notifyRemoteChannels(pushSchedules = false)
+            }.onFailure {
+                _toastMessage.value = "全部终止缓存任务失败：${it.message ?: "网络异常"}"
+            }
         }
     }
 
@@ -1774,6 +2271,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             ListeningPlanEntity(
                 name = planName.ifBlank { folder.name },
                 sourceUri = folder.relativePath,
+                source = com.xunting.data.model.LibrarySource.normalize(folder.source),
                 playMode = PlaybackMode.ALL
             )
         )
@@ -1961,19 +2459,66 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 本地文件夹播放：空分类目录/无可用媒体时给出轻提示，不发送空队列 */
+    fun playLocalFolderChecked(folderId: Long) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val root = java.io.File(settings.value.rootDirPath)
+            val tracks = app.database.trackDao()
+                .getByFolderAndSource(folderId, com.xunting.data.model.LibrarySource.LOCAL)
+                .filter { com.xunting.domain.library.LocalLibraryPolicy.isPlayableLocalTrack(it, root) }
+            if (tracks.isEmpty()) {
+                _toastMessage.value = "该目录下暂无音频"
+                return@launch
+            }
+            withContext(Dispatchers.Main.immediate) {
+                withPlaybackService {
+                    it.playFolder(folderId, source = com.xunting.data.model.LibrarySource.LOCAL)
+                }
+            }
+        }
+    }
+
     fun createPlanFromFolder(folder: FolderEntity) {
         viewModelScope.launch(Dispatchers.IO) {
-            val id = app.database.listeningPlanDao().insert(
-                ListeningPlanEntity(
-                    name = folder.name,
-                    sourceUri = folder.relativePath,
-                    playMode = PlaybackMode.ALL
-                )
+            createPlanFromLocalFolderInternal(folder)
+        }
+    }
+
+    private suspend fun createPlanFromLocalFolderInternal(folder: FolderEntity): Boolean {
+        val root = java.io.File(settings.value.rootDirPath)
+        val playable = app.database.trackDao()
+            .getByFolderAndSource(folder.id, com.xunting.data.model.LibrarySource.LOCAL)
+            .filter { com.xunting.domain.library.LocalLibraryPolicy.isPlayableLocalTrack(it, root) }
+        if (playable.isEmpty()) {
+            _toastMessage.value = "该目录下暂无音频"
+            return false
+        }
+        val id = app.database.listeningPlanDao().insert(
+            ListeningPlanEntity(
+                name = folder.name,
+                sourceUri = folder.relativePath,
+                source = com.xunting.data.model.LibrarySource.LOCAL,
+                playMode = PlaybackMode.ALL
             )
-            // 独立事件流：不参与 refreshScheduleUi 的整体状态覆盖
-            _pendingPlanEdit.value = id
-            refreshScheduleUi()
-            _toastMessage.value = "已创建计划「${folder.name}」，请选择播放模式"
+        )
+        // 独立事件流：不参与 refreshScheduleUi 的整体状态覆盖
+        _pendingPlanEdit.value = id
+        refreshScheduleUi()
+        _toastMessage.value = "已创建计划「${folder.name}」，请选择播放模式"
+        return true
+    }
+
+    /** 本地单文件 [+]：按现有排课规则带入所属目录 */
+    fun addLocalTrackToPlan(track: TrackEntity) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val folder = app.database.folderDao().getById(track.folderId)
+            if (folder == null || com.xunting.data.model.LibrarySource.normalize(folder.source) !=
+                com.xunting.data.model.LibrarySource.LOCAL
+            ) {
+                _toastMessage.value = "未找到所属本地目录"
+                return@launch
+            }
+            createPlanFromLocalFolderInternal(folder)
         }
     }
 
@@ -2006,9 +2551,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun changeStepSource(stepId: Long, sourceUri: String) {
+    fun changeStepSource(stepId: Long, sourceUri: String, source: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            val newPlanId = planRepository.changeStepSource(stepId, sourceUri)
+            val resolvedSource = source ?: run {
+                val rel = sourceUri.trim('/')
+                app.database.folderDao().getBySourceAndRelativePath(
+                    com.xunting.data.model.LibrarySource.LOCAL,
+                    rel
+                )?.source ?: app.database.folderDao().getBySourceAndRelativePath(
+                    com.xunting.data.model.LibrarySource.NETDISK,
+                    rel
+                )?.source
+            }
+            val newPlanId = planRepository.changeStepSource(
+                stepId,
+                sourceUri,
+                resolvedSource?.let { com.xunting.data.model.LibrarySource.normalize(it) }
+            )
             if (newPlanId == null) {
                 _toastMessage.value = "步骤或计划已删除"
                 return@launch
@@ -2034,16 +2593,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _toastMessage.value = "该网盘目录下没有可用音频"
                     return@launch
                 }
-                changeStepSource(stepId, folder.relativePath)
+                changeStepSource(stepId, folder.relativePath, com.xunting.data.model.LibrarySource.NETDISK)
             }.onFailure {
                 _toastMessage.value = "网盘同步失败：${it.message ?: "网络异常"}"
             }
         }
     }
 
-    fun changePlanSource(planId: Long, sourceUri: String) {
+    fun changePlanSource(planId: Long, sourceUri: String, source: String? = null) {
         viewModelScope.launch(Dispatchers.IO) {
-            val saved = planRepository.changePlanSource(planId, sourceUri)
+            val resolvedSource = source ?: run {
+                val rel = sourceUri.trim('/')
+                app.database.folderDao().getBySourceAndRelativePath(
+                    com.xunting.data.model.LibrarySource.LOCAL,
+                    rel
+                )?.source ?: app.database.folderDao().getBySourceAndRelativePath(
+                    com.xunting.data.model.LibrarySource.NETDISK,
+                    rel
+                )?.source
+            }
+            val saved = planRepository.changePlanSource(
+                planId,
+                sourceUri,
+                resolvedSource?.let { com.xunting.data.model.LibrarySource.normalize(it) }
+            )
             if (saved == null) {
                 _toastMessage.value = "目录不存在或计划已删除"
                 return@launch
@@ -2072,7 +2645,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _toastMessage.value = "该网盘目录下没有可用音频"
                     return@launch
                 }
-                changePlanSource(planId, folder.relativePath)
+                changePlanSource(planId, folder.relativePath, com.xunting.data.model.LibrarySource.NETDISK)
             }.onFailure {
                 _toastMessage.value = "网盘同步失败：${it.message ?: "网络异常"}"
             }
@@ -2142,7 +2715,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             app.webDavClient.listDirectory(source, remotePath)
                 .filter { it.isDirectory }
                 .sortedBy { it.name }
-                .map { CloudFolderEntry(name = it.name, path = it.remotePath) }
+                .map {
+                    CloudFolderEntry(
+                        name = it.name,
+                        path = it.remotePath,
+                        source = com.xunting.data.model.LibrarySource.NETDISK
+                    )
+                }
         }
 
     /** 新建计划：把网盘目录同步入库（只同步元数据，不下载音频）并创建计划 */
@@ -2164,6 +2743,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ListeningPlanEntity(
                         name = name.ifBlank { folder.name },
                         sourceUri = folder.relativePath,
+                        source = com.xunting.data.model.LibrarySource.NETDISK,
                         playMode = PlaybackMode.ALL
                     )
                 )
@@ -2179,21 +2759,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     /** 计划设置里的音频勾选列表（目录内全部可播曲目） */
     suspend fun loadPlanTracks(planId: Long): List<PlanTrackItem> = withContext(Dispatchers.IO) {
         val plan = app.database.listeningPlanDao().getById(planId) ?: return@withContext emptyList()
-        val folder = app.database.folderDao().getByRelativePath(plan.sourceUri.trim('/'))
-            ?: return@withContext emptyList()
-        com.xunting.domain.compiler.PlanTrackSelection
-            .playable(app.database.trackDao().getByFolder(folder.id))
+        val planSource = com.xunting.data.model.LibrarySource.normalize(plan.source)
+        val folder = app.database.folderDao().getBySourceAndRelativePath(
+            planSource,
+            plan.sourceUri.trim('/')
+        ) ?: return@withContext emptyList()
+        app.database.trackDao().getByFolderAndSource(folder.id, planSource)
+            .let { com.xunting.domain.compiler.PlanTrackSelection.playable(it) }
             .map { PlanTrackItem(id = it.id, title = it.title, durationMs = it.durationMs) }
     }
 
     /** 步骤参数弹窗的实时预览数据：计划 + 可播曲目（只读一次，改动在本地即时计算） */
     suspend fun loadStepPreviewSource(planId: Long): StepPreviewSource? = withContext(Dispatchers.IO) {
         val plan = app.database.listeningPlanDao().getById(planId) ?: return@withContext null
-        val folder = app.database.folderDao().getByRelativePath(plan.sourceUri.trim('/'))
-            ?: return@withContext null
+        val planSource = com.xunting.data.model.LibrarySource.normalize(plan.source)
+        val folder = app.database.folderDao().getBySourceAndRelativePath(
+            planSource,
+            plan.sourceUri.trim('/')
+        ) ?: return@withContext null
         val tracks = com.xunting.domain.compiler.PlanTrackSelection.apply(
             plan,
-            app.database.trackDao().getByFolder(folder.id)
+            app.database.trackDao().getByFolderAndSource(folder.id, planSource)
         )
         val state = app.database.strategyStateDao().getByItemId(plan.id)
         val context = com.xunting.domain.compiler.StepPreviewPlanner.context(
@@ -2218,7 +2804,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 data class PlanTrackItem(val id: Long, val title: String, val durationMs: Long)
 
 /** 网盘目录条目（新建计划用） */
-data class CloudFolderEntry(val name: String, val path: String)
+data class CloudFolderEntry(
+    val name: String,
+    val path: String,
+    val source: String = com.xunting.data.model.LibrarySource.NETDISK
+)
+
+/** 网盘资源页浏览状态 */
+data class NetdiskLibraryUiState(
+    val path: String = "/",
+    val entries: List<com.xunting.sync.WebDavEntry> = emptyList(),
+    val loading: Boolean = false,
+    val error: String? = null,
+    val loaded: Boolean = false
+)
 
 /** 步骤预览数据源（计划 + 曲目；已含跨日虚拟推进结果） */
 data class StepPreviewSource(

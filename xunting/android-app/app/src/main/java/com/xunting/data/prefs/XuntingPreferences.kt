@@ -284,6 +284,8 @@ class XuntingPreferences private constructor(
         val AUTO_BACKUP_RESTORE_RESOLVED = booleanPreferencesKey("auto_backup_restore_resolved")
         // 首次启动权限与保活体检向导是否已处理（跳过或完成）：只弹一次，不反复打扰
         val PERMISSION_WIZARD_HANDLED = booleanPreferencesKey("permission_wizard_handled")
+        // v1.0.8→后续版本来源隔离升级后，是否已完成一次本地物理目录补扫（把旧网盘缓存同步为 LOCAL 可见）
+        val SOURCE_SPLIT_LOCAL_SCAN_DONE = booleanPreferencesKey("source_split_local_scan_done")
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -760,6 +762,13 @@ class XuntingPreferences private constructor(
 
     suspend fun setPermissionWizardHandled(handled: Boolean) {
         dataStore.edit { it[Keys.PERMISSION_WIZARD_HANDLED] = handled }
+    }
+
+    suspend fun isSourceSplitLocalScanDone(): Boolean =
+        dataStore.data.first()[Keys.SOURCE_SPLIT_LOCAL_SCAN_DONE] ?: false
+
+    suspend fun markSourceSplitLocalScanDone() {
+        dataStore.edit { it[Keys.SOURCE_SPLIT_LOCAL_SCAN_DONE] = true }
     }
 
     /** 导出 DataStore 中需要随备份保留的用户配置与实时播放状态 */

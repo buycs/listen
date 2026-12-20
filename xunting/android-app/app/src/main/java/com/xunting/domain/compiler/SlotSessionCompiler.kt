@@ -94,8 +94,15 @@ class SlotSessionCompiler(
 
         for (step in steps) {
             val plan = db.listeningPlanDao().getById(step.planId) ?: continue
-            val folder = db.folderDao().getByRelativePath(plan.sourceUri.trim('/')) ?: continue
-            val tracks = PlanTrackSelection.apply(plan, db.trackDao().getByFolder(folder.id))
+            val planSource = com.xunting.data.model.LibrarySource.normalize(plan.source)
+            val folder = db.folderDao().getBySourceAndRelativePath(
+                planSource,
+                plan.sourceUri.trim('/')
+            ) ?: continue
+            val tracks = PlanTrackSelection.apply(
+                plan,
+                db.trackDao().getByFolderAndSource(folder.id, planSource)
+            )
             // 铁律：拉不到有效曲目时跳过本步，不改动任何进度字段
             if (tracks.isEmpty()) continue
 
@@ -434,6 +441,7 @@ class SlotSessionCompiler(
         folderId = folder.id,
         title = track.title,
         folderName = folder.relativePath,
+        source = com.xunting.data.model.LibrarySource.normalize(folder.source),
         localPath = track.localPath,
         remotePath = track.remotePath,
         durationMs = track.durationMs,

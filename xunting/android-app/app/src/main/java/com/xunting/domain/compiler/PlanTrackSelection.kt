@@ -42,7 +42,12 @@ object PlanTrackSelection {
     }
 
     fun apply(plan: ListeningPlanEntity, tracks: List<TrackEntity>): List<TrackEntity> {
-        val available = playable(tracks)
+        // 计划来源强制隔离：LOCAL 计划绝不允许混入 NETDISK 曲目，反之亦然
+        val planSource = com.xunting.data.model.LibrarySource.normalize(plan.source)
+        val sameSourceTracks = tracks.filter {
+            com.xunting.data.model.LibrarySource.normalize(it.source) == planSource
+        }
+        val available = playable(sameSourceTracks)
         if (available.isEmpty()) return emptyList()
         return when (plan.targetType) {
             TargetType.SPECIFIC_TRACKS -> {

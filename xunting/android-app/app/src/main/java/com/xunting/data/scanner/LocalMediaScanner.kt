@@ -73,7 +73,11 @@ class LocalMediaScanner(
                     .sortedWith { a, b -> NaturalOrderComparator.compare(a.name, b.name) }
 
                 val audioFiles = children
-                    .filter { it.isFile && MediaFilter.isValidAudioFile(it.name, it.length()) }
+                    .filter {
+                        it.isFile &&
+                            !MediaFilter.isTemporaryFile(it.name) &&
+                            MediaFilter.isValidAudioFile(it.name, it.length())
+                    }
                     .sortedWith { a, b -> NaturalOrderComparator.compare(a.name, b.name) }
 
                 // 如果不是根目录且既没有合法音频也没有含音频的子目录，先预检
@@ -81,7 +85,10 @@ class LocalMediaScanner(
                     // 根目录本身作为虚拟根，其直接子音频放入“未分类”或直接扫描其子目录
                     if (audioFiles.isNotEmpty()) {
                         val rootAlbumPath = "_根目录"
-                        val existing = folderDao.getByRelativePath(rootAlbumPath)
+                        val existing = folderDao.getBySourceAndRelativePath(
+                            com.xunting.data.model.LibrarySource.LOCAL,
+                            rootAlbumPath
+                        )
                         val folderId = if (existing != null) {
                             if (existing.isAlbum != 1) {
                                 folderDao.update(existing.copy(isAlbum = 1))
@@ -93,7 +100,8 @@ class LocalMediaScanner(
                                     parentId = null,
                                     name = "根目录音频",
                                     relativePath = rootAlbumPath,
-                                    isAlbum = 1
+                                    isAlbum = 1,
+                                    source = com.xunting.data.model.LibrarySource.LOCAL
                                 )
                             )
                         }
@@ -108,7 +116,10 @@ class LocalMediaScanner(
                 }
 
                 // 递归统计当前目录是否包含音频（自身或后代）
-                val existingFolder = folderDao.getByRelativePath(relativePrefix)
+                val existingFolder = folderDao.getBySourceAndRelativePath(
+                    com.xunting.data.model.LibrarySource.LOCAL,
+                    relativePrefix
+                )
                 val isAlbumFlag = if (audioFiles.isNotEmpty()) 1 else 0
                 val folderId = if (existingFolder != null) {
                     if (existingFolder.parentId != parentId ||
@@ -130,7 +141,8 @@ class LocalMediaScanner(
                             parentId = parentId,
                             name = dir.name,
                             relativePath = relativePrefix,
-                            isAlbum = isAlbumFlag
+                            isAlbum = isAlbumFlag,
+                            source = com.xunting.data.model.LibrarySource.LOCAL
                         )
                     )
                 }
@@ -167,10 +179,12 @@ class LocalMediaScanner(
 
             traverse(rootDir, null, "")
 
-            // 清理磁盘上已彻底删除的纯本地目录
+            // 清理磁盘上已彻底删除的纯本地目录（仅 LOCAL 来源）
             val allFolders = folderDao.getAllFolders()
             for (folder in allFolders) {
-                if (folder.sourceId == null && folder.remotePath == null && folder.id !in visitedFolderIds) {
+                if (folder.source == com.xunting.data.model.LibrarySource.LOCAL &&
+                    folder.sourceId == null && folder.remotePath == null && folder.id !in visitedFolderIds
+                ) {
                     trackDao.deleteMissingLocalTracks(folder.id, listOf(-1L))
                     folderDao.deleteById(folder.id)
                 }
@@ -202,7 +216,10 @@ class LocalMediaScanner(
 
     private suspend fun upsertTracksForFolder(folderId: Long, files: List<File>): Int {
         val trackDao = db.trackDao()
-        val existingTracks = trackDao.getByFolder(folderId)
+        val existingTracks = trackDao.getByFolderAndSource(
+            folderId,
+            com.xunting.data.model.LibrarySource.LOCAL
+        )
         val existingByPath = existingTracks.associateBy { it.localPath }
         val existingByName = existingTracks.associateBy { it.fileName }
         val keepIds = mutableListOf<Long>()
@@ -220,7 +237,9 @@ class LocalMediaScanner(
                     folderId = folderId,
                     title = title,
                     fileName = file.name,
+                    source = com.xunting.data.model.LibrarySource.LOCAL,
                     localPath = absPath,
+                    remotePath = null,
                     isCached = 1,
                     fileSize = size,
                     sortOrder = index,
@@ -236,6 +255,7 @@ class LocalMediaScanner(
                         folderId = folderId,
                         title = title,
                         fileName = file.name,
+                        source = com.xunting.data.model.LibrarySource.LOCAL,
                         localPath = absPath,
                         remotePath = null,
                         isCached = 1,

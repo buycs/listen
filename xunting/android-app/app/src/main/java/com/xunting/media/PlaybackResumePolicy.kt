@@ -232,6 +232,54 @@ class StreamReconnectGuard(
 }
 
 /**
+ * 网盘在线直连流「连接/缓冲停滞」看门狗：
+ * - 连续 [timeoutMs] 毫秒既无缓冲位置推进也未进入 READY，则判定停滞需要熔断；
+ * - 切歌/暂停/停止/手动 seek 后由调用方 reset()，不误伤正常加载。
+ */
+class NetdiskStreamStallGuard(
+    val timeoutMs: Long = DEFAULT_STALL_TIMEOUT_MS
+) {
+    companion object {
+        const val DEFAULT_STALL_TIMEOUT_MS = 15_000L
+    }
+
+    private var activeKey: String? = null
+    private var lastProgressAtMs: Long = 0L
+    private var lastProgressPosition: Long = -1L
+
+    @Synchronized
+    fun onUnitStarted(unitKey: String, nowMs: Long) {
+        activeKey = unitKey
+        lastProgressAtMs = nowMs
+        lastProgressPosition = -1L
+    }
+
+    /** 采样播放器进展：READY 或 buffered/current 位置推进均视为有效进展 */
+    @Synchronized
+    fun onProgressSample(nowMs: Long, progressPositionMs: Long, isReady: Boolean) {
+        if (activeKey == null) return
+        if (isReady || progressPositionMs > lastProgressPosition) {
+            lastProgressPosition = maxOf(progressPositionMs, 0L)
+            lastProgressAtMs = nowMs
+        }
+    }
+
+    @Synchronized
+    fun shouldAbort(nowMs: Long, isWaitingForBuffer: Boolean): Boolean {
+        if (activeKey == null) return false
+        if (!isWaitingForBuffer) return false
+        return nowMs - lastProgressAtMs >= timeoutMs
+    }
+
+    @Synchronized
+    fun reset() {
+        activeKey = null
+        lastProgressAtMs = 0L
+        lastProgressPosition = -1L
+    }
+}
+
+/**
  * 冷启动实时播放现场恢复协调器（纯状态机，线程安全，便于 JVM 单测）：
  * - 强制全服务同时最多只有 1 个恢复任务在运行，杜绝 onCreate 与四入口点击并发启动双恢复；
  * - 恢复进行中若任一入口请求起播，不并发新任务，而是置 pendingAutoPlay=true 等当前恢复完成后立刻自动起播；

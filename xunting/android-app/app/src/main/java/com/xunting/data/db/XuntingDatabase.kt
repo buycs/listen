@@ -27,7 +27,7 @@ import kotlinx.coroutines.sync.withLock
         ScheduleStepEntity::class,
         ContinueDailySnapshotEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = true
 )
 abstract class XuntingDatabase : RoomDatabase() {
@@ -69,6 +69,61 @@ abstract class XuntingDatabase : RoomDatabase() {
                 db.execSQL(
                     "ALTER TABLE play_logs ADD COLUMN role_ids_json TEXT NOT NULL DEFAULT '[]'"
                 )
+            }
+        }
+
+        /**
+         * 资源库来源双隔离 + 下载任务状态机升级：
+         * - folders/tracks/listening_plans 新增显式 source（LOCAL/NETDISK）；
+         * - folders 唯一键改为 (source, relative_path)，允许本地与网盘同层级目录物理隔离；
+         * - download_tasks 补齐任务字段并迁移旧 PENDING/PAUSED/DONE 状态。
+         */
+        val MIGRATION_14_15 = object : Migration(14, 15) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE folders ADD COLUMN source TEXT NOT NULL DEFAULT 'LOCAL'")
+                db.execSQL("ALTER TABLE tracks ADD COLUMN source TEXT NOT NULL DEFAULT 'LOCAL'")
+                db.execSQL("ALTER TABLE listening_plans ADD COLUMN source TEXT NOT NULL DEFAULT 'LOCAL'")
+
+                // 旧曲目来源：有 remote_path 的均为网盘元数据/缓存；无 remote_path 的为纯本地
+                db.execSQL("UPDATE tracks SET source = 'NETDISK' WHERE remote_path IS NOT NULL AND TRIM(remote_path) != ''")
+                // 旧目录来源：含任一纯本地曲目的混合目录归 LOCAL；无本地曲目但带网盘元数据的归 NETDISK
+                db.execSQL(
+                    """
+                    UPDATE folders SET source = 'NETDISK'
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM tracks t WHERE t.folder_id = folders.id AND t.source = 'LOCAL'
+                    ) AND (
+                        source_id IS NOT NULL OR (remote_path IS NOT NULL AND TRIM(remote_path) != '')
+                    )
+                    """.trimIndent()
+                )
+                // 旧计划来源：优先按目录来源归类（兼容正反斜杠与首尾斜杠）；混合目录（已归 LOCAL）保持 LOCAL
+                db.execSQL(
+                    """
+                    UPDATE listening_plans SET source = 'NETDISK'
+                    WHERE EXISTS (
+                        SELECT 1 FROM folders f
+                        WHERE f.source = 'NETDISK'
+                          AND TRIM(REPLACE(f.relative_path, '\', '/'), '/') =
+                              TRIM(REPLACE(listening_plans.source_uri, '\', '/'), '/')
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("DROP INDEX IF EXISTS `index_folders_relative_path`")
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_folders_source_relative_path` ON `folders` (`source`, `relative_path`)"
+                )
+
+                // 下载任务新字段与状态机迁移
+                db.execSQL("ALTER TABLE download_tasks ADD COLUMN title TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE download_tasks ADD COLUMN completed_files INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE download_tasks ADD COLUMN total_files INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE download_tasks ADD COLUMN speed_bytes_per_sec INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE download_tasks ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE download_tasks SET status = 'QUEUED' WHERE status IN ('PENDING', 'PAUSED')")
+                db.execSQL("UPDATE download_tasks SET status = 'COMPLETED' WHERE status = 'DONE'")
+                db.execSQL("UPDATE download_tasks SET title = remote_path WHERE title = ''")
+                db.execSQL("UPDATE download_tasks SET updated_at = created_at WHERE updated_at = 0")
             }
         }
 
@@ -222,7 +277,8 @@ abstract class XuntingDatabase : RoomDatabase() {
                     MIGRATION_10_11,
                     MIGRATION_11_12,
                     MIGRATION_12_13,
-                    MIGRATION_13_14
+                    MIGRATION_13_14,
+                    MIGRATION_14_15
                 )
                 .build()
         }

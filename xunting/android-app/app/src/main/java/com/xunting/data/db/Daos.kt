@@ -29,6 +29,12 @@ interface FolderDao {
     @Query("SELECT * FROM folders WHERE relative_path = :relativePath LIMIT 1")
     suspend fun getByRelativePath(relativePath: String): FolderEntity?
 
+    @Query("SELECT * FROM folders WHERE source = :source AND relative_path = :relativePath LIMIT 1")
+    suspend fun getBySourceAndRelativePath(source: String, relativePath: String): FolderEntity?
+
+    @Query("SELECT * FROM folders WHERE source = :source ORDER BY relative_path ASC")
+    suspend fun getBySource(source: String): List<FolderEntity>
+
     @Query("SELECT * FROM folders WHERE is_album = 1 ORDER BY relative_path ASC")
     suspend fun getAllAlbums(): List<FolderEntity>
 
@@ -65,15 +71,21 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE folder_id = :folderId ORDER BY sort_order ASC")
     fun observeByFolder(folderId: Long): Flow<List<TrackEntity>>
 
-    /** 有本地文件的曲目所在的目录集合，用于「本地目录」只显示真正有本地内容的条目 */
-    @Query("SELECT DISTINCT folder_id FROM tracks WHERE local_path IS NOT NULL")
+    /** 有本地文件的 LOCAL 曲目所在目录集合（仅 LOCAL 来源，网盘缓存不污染本地目录） */
+    @Query("SELECT DISTINCT folder_id FROM tracks WHERE local_path IS NOT NULL AND source = 'LOCAL'")
     fun observeFolderIdsWithLocalFiles(): Flow<List<Long>>
 
-    @Query("SELECT DISTINCT folder_id FROM tracks WHERE local_path IS NOT NULL")
+    @Query("SELECT DISTINCT folder_id FROM tracks WHERE local_path IS NOT NULL AND source = 'LOCAL'")
     suspend fun getFolderIdsWithLocalFiles(): List<Long>
 
     @Query("SELECT * FROM tracks WHERE folder_id = :folderId ORDER BY sort_order ASC")
     suspend fun getByFolder(folderId: Long): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE folder_id = :folderId AND source = :source ORDER BY sort_order ASC")
+    suspend fun getByFolderAndSource(folderId: Long, source: String): List<TrackEntity>
+
+    @Query("SELECT * FROM tracks WHERE source = :source ORDER BY folder_id ASC, sort_order ASC")
+    suspend fun getBySource(source: String): List<TrackEntity>
 
     @Query("SELECT * FROM tracks WHERE folder_id IN (:folderIds) ORDER BY folder_id ASC, sort_order ASC")
     suspend fun getByFolderIds(folderIds: List<Long>): List<TrackEntity>
@@ -90,6 +102,9 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE remote_path = :remotePath LIMIT 1")
     suspend fun getByRemotePath(remotePath: String): TrackEntity?
 
+    @Query("SELECT * FROM tracks WHERE source = :source AND remote_path = :remotePath LIMIT 1")
+    suspend fun getBySourceAndRemotePath(source: String, remotePath: String): TrackEntity?
+
     @Query("SELECT * FROM tracks WHERE duration_ms = 0 AND is_cached = 1 AND local_path IS NOT NULL")
     suspend fun getTracksNeedingDurationProbe(): List<TrackEntity>
 
@@ -99,7 +114,7 @@ interface TrackDao {
     @Query("SELECT * FROM tracks WHERE play_count > 0 ORDER BY play_count DESC LIMIT :limit")
     suspend fun getTopPlayedTracks(limit: Int = 20): List<TrackEntity>
 
-    @Query("SELECT * FROM tracks WHERE is_cached = 1 AND local_path IS NOT NULL ORDER BY file_size DESC")
+    @Query("SELECT * FROM tracks WHERE is_cached = 1 AND local_path IS NOT NULL AND source = 'NETDISK' ORDER BY file_size DESC")
     suspend fun getAllCachedTracks(): List<TrackEntity>
 
     @Query("UPDATE tracks SET is_cached = 0, local_path = NULL WHERE id = :trackId")
@@ -141,7 +156,7 @@ interface TrackDao {
     @Query("DELETE FROM tracks WHERE id = :id")
     suspend fun deleteById(id: Long)
 
-    @Query("DELETE FROM tracks WHERE folder_id = :folderId AND local_path IS NOT NULL AND remote_path IS NULL AND id NOT IN (:keepIds)")
+    @Query("DELETE FROM tracks WHERE folder_id = :folderId AND local_path IS NOT NULL AND remote_path IS NULL AND source = 'LOCAL' AND id NOT IN (:keepIds)")
     suspend fun deleteMissingLocalTracks(folderId: Long, keepIds: List<Long>)
 
     @Query("DELETE FROM tracks")
@@ -207,29 +222,58 @@ interface DownloadTaskDao {
     @Query("SELECT * FROM download_tasks ORDER BY priority DESC, created_at ASC")
     fun observeAll(): Flow<List<DownloadTaskEntity>>
 
-    @Query("SELECT * FROM download_tasks WHERE status = 'PENDING' ORDER BY priority DESC, created_at ASC LIMIT 1")
+    @Query("SELECT * FROM download_tasks WHERE status = 'QUEUED' ORDER BY priority DESC, created_at ASC LIMIT 1")
     suspend fun getNextPending(): DownloadTaskEntity?
 
-    @Query("SELECT * FROM download_tasks WHERE track_id = :trackId AND status IN ('PENDING', 'DOWNLOADING') LIMIT 1")
+    @Query("SELECT * FROM download_tasks WHERE status = 'QUEUED' ORDER BY priority DESC, created_at ASC")
+    suspend fun getQueuedTasks(): List<DownloadTaskEntity>
+
+    @Query("SELECT * FROM download_tasks WHERE track_id = :trackId AND status IN ('QUEUED', 'DOWNLOADING') LIMIT 1")
     suspend fun findActiveByTrackId(trackId: Long): DownloadTaskEntity?
 
-    @Query("UPDATE download_tasks SET status = 'PENDING' WHERE status = 'DOWNLOADING'")
+    @Query("UPDATE download_tasks SET status = 'QUEUED' WHERE status = 'DOWNLOADING'")
     suspend fun resetInterruptedDownloadingToPending()
 
-    @Query("UPDATE download_tasks SET status = 'PAUSED', error_msg = :reason WHERE status IN ('PENDING', 'DOWNLOADING')")
-    suspend fun pauseAllActive(reason: String?)
+    @Query("SELECT * FROM download_tasks WHERE id = :taskId LIMIT 1")
+    suspend fun getById(taskId: Long): DownloadTaskEntity?
 
-    @Query("UPDATE download_tasks SET status = 'PENDING', error_msg = NULL WHERE status = 'PAUSED'")
-    suspend fun resumeAllPaused()
+    @Query("UPDATE download_tasks SET status = 'CANCELLED', error_msg = :reason, speed_bytes_per_sec = 0, updated_at = :updatedAt WHERE status IN ('QUEUED', 'DOWNLOADING')")
+    suspend fun pauseAllActive(reason: String?, updatedAt: Long)
 
-    @Query("UPDATE download_tasks SET downloaded_bytes = :downloadedBytes, expected_size = :expectedSize WHERE id = :taskId")
-    suspend fun updateProgress(taskId: Long, downloadedBytes: Long, expectedSize: Long)
+    @Query("UPDATE download_tasks SET status = 'QUEUED', error_msg = NULL, updated_at = :updatedAt WHERE status = 'CANCELLED' AND error_msg = '用户暂停'")
+    suspend fun resumeAllPaused(updatedAt: Long)
 
-    @Query("DELETE FROM download_tasks WHERE status = 'DONE'")
-    suspend fun clearCompleted()
+    @Query("UPDATE download_tasks SET downloaded_bytes = :downloadedBytes, expected_size = :expectedSize, updated_at = :updatedAt WHERE id = :taskId")
+    suspend fun updateProgress(
+        taskId: Long,
+        downloadedBytes: Long,
+        expectedSize: Long,
+        updatedAt: Long
+    )
+
+    @Query("UPDATE download_tasks SET downloaded_bytes = :downloadedBytes, expected_size = :expectedSize, speed_bytes_per_sec = :speedBytesPerSec, updated_at = :updatedAt WHERE id = :taskId")
+    suspend fun updateProgressWithSpeed(
+        taskId: Long,
+        downloadedBytes: Long,
+        expectedSize: Long,
+        speedBytesPerSec: Long,
+        updatedAt: Long
+    )
+
+    @Query("DELETE FROM download_tasks WHERE status = 'COMPLETED'")
+    suspend fun clearCompleted(): Int
+
+    @Query("DELETE FROM download_tasks WHERE status IN ('COMPLETED', 'FAILED', 'CANCELLED')")
+    suspend fun clearFinished(): Int
+
+    @Query("DELETE FROM download_tasks WHERE status = 'CANCELLED'")
+    suspend fun deleteCancelled(): Int
 
     @Query("DELETE FROM download_tasks WHERE track_id IN (:trackIds)")
     suspend fun deleteByTrackIds(trackIds: List<Long>)
+
+    @Query("DELETE FROM download_tasks WHERE id = :taskId")
+    suspend fun deleteById(taskId: Long): Int
 
     @Query("SELECT * FROM download_tasks ORDER BY id ASC")
     suspend fun getAll(): List<DownloadTaskEntity>
@@ -243,8 +287,8 @@ interface DownloadTaskDao {
     @Update
     suspend fun update(task: DownloadTaskEntity)
 
-    @Query("UPDATE download_tasks SET status = 'PENDING', retry_count = 0, error_msg = NULL WHERE status = 'FAILED'")
-    suspend fun retryAllFailed()
+    @Query("UPDATE download_tasks SET status = 'QUEUED', retry_count = 0, error_msg = NULL, speed_bytes_per_sec = 0, updated_at = :updatedAt WHERE status = 'FAILED'")
+    suspend fun retryAllFailed(updatedAt: Long)
 
     @Query("DELETE FROM download_tasks")
     suspend fun deleteAll()

@@ -3409,3 +3409,201 @@ input[type="range"]::-webkit-slider-thumb {
   color: var(--muted);
   border-style: dashed;
 }
+
+/* ==================== 资源库对称 UI ==================== */
+.lib-breadcrumb-row {
+  min-height: 34px;
+  gap: 6px;
+}
+.lib-breadcrumbs {
+  min-width: 0;
+  gap: 2px;
+  overflow: hidden;
+  align-items: center;
+}
+.lib-crumb-part {
+  min-width: 0;
+  align-items: center;
+  gap: 2px;
+}
+.lib-crumb-sep {
+  color: var(--muted);
+  font-size: var(--font-small);
+  flex-shrink: 0;
+}
+.lib-crumb-btn {
+  min-height: 28px;
+  padding: 2px 4px;
+  border: none;
+  background: transparent;
+  color: var(--primary);
+  font-size: var(--font-small);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 120px;
+  flex-shrink: 1;
+}
+.lib-crumb-btn.active {
+  color: var(--text);
+  font-weight: 600;
+}
+.lib-head-actions {
+  gap: 2px;
+  flex-shrink: 0;
+}
+.lib-head-btn {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.lib-head-btn:active { background: var(--surface-alt); }
+.lib-head-btn svg,
+.lib-act-btn svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.lib-act-btn svg .icon-play,
+.lib-head-btn svg .icon-play {
+  fill: currentColor;
+  stroke: none;
+}
+.lib-badge {
+  position: absolute;
+  top: 1px;
+  right: 0;
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  border-radius: 7px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 9px;
+  line-height: 14px;
+  text-align: center;
+  font-weight: 700;
+}
+.lib-badge.danger { background: var(--danger); }
+.lib-task-pill {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 16px;
+  background: var(--surface-alt);
+  color: var(--text);
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.lib-task-pill svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.lib-task-pill.has-error {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.lib-task-badge {
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 10px;
+  line-height: 16px;
+  text-align: center;
+  font-weight: 700;
+}
+.lib-task-badge.danger { background: var(--danger); }
+.lib-row-main {
+  min-width: 0;
+  cursor: pointer;
+}
+.lib-actions {
+  gap: 2px;
+  flex-shrink: 0;
+}
+.lib-act-btn {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.lib-act-btn:active { background: var(--surface-alt); }
+.lib-act-btn:disabled { opacity: 1; }
+.lib-act-btn.danger { color: var(--danger); }
+.lib-act-cached { color: var(--primary); }
+.lib-act-loading { color: var(--primary); }
+.lib-root-chevron {
+  color: var(--muted);
+  font-size: 22px;
+  line-height: 1;
+  padding: 0 4px;
+  flex-shrink: 0;
+  opacity: 0.7;
+  user-select: none;
+  cursor: pointer;
+}
+.cache-cancel-all-confirm {
+  background: var(--danger-bg);
+  border-radius: 8px;
+  padding: 8px;
+}
+.lib-spinner {
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--border);
+  border-top-color: var(--primary);
+  border-radius: 50%;
+  display: inline-block;
+  animation: lib-spin 0.8s linear infinite;
+}
+@keyframes lib-spin { to { transform: rotate(360deg); } }
+.lib-empty {
+  text-align: center;
+  padding: 14px 0;
+}
+.task-row {
+  background: var(--surface-alt);
+  border-radius: 8px;
+  padding: 8px;
+  gap: 4px;
+}

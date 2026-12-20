@@ -13,7 +13,7 @@ import kotlinx.serialization.Serializable
 @Entity(
     tableName = "folders",
     indices = [
-        Index(value = ["relative_path"], unique = true),
+        Index(value = ["source", "relative_path"], unique = true),
         Index(value = ["parent_id"])
     ]
 )
@@ -27,6 +27,8 @@ data class FolderEntity(
     val relativePath: String,
     @ColumnInfo(name = "is_album")
     val isAlbum: Int = 0,
+    @ColumnInfo(name = "source", defaultValue = "'LOCAL'")
+    val source: String = com.xunting.data.model.LibrarySource.LOCAL,
     @ColumnInfo(name = "source_id")
     val sourceId: Long? = null,
     @ColumnInfo(name = "remote_path")
@@ -60,6 +62,8 @@ data class TrackEntity(
     val title: String,
     @ColumnInfo(name = "file_name")
     val fileName: String,
+    @ColumnInfo(name = "source", defaultValue = "'LOCAL'")
+    val source: String = com.xunting.data.model.LibrarySource.LOCAL,
     @ColumnInfo(name = "local_path")
     val localPath: String? = null,
     @ColumnInfo(name = "remote_path")
@@ -135,6 +139,8 @@ data class DownloadTaskEntity(
     val sourceId: Long,
     @ColumnInfo(name = "track_id")
     val trackId: Long,
+    @ColumnInfo(name = "title", defaultValue = "''")
+    val title: String = "",
     @ColumnInfo(name = "remote_path")
     val remotePath: String,
     @ColumnInfo(name = "local_target_path")
@@ -144,11 +150,19 @@ data class DownloadTaskEntity(
     @ColumnInfo(name = "downloaded_bytes")
     val downloadedBytes: Long = 0L,
     val priority: Int = 0,
-    val status: String = DownloadStatus.PENDING,
+    val status: String = DownloadStatus.QUEUED,
     @ColumnInfo(name = "retry_count")
     val retryCount: Int = 0,
     @ColumnInfo(name = "error_msg")
     val errorMsg: String? = null,
+    @ColumnInfo(name = "completed_files", defaultValue = "0")
+    val completedFiles: Int = 0,
+    @ColumnInfo(name = "total_files", defaultValue = "1")
+    val totalFiles: Int = 1,
+    @ColumnInfo(name = "speed_bytes_per_sec", defaultValue = "0")
+    val speedBytesPerSec: Long = 0L,
+    @ColumnInfo(name = "updated_at", defaultValue = "0")
+    val updatedAt: Long = 0L,
     @ColumnInfo(name = "created_at")
     val createdAt: Long = System.currentTimeMillis()
 )

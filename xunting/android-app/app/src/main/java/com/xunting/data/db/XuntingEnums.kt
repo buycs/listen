@@ -56,9 +56,13 @@ object StepStopType {
 }
 
 object DownloadStatus {
-    const val PENDING = "PENDING"
+    const val QUEUED = "QUEUED"
     const val DOWNLOADING = "DOWNLOADING"
-    const val DONE = "DONE"
+    const val COMPLETED = "COMPLETED"
     const val FAILED = "FAILED"
-    const val PAUSED = "PAUSED"
+    const val CANCELLED = "CANCELLED"
+
+    /** 兼容旧调用方的别名（新代码一律使用 QUEUED/COMPLETED） */
+    const val PENDING = QUEUED
+    const val DONE = COMPLETED
 }

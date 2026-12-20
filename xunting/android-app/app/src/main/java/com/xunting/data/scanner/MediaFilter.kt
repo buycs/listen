@@ -27,6 +27,14 @@ object MediaFilter {
 
     val SUPPORTED_EXTENSIONS = AUDIO_EXTENSIONS + VIDEO_AUDIO_EXTENSIONS
 
+    val TEMP_FILE_SUFFIXES = listOf(".xunting_part", ".tmp", ".part")
+
+    fun isTemporaryFile(fileName: String): Boolean {
+        val lower = fileName.trim().lowercase()
+        if (lower.isEmpty()) return true
+        return TEMP_FILE_SUFFIXES.any { lower.endsWith(it) }
+    }
+
     fun isIgnoredDirectory(dirName: String): Boolean {
         if (dirName.isBlank()) return true
         if (dirName.startsWith(".")) return true
@@ -41,6 +49,7 @@ object MediaFilter {
 
     fun isValidAudioFile(fileName: String, fileSizeBytes: Long): Boolean {
         if (fileName.isBlank() || fileName.startsWith(".")) return false
+        if (isTemporaryFile(fileName)) return false
         if (fileSizeBytes in 0 until MIN_AUDIO_SIZE_BYTES) return false
         val ext = extractExtension(fileName)
         return ext in SUPPORTED_EXTENSIONS

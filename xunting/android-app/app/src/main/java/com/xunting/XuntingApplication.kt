@@ -83,6 +83,8 @@ class XuntingApplication : Application() {
         private set
     lateinit var webDavClient: WebDavClient
         private set
+    lateinit var localLibraryRepository: com.xunting.domain.library.LocalLibraryRepository
+        private set
     lateinit var downloadManager: DownloadManager
         private set
     lateinit var cacheLruEvictor: CacheLruEvictor
@@ -103,15 +105,18 @@ class XuntingApplication : Application() {
         database = XuntingDatabase.getInstance(this)
         preferences = XuntingPreferences(this)
         mediaScanner = LocalMediaScanner(database, appScope)
+        localLibraryRepository = com.xunting.domain.library.LocalLibraryRepository(
+            dataSource = com.xunting.domain.library.RoomLocalLibraryDataSource(database),
+            rootDirProvider = { java.io.File(preferences.getSettings().rootDirPath) }
+        )
         localMediaDeletionRepository = LocalMediaDeletionRepository(
             db = database,
             prefs = preferences
         ) { affectedTrackIds ->
-            // 删除前若正在播放目标曲目，先暂停，避免继续读取已删除的文件
-            val activeId = PlaybackHub.state.value.activeTrack?.id
+            // 删除前若正在播放目标曲目，先停止并释放播放器占用，避免继续读取已删除的文件
             val service = PlaybackHub.activeService
-            if (service != null && activeId != null && activeId in affectedTrackIds) {
-                withContext(Dispatchers.Main.immediate) { service.pausePlayback() }
+            if (service != null) {
+                withContext(Dispatchers.Main.immediate) { service.releaseForLocalDeletion(affectedTrackIds) }
             }
         }
         slotScheduler = SlotScheduler(this, database, preferences)
@@ -146,7 +151,7 @@ class XuntingApplication : Application() {
                 if (alive) triggerCloudAuthActiveInspectAsync()
             }
         )
-        webDavClient = WebDavClient(database)
+        webDavClient = WebDavClient(database) { preferences.getSettings().rootDirPath }
         // 被动钩子：WebDAV 访问或下载重试耗尽遇到 401/403 时触发凭证失效核验
         webDavClient.onAuthHttpError = { remotePath, code ->
             cloudAuthAlertMonitor.onAuthFailureExhausted(remotePath, "HTTP $code")
@@ -155,7 +160,7 @@ class XuntingApplication : Application() {
             cloudAuthAlertMonitor.onAuthFailureExhausted(remotePath, "HTTP $code")
         }
         cacheLruEvictor = CacheLruEvictor(this, database, preferences)
-        downloadManager = DownloadManager(this, database, preferences, webDavClient)
+        downloadManager = DownloadManager(this, database, preferences, webDavClient, appScope)
         publicIpResolver = PublicIpResolver(
             context = this,
             scope = appScope,
@@ -186,6 +191,7 @@ class XuntingApplication : Application() {
             prefs = preferences,
             scanner = mediaScanner,
             localMediaDeletionRepository = localMediaDeletionRepository,
+            localLibraryRepository = localLibraryRepository,
             telemetryBuilder = telemetryBuilder,
             deviceEnvironmentDetector = deviceEnvironmentDetector,
             webDavClient = webDavClient,
@@ -223,6 +229,7 @@ class XuntingApplication : Application() {
             XuntingDatabase.clearCorruptedFlagsOnce(database, preferences)
             slotScheduler.scheduleNext()
             openListProcessManager.ensureStarted()
+            downloadManager.engine.recoverOnStartup()
             publicIpResolver.start()
             mqttBridge.start()
             localFallbackServer.observePreferenceAndManageLifecycle()

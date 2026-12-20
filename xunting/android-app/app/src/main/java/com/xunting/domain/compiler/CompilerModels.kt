@@ -40,6 +40,8 @@ data class CompiledPlayUnit(
     val folderId: Long,
     val title: String,
     val folderName: String,
+    /** 显式来源：LOCAL / NETDISK；空值仅用于兼容旧快照（按 remotePath 元数据兜底） */
+    val source: String = "",
     val localPath: String? = null,
     val remotePath: String? = null,
     val durationMs: Long = 0L,
@@ -56,6 +58,9 @@ data class CompiledPlayUnit(
     /** 来源步骤的听众角色标签（JSON 数组，手动点播默认 "[]" 归未指定） */
     val roleIdsJson: String = "[]"
 ) {
+    /** 播放解析时使用的显式来源；兼容旧快照空值仅按远端元数据兜底 */
+    fun resolvedSource(): String = com.xunting.data.model.LibrarySource.resolve(source, remotePath)
+
     /**
      * 按当前倍速折算的真实墙钟耗时（含跟读静音停顿）
      */

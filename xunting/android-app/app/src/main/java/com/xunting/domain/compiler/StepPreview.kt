@@ -228,8 +228,15 @@ class StepPreviewBuilder(private val db: XuntingDatabase) {
         today: String = LocalDate.now().toString()
     ): StepPreview? = withContext(Dispatchers.IO) {
         val plan = db.listeningPlanDao().getById(planId) ?: return@withContext null
-        val folder = db.folderDao().getByRelativePath(plan.sourceUri.trim('/')) ?: return@withContext null
-        val tracks = PlanTrackSelection.apply(plan, db.trackDao().getByFolder(folder.id))
+        val planSource = com.xunting.data.model.LibrarySource.normalize(plan.source)
+        val folder = db.folderDao().getBySourceAndRelativePath(
+            planSource,
+            plan.sourceUri.trim('/')
+        ) ?: return@withContext null
+        val tracks = PlanTrackSelection.apply(
+            plan,
+            db.trackDao().getByFolderAndSource(folder.id, planSource)
+        )
         val step = ScheduleStepEntity(
             slotId = 0L,
             orderIndex = 0,

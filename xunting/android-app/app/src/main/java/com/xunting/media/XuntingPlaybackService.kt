@@ -66,6 +66,8 @@ import com.xunting.data.db.TrackEntity
 import com.xunting.data.db.WindowAdvance
 import com.xunting.domain.compiler.CompiledPlan
 import com.xunting.domain.compiler.CompiledPlayUnit
+import com.xunting.data.model.LibrarySource
+import com.xunting.data.db.FolderEntity
 import com.xunting.domain.compiler.CompiledSlotStep
 import com.xunting.domain.compiler.ContinueDailyPolicy
 import com.xunting.domain.compiler.ContinueDailyStore
@@ -132,6 +134,7 @@ class XuntingPlaybackService : MediaSessionService() {
         private const val LOCKSCREEN_FSI_TIMEOUT_MS = 8_000L
         private const val MAX_CONSECUTIVE_ERRORS = 3
         private const val MAX_STREAM_RECONNECT_RETRIES = StreamReconnectGuard.DEFAULT_MAX_RETRIES
+        private const val NETDISK_STALL_TIMEOUT_MS = NetdiskStreamStallGuard.DEFAULT_STALL_TIMEOUT_MS
         private val PLAYBACK_AUDIO_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_SPEECH)
@@ -239,6 +242,10 @@ class XuntingPlaybackService : MediaSessionService() {
 
     // 在线流断连/302 过期或内核瞬时错误自动重连守卫（单曲最多 2 次，进入 STATE_READY 自动清零）
     private val streamReconnectGuard = StreamReconnectGuard(MAX_STREAM_RECONNECT_RETRIES)
+    // 网盘在线直连缓冲停滞看门狗（15 秒无缓冲进展自动熔断释放播放加载态）
+    private val netdiskStallGuard = NetdiskStreamStallGuard(NETDISK_STALL_TIMEOUT_MS)
+    @Volatile
+    private var cachedRootDir: java.io.File = java.io.File("/sdcard/Xunting")
     // 记录当前曲目最近一次有效播放进度，防止退回 STATE_IDLE 后 player.currentPosition 归零丢失断点
     private var lastKnownPositionMs: Long = 0L
 
@@ -757,7 +764,7 @@ class XuntingPlaybackService : MediaSessionService() {
         /**
      * 点播某个专辑目录（从断点或指定索引开始）
      */
-    fun playFolder(folderId: Long, startIndex: Int? = null) {
+    fun playFolder(folderId: Long, startIndex: Int? = null, source: String? = null) {
         preemptOngoingRestore()
         queueEndedStandby = false
         userManuallyPaused = false
@@ -766,12 +773,28 @@ class XuntingPlaybackService : MediaSessionService() {
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
         gapJob?.cancel()
         clearPendingPreempt()
+        interruptNetdiskBufferingIfNeeded()
         serviceScope.launch {
-            val (folder, tracks) = withContext(Dispatchers.IO) {
+            val (folder, effectiveSource, tracks) = withContext(Dispatchers.IO) {
                 val f = app.database.folderDao().getById(folderId)
-                val t = app.database.trackDao().getByFolder(folderId)
-                    .filter { it.isCorrupted == 0 && (!it.localPath.isNullOrBlank() || !it.remotePath.isNullOrBlank()) }
-                f to t
+                if (f == null) {
+                    Triple<FolderEntity?, String, List<TrackEntity>>(null, LibrarySource.LOCAL, emptyList())
+                } else {
+                    val folderSource = LibrarySource.normalize(f.source)
+                    val requested = source?.let { LibrarySource.normalize(it) } ?: folderSource
+                    if (requested != folderSource) {
+                        Triple<FolderEntity?, String, List<TrackEntity>>(f, requested, emptyList())
+                    } else {
+                        val root = java.io.File(app.preferences.getSettings().rootDirPath)
+                        val rawTracks = app.database.trackDao().getByFolderAndSource(folderId, folderSource)
+                        val playable = when (folderSource) {
+                            LibrarySource.LOCAL ->
+                                rawTracks.filter { com.xunting.domain.library.LocalLibraryPolicy.isPlayableLocalTrack(it, root) }
+                            else -> com.xunting.domain.library.LocalLibraryPolicy.filterNetdiskTracks(rawTracks)
+                        }
+                        Triple<FolderEntity?, String, List<TrackEntity>>(f, folderSource, playable)
+                    }
+                }
             }
             if (folder == null || tracks.isEmpty()) {
                 publishAlert("该目录暂无可播放的音频")
@@ -784,6 +807,7 @@ class XuntingPlaybackService : MediaSessionService() {
                     folderId = folder.id,
                     title = track.title,
                     folderName = folder.relativePath,
+                    source = effectiveSource,
                     localPath = track.localPath,
                     remotePath = track.remotePath,
                     durationMs = track.durationMs,
@@ -816,21 +840,48 @@ class XuntingPlaybackService : MediaSessionService() {
     }
 
     /**
-     * 点播单首音频（自动附带同目录后续曲目方便连播）
+     * 点播单首音频（自动附带同目录同来源后续曲目方便连播）
      */
-    fun playTrack(trackId: Long) {
+    fun playTrack(trackId: Long, source: String? = null) {
         preemptOngoingRestore()
+        interruptNetdiskBufferingIfNeeded()
         serviceScope.launch {
             val track: TrackEntity = withContext(Dispatchers.IO) {
                 app.database.trackDao().getById(trackId)
             } ?: return@launch
-            val tracks = withContext(Dispatchers.IO) {
-                app.database.trackDao().getByFolder(track.folderId)
-                    .filter { it.isCorrupted == 0 && (!it.localPath.isNullOrBlank() || !it.remotePath.isNullOrBlank()) }
+            val trackSource = LibrarySource.resolve(track.source, track.remotePath)
+            val requested = source?.let { LibrarySource.normalize(it) }
+            if (requested != null && requested != trackSource) {
+                publishAlert("来源不匹配，已阻止跨库播放")
+                return@launch
             }
-            val targetIdx = tracks.indexOfFirst { it.id == trackId }.coerceAtLeast(0)
-            playFolder(track.folderId, startIndex = targetIdx)
+            val effectiveSource = requested ?: trackSource
+            val tracks = withContext(Dispatchers.IO) {
+                val root = java.io.File(app.preferences.getSettings().rootDirPath)
+                val raw = app.database.trackDao().getByFolderAndSource(track.folderId, effectiveSource)
+                when (effectiveSource) {
+                    LibrarySource.LOCAL ->
+                        raw.filter { com.xunting.domain.library.LocalLibraryPolicy.isPlayableLocalTrack(it, root) }
+                    else -> com.xunting.domain.library.LocalLibraryPolicy.filterNetdiskTracks(raw)
+                }
+            }
+            if (tracks.isEmpty()) {
+                publishAlert("该目录暂无可播放的音频")
+                return@launch
+            }
+            val targetIdx = tracks.indexOfFirst { it.id == trackId }.let { if (it >= 0) it else 0 }
+            playFolder(track.folderId, startIndex = targetIdx, source = effectiveSource)
         }
+    }
+
+    /** 本地文件删除前调用：若当前占用待删文件，立即 stop 释放 Media3/文件句柄并结束当前队列 */
+    fun releaseForLocalDeletion(affectedTrackIds: Set<Long>) {
+        val unit = queueUnits.getOrNull(currentIndex) ?: return
+        if (unit.trackId !in affectedTrackIds) return
+        netdiskStallGuard.reset()
+        streamReconnectGuard.reset()
+        runCatching { player.stop() }
+        finishQueueAndStop(clearContinueDaily = false)
     }
 
     fun togglePlayPause() {
@@ -991,6 +1042,7 @@ class XuntingPlaybackService : MediaSessionService() {
         gapJob?.cancel()
         stopSeqResumeHeartbeat()
         clearPendingPreempt()
+        interruptNetdiskBufferingIfNeeded()
         // 自动串播被暂停：先存后停，进度冻结
         persistActiveSlotProgress(naturalEnd = false)
         if (saveDailySnapshot) saveContinueDailySnapshotIfNeeded()
@@ -1157,6 +1209,7 @@ class XuntingPlaybackService : MediaSessionService() {
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
         gapJob?.cancel()
         clearPendingPreempt()
+        interruptNetdiskBufferingIfNeeded()
         if (queueUnits.isEmpty()) return
         queueEndedStandby = false
         resumeHighWaterTracker.clear()
@@ -1174,6 +1227,7 @@ class XuntingPlaybackService : MediaSessionService() {
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
         gapJob?.cancel()
         clearPendingPreempt()
+        interruptNetdiskBufferingIfNeeded()
         if (queueUnits.isEmpty()) return
         queueEndedStandby = false
         // 播超 5 秒先回本首开头，否则切上一首（显式重置高水位）
@@ -1210,6 +1264,7 @@ class XuntingPlaybackService : MediaSessionService() {
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
         gapJob?.cancel()
         clearPendingPreempt()
+        interruptNetdiskBufferingIfNeeded()
         if (index !in queueUnits.indices) return
         queueEndedStandby = false
         resumeHighWaterTracker.clear()
@@ -1277,6 +1332,15 @@ class XuntingPlaybackService : MediaSessionService() {
         }
         lastKnownPositionMs = clamped
         player.seekTo(clamped)
+        netdiskStallGuard.reset()
+        queueUnits.getOrNull(currentIndex)?.takeIf { it.resolvedSource() == LibrarySource.NETDISK }?.let { unit ->
+            if (player.mediaItemCount > 0) {
+                netdiskStallGuard.onUnitStarted(
+                    "${unit.sourceStepId}#$currentIndex#${unit.trackId}",
+                    SystemClock.elapsedRealtime()
+                )
+            }
+        }
         persistSessionSnapshot(force = true)
         syncUiState()
     }
@@ -2065,82 +2129,114 @@ class XuntingPlaybackService : MediaSessionService() {
         seamlessResumeJob?.cancel()
         seamlessResumeJob = null
         val unit = queueUnits[index]
+        val sourceKind = unit.resolvedSource()
         val localPath = unit.localPath
-        val hasLocalFile = !localPath.isNullOrBlank() && File(localPath).exists()
-        if (!hasLocalFile) {
-            // 先查数据库确认该曲目是否已在后台落盘缓存；若仍为在线流则重新拉起 OpenList 并构造最新 WebDAV URL 与认证头
-            serviceScope.launch {
-                val (freshLocalPath, source) = withContext(Dispatchers.IO) {
-                    val dbTrack = app.database.trackDao().getById(unit.trackId)
-                    val diskPath = dbTrack?.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
-                    if (diskPath != null) {
-                        return@withContext diskPath to null
-                    }
-                    if (unit.remotePath.isNullOrBlank()) {
-                        return@withContext null to null
-                    }
-                    app.openListProcessManager.ensureStarted()
-                    val folder = app.database.folderDao().getById(unit.folderId)
-                    val src = folder?.sourceId?.let { app.database.cloudSourceDao().getById(it) }
-                        ?: app.webDavClient.getDefaultSource()
-                    dbTrack?.let { trackEntity ->
+        val rootDir = cachedRootDir
+        val localComplete = !localPath.isNullOrBlank() &&
+            com.xunting.domain.library.LocalLibraryPolicy.isCompleteLocalFile(java.io.File(localPath), rootDir)
+        // LOCAL 仓库铁律：只读本地真实完整文件，文件缺失绝不回源网盘
+        if (sourceKind == LibrarySource.LOCAL) {
+            if (!localComplete) {
+                Log.w(TAG, "本地音频文件不存在且禁止回源网盘，跳过: ${unit.title} ($localPath)")
+                handleTrackFailure(unit, "本地文件不存在", markCorrupted = false)
+                return
+            }
+            launchPreparedUri(
+                index = index,
+                unit = unit,
+                uri = Uri.fromFile(java.io.File(localPath!!)),
+                startPositionMs = startPositionMs,
+                fadeInForHeadset = fadeInForHeadset,
+                autoPlay = autoPlay,
+                restoredPlayLogState = restoredPlayLogState,
+                isNetdiskStream = false
+            )
+            return
+        }
+        // NETDISK 来源优先读取完整本地镜像缓存；未缓存才走 WebDAV 在线流
+        if (localComplete) {
+            launchPreparedUri(
+                index = index,
+                unit = unit,
+                uri = Uri.fromFile(java.io.File(localPath!!)),
+                startPositionMs = startPositionMs,
+                fadeInForHeadset = fadeInForHeadset,
+                autoPlay = autoPlay,
+                restoredPlayLogState = restoredPlayLogState,
+                isNetdiskStream = false
+            )
+            return
+        }
+        // 未命中完整本地缓存：后台解析 WebDAV 在线流（仅在 NETDISK 来源允许）
+        serviceScope.launch {
+            val (freshLocalPath, resolvedSource) = withContext(Dispatchers.IO) {
+                val root = java.io.File(app.preferences.getSettings().rootDirPath)
+                val dbTrack = app.database.trackDao().getById(unit.trackId)
+                val diskPath = dbTrack?.localPath?.takeIf { path ->
+                    com.xunting.domain.library.LocalLibraryPolicy.isCompleteLocalFile(java.io.File(path), root)
+                }
+                if (diskPath != null) {
+                    return@withContext diskPath to null
+                }
+                if (unit.remotePath.isNullOrBlank()) {
+                    return@withContext null to null
+                }
+                app.openListProcessManager.ensureStarted()
+                val folder = app.database.folderDao().getById(unit.folderId)
+                val src = folder?.sourceId?.let { app.database.cloudSourceDao().getById(it) }
+                    ?: app.webDavClient.getDefaultSource()
+                dbTrack?.let { trackEntity ->
+                    if (LibrarySource.resolve(trackEntity.source, trackEntity.remotePath) == LibrarySource.NETDISK) {
                         app.downloadManager.enqueueTracks(
                             tracks = listOf(trackEntity),
                             priority = DownloadManager.PRIORITY_STREAM_PROMOTE,
                             sourceIdOverride = src?.id
                         )
                     }
-                    null to src
                 }
-                if (!freshLocalPath.isNullOrBlank()) {
-                    launchPreparedUri(
-                        index = index,
-                        unit = unit.copy(localPath = freshLocalPath),
-                        uri = Uri.fromFile(File(freshLocalPath)),
-                        startPositionMs = startPositionMs,
-                        fadeInForHeadset = fadeInForHeadset,
-                        autoPlay = autoPlay,
-                        restoredPlayLogState = restoredPlayLogState
-                    )
-                    return@launch
-                }
-                val remotePath = unit.remotePath
-                if (remotePath.isNullOrBlank()) {
-                    Log.w(TAG, "本地音频文件不存在且无网盘源，跳过: ${unit.title} ($localPath)")
-                    handleTrackFailure(unit, "文件不存在")
-                    return@launch
-                }
-                if (source == null) {
-                    handleTrackFailure(unit, "未配置 OpenList 网盘源")
-                    return@launch
-                }
-                val streamUrl = WebDavXmlParser.buildRequestUrl(source.baseUrl, remotePath)
-                val auth = app.webDavClient.buildAuthHeader(source)
-                okHttpDataSourceFactory.setDefaultRequestProperties(
-                    if (auth != null) mapOf("Authorization" to auth) else emptyMap()
-                )
+                null to src
+            }
+            // 用户已切歌/停止时丢弃迟到的解析结果，避免旧流重新占用播放器
+            if (queueUnits.getOrNull(index)?.trackId != unit.trackId) return@launch
+            if (!freshLocalPath.isNullOrBlank()) {
                 launchPreparedUri(
                     index = index,
-                    unit = unit,
-                    uri = Uri.parse(streamUrl),
+                    unit = unit.copy(localPath = freshLocalPath),
+                    uri = Uri.fromFile(java.io.File(freshLocalPath)),
                     startPositionMs = startPositionMs,
                     fadeInForHeadset = fadeInForHeadset,
                     autoPlay = autoPlay,
-                    restoredPlayLogState = restoredPlayLogState
+                    restoredPlayLogState = restoredPlayLogState,
+                    isNetdiskStream = false
                 )
+                return@launch
             }
-            return
+            val remotePath = unit.remotePath
+            if (remotePath.isNullOrBlank()) {
+                Log.w(TAG, "本地音频文件不存在且无网盘源，跳过: ${unit.title} ($localPath)")
+                handleTrackFailure(unit, "文件不存在", markCorrupted = false)
+                return@launch
+            }
+            if (resolvedSource == null) {
+                handleTrackFailure(unit, "未配置 OpenList 网盘源", markCorrupted = false)
+                return@launch
+            }
+            val streamUrl = WebDavXmlParser.buildRequestUrl(resolvedSource.baseUrl, remotePath)
+            val auth = app.webDavClient.buildAuthHeader(resolvedSource)
+            okHttpDataSourceFactory.setDefaultRequestProperties(
+                if (auth != null) mapOf("Authorization" to auth) else emptyMap()
+            )
+            launchPreparedUri(
+                index = index,
+                unit = unit,
+                uri = Uri.parse(streamUrl),
+                startPositionMs = startPositionMs,
+                fadeInForHeadset = fadeInForHeadset,
+                autoPlay = autoPlay,
+                restoredPlayLogState = restoredPlayLogState,
+                isNetdiskStream = true
+            )
         }
-
-        launchPreparedUri(
-            index = index,
-            unit = unit,
-            uri = Uri.fromFile(File(localPath!!)),
-            startPositionMs = startPositionMs,
-            fadeInForHeadset = fadeInForHeadset,
-            autoPlay = autoPlay,
-            restoredPlayLogState = restoredPlayLogState
-        )
     }
 
     private fun launchPreparedUri(
@@ -2150,9 +2246,18 @@ class XuntingPlaybackService : MediaSessionService() {
         startPositionMs: Long,
         fadeInForHeadset: Boolean,
         autoPlay: Boolean = true,
-        restoredPlayLogState: PlayLogSessionState? = null
+        restoredPlayLogState: PlayLogSessionState? = null,
+        isNetdiskStream: Boolean = false
     ) {
         currentIndex = index
+        if (isNetdiskStream) {
+            netdiskStallGuard.onUnitStarted(
+                unitKey = "${unit.sourceStepId}#$index#${unit.trackId}",
+                nowMs = SystemClock.elapsedRealtime()
+            )
+        } else {
+            netdiskStallGuard.reset()
+        }
         queueEndedStandby = false
         suppressPlayLogSnapshotPersist = false
         lastKnownPositionMs = startPositionMs.coerceAtLeast(0L)
@@ -2383,7 +2488,11 @@ class XuntingPlaybackService : MediaSessionService() {
             Log.e(TAG, "播放失败: ${unit?.title} (${error.errorCodeName})", error)
             if (unit == null) return
             val httpCode = CloudAuthErrorClassifier.extractHttpStatusCode(error)
-            val isOnlineUnit = unit.localPath.isNullOrBlank() || !File(unit.localPath).exists()
+            val isOnlineUnit = unit.resolvedSource() == LibrarySource.NETDISK &&
+                !com.xunting.domain.library.LocalLibraryPolicy.isCompleteLocalFile(
+                    unit.localPath?.let { java.io.File(it) },
+                    cachedRootDir
+                )
             val fileError = isTrackFileError(error)
             val unitKey = "${unit.sourceStepId}#$currentIndex#${unit.trackId}"
             // 非文件损坏错误（如长暂停 TCP 断流、302 直链过期 403/401、网络抖动或内核瞬时异常）：
@@ -2556,6 +2665,37 @@ class XuntingPlaybackService : MediaSessionService() {
         }
     }
 
+    private fun netdiskStallGuardActive(): Boolean = true
+
+    /**
+     * 用户暂停/切歌/停止时立即打断正在进行/缓冲中的网盘直连请求：
+     * - 仅在线流处于缓冲/未就绪态时执行 stop()，强制取消 Media3 底层 OkHttp 请求；
+     * - 已 READY 暂停仍沿用原 pause 语义，避免误触发重新加载。
+     */
+    private fun interruptNetdiskBufferingIfNeeded() {
+        val unit = queueUnits.getOrNull(currentIndex) ?: return
+        if (unit.resolvedSource() != LibrarySource.NETDISK) return
+        val buffering = player.playbackState == Player.STATE_BUFFERING ||
+            (!player.isPlaying && player.playWhenReady &&
+                player.playbackState != Player.STATE_READY &&
+                player.playbackState != Player.STATE_ENDED)
+        if (!buffering) return
+        val pos = runCatching { player.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
+        if (pos > 0L) lastKnownPositionMs = maxOf(lastKnownPositionMs, pos)
+        runCatching { player.stop() }
+        netdiskStallGuard.reset()
+        streamReconnectGuard.reset()
+    }
+
+    /** 网盘在线流 15 秒无缓冲进展熔断：强停加载并跳过/结束，保证播放页退出加载态 */
+    private fun abortNetdiskStreamOnStall(unit: CompiledPlayUnit) {
+        Log.w(TAG, "网盘在线流连续无缓冲进展，触发 15 秒停滞熔断: ${unit.title}")
+        netdiskStallGuard.reset()
+        streamReconnectGuard.reset()
+        runCatching { player.stop() }
+        handleTrackFailure(unit, "网盘缓冲超时", markCorrupted = false)
+    }
+
     /**
      * 跳过出错曲目（连续失败达到上限则熔断停止）。markCorrupted 为 true 时才把曲目标为「疑似损坏」，
      * 与文件无关的错误只跳过、不标记，避免曲目被后续课表永久剔除
@@ -2595,6 +2735,28 @@ class XuntingPlaybackService : MediaSessionService() {
         monitorJob = serviceScope.launch {
             while (isActive) {
                 delay(250L)
+                val nowElapsed = SystemClock.elapsedRealtime()
+                // 网盘在线流 15 秒无缓冲进展熔断：立即停止加载并报错释放播控页
+                val streamUnit = queueUnits.getOrNull(currentIndex)?.takeIf {
+                    it.resolvedSource() == LibrarySource.NETDISK && netdiskStallGuardActive()
+                }
+                if (streamUnit != null) {
+                    val pos = runCatching { player.currentPosition }.getOrDefault(0L).coerceAtLeast(0L)
+                    val buffered = runCatching { player.bufferedPosition }.getOrDefault(pos).coerceAtLeast(0L)
+                    val progress = maxOf(pos, buffered)
+                    netdiskStallGuard.onProgressSample(
+                        nowMs = nowElapsed,
+                        progressPositionMs = progress,
+                        isReady = player.playbackState == Player.STATE_READY
+                    )
+                    if (netdiskStallGuard.shouldAbort(
+                            nowMs = nowElapsed,
+                            isWaitingForBuffer = player.playbackState == Player.STATE_BUFFERING
+                        )
+                    ) {
+                        abortNetdiskStreamOnStall(streamUnit)
+                    }
+                }
                 if (player.isPlaying && currentIndex in queueUnits.indices) {
                     val nowElapsed = SystemClock.elapsedRealtime()
                     val delta = (nowElapsed - lastTickElapsedMs).coerceIn(0L, 1_000L)
@@ -2761,6 +2923,7 @@ class XuntingPlaybackService : MediaSessionService() {
 
     private fun finishQueueAndStop(clearContinueDaily: Boolean = true, resetToStartStandby: Boolean = false) {
         userManuallyPaused = true
+        netdiskStallGuard.reset()
         wasPlayingBeforeRouteSwitch = false
         seamlessResumeJob?.cancel()
         seamlessResumeJob = null
@@ -2834,20 +2997,27 @@ class XuntingPlaybackService : MediaSessionService() {
     private fun prepareQueueStartStandby() {
         val unit = queueUnits.getOrNull(0) ?: return
         val localPath = unit.localPath
-        if (!localPath.isNullOrBlank()) {
-            val localFile = File(localPath)
-            if (localFile.exists()) {
-                // 本地文件存在：主线程同步构造 MediaItem 装入，无需切协程
-                installQueueStartStandbyMediaItem(unit, Uri.fromFile(localFile))
-                return
-            }
+        val rootDir = cachedRootDir
+        val localComplete = com.xunting.domain.library.LocalLibraryPolicy.isCompleteLocalFile(
+            localPath?.takeIf { it.isNotBlank() }?.let { java.io.File(it) },
+            rootDir
+        )
+        if (localComplete) {
+            installQueueStartStandbyMediaItem(unit, Uri.fromFile(java.io.File(localPath!!)))
+            return
         }
-        // 仅在线流：后台解析最新 URI 与认证头，完成后再次校验仍处于待命态才装入
+        if (unit.resolvedSource() == LibrarySource.LOCAL) {
+            // LOCAL 来源缺本地文件时绝不回源网盘
+            return
+        }
+        // 仅 NETDISK 在线流：后台解析最新 URI 与认证头，完成后再次校验仍处于待命态才装入
         serviceScope.launch {
             val resolved = withContext(Dispatchers.IO) {
                 runCatching {
                     val dbTrack = app.database.trackDao().getById(unit.trackId)
-                    val diskPath = dbTrack?.localPath?.takeIf { it.isNotBlank() && File(it).exists() }
+                    val diskPath = dbTrack?.localPath?.takeIf {
+                        com.xunting.domain.library.LocalLibraryPolicy.isCompleteLocalFile(java.io.File(it), rootDir)
+                    }
                     if (!diskPath.isNullOrBlank()) {
                         StandbyResolvedSource(Uri.fromFile(File(diskPath)), null)
                     } else {
@@ -3072,7 +3242,7 @@ class XuntingPlaybackService : MediaSessionService() {
         if (!unit.advanceFolderResume) return
         val pos = player.currentPosition.coerceAtLeast(0L)
         serviceScope.launch(Dispatchers.IO) {
-            val tracks = app.database.trackDao().getByFolder(unit.folderId)
+            val tracks = app.database.trackDao().getByFolderAndSource(unit.folderId, unit.resolvedSource())
             val idx = tracks.indexOfFirst { it.id == unit.trackId }
             if (idx >= 0) {
                 app.database.folderDao().updateResumePoint(unit.folderId, idx, pos)
@@ -3085,7 +3255,9 @@ class XuntingPlaybackService : MediaSessionService() {
 
     private fun advanceFolderResumePointAsync(folderId: Long, finishedTrackId: Long) {
         serviceScope.launch(Dispatchers.IO) {
-            val tracks = app.database.trackDao().getByFolder(folderId)
+            val finishedUnit = queueUnits.getOrNull(currentIndex)
+            val source = finishedUnit?.resolvedSource() ?: LibrarySource.LOCAL
+            val tracks = app.database.trackDao().getByFolderAndSource(folderId, source)
             if (tracks.isEmpty()) return@launch
             val finishedIdx = tracks.indexOfFirst { it.id == finishedTrackId }
             if (finishedIdx >= 0) {
@@ -3100,6 +3272,7 @@ class XuntingPlaybackService : MediaSessionService() {
     private fun observeSettingsAndAudioOutput() {
         serviceScope.launch {
             app.preferences.settingsFlow.collectLatest { settings ->
+                cachedRootDir = java.io.File(settings.rootDirPath)
                 cachedSoftStopMaxOvertimeMin = settings.softStopMaxOvertimeMin
                 lockScreenPlayerEnabled = settings.lockScreenPlayerEnabled
                 btSpeakerContinueOnDisconnect = settings.btSpeakerContinueOnDisconnect

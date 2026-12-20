@@ -135,11 +135,15 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
      * - 仅当前步骤独享 → 原地更新并重置进度
      * 返回最终生效的 planId。
      */
-    suspend fun changeStepSource(stepId: Long, newSourceUri: String): Long? = db.withTransaction {
+    suspend fun changeStepSource(
+        stepId: Long,
+        newSourceUri: String,
+        newSource: String? = null
+    ): Long? = db.withTransaction {
         val step = db.scheduleStepDao().getById(stepId) ?: return@withTransaction null
         val plan = db.listeningPlanDao().getById(step.planId) ?: return@withTransaction null
         val refCount = db.listeningPlanDao().countReferences(plan.id)
-        val change = PlanBinding.sourceChange(plan, refCount, newSourceUri)
+        val change = PlanBinding.sourceChange(plan, refCount, newSourceUri, newSource)
         when (change.action) {
             SourceChangeAction.REBIND_NEW_PLAN -> {
                 val newId = db.listeningPlanDao().insert(change.newPlan!!)
@@ -162,6 +166,7 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
         val contentChanged = old.playMode != applied.playMode ||
             old.cursorIndex != applied.cursorIndex ||
             old.sourceUri != applied.sourceUri ||
+            old.source != applied.source ||
             old.targetType != applied.targetType ||
             old.rangeStart != applied.rangeStart ||
             old.rangeEnd != applied.rangeEnd ||
@@ -203,11 +208,17 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
     }
 
     /** 更换计划目录：内容选择与进度全部重置，返回更新后的计划 */
-    suspend fun changePlanSource(planId: Long, sourceUri: String): ListeningPlanEntity? =
+    suspend fun changePlanSource(
+        planId: Long,
+        sourceUri: String,
+        newSource: String? = null
+    ): ListeningPlanEntity? =
         db.withTransaction {
             val plan = db.listeningPlanDao().getById(planId) ?: return@withTransaction null
             val updated = plan.copy(
                 sourceUri = sourceUri.trim('/'),
+                source = newSource?.let { com.xunting.data.model.LibrarySource.normalize(it) }
+                    ?: com.xunting.data.model.LibrarySource.normalize(plan.source),
                 targetType = TargetType.FOLDER,
                 rangeStart = null,
                 rangeEnd = null,

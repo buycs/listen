@@ -14,14 +14,18 @@ import com.xunting.data.db.StepStopType
 import com.xunting.data.db.ListeningPlanEntity
 import com.xunting.data.db.PlaybackMode
 import com.xunting.data.db.TargetType
+import com.xunting.data.db.DownloadStatus
 import com.xunting.data.db.TrackEntity
 import com.xunting.data.db.XuntingDatabase
 import com.xunting.data.model.ChildRole
 import com.xunting.data.model.ChildRolePolicy
+import com.xunting.data.model.LibrarySource
 import com.xunting.data.prefs.XuntingPreferences
 import com.xunting.data.scanner.LocalMediaScanner
 import com.xunting.domain.compiler.PlanModeParams
 import com.xunting.domain.deletion.LocalMediaDeletionRepository
+import com.xunting.domain.library.LocalLibraryRepository
+import com.xunting.domain.library.NetdiskCachePolicy
 import com.xunting.domain.library.visibleLocalFolderIds
 import com.xunting.domain.schedule.ListeningPlanRepository
 import com.xunting.domain.schedule.PlanBinding
@@ -29,7 +33,9 @@ import com.xunting.domain.schedule.ScheduleControlRepository
 import com.xunting.media.PlaybackHub
 import com.xunting.media.XuntingPlaybackService
 import com.xunting.sync.CacheLruEvictor
+import com.xunting.sync.CloudCachePlanner
 import com.xunting.sync.DownloadManager
+import com.xunting.sync.toDto
 import com.xunting.sync.WebDavClient
 import com.xunting.sync.WebDavEntry
 import com.xunting.sync.WebDavXmlParser
@@ -63,14 +69,16 @@ import java.time.ZoneId
 data class LocalDirListingDto(
     val parentFolder: FolderEntity?,
     val folders: List<FolderEntity>,
-    val tracks: List<TrackEntity>
+    val tracks: List<TrackEntity>,
+    val source: String = LibrarySource.LOCAL
 )
 
 /** 计划编辑器用：某目录下的全部曲目（含未下载的网盘曲目） */
 @Serializable
 data class FolderTracksDto(
     val folderId: Long,
-    val tracks: List<TrackEntity>
+    val tracks: List<TrackEntity>,
+    val source: String = LibrarySource.LOCAL
 )
 
 @Serializable
@@ -323,6 +331,7 @@ class RemoteCommandRouter(
     private val prefs: XuntingPreferences,
     private val scanner: LocalMediaScanner,
     private val localMediaDeletionRepository: LocalMediaDeletionRepository,
+    private val localLibraryRepository: LocalLibraryRepository,
     private val telemetryBuilder: DeviceTelemetryBuilder,
     private val deviceEnvironmentDetector: DeviceEnvironmentDetector,
     private val webDavClient: WebDavClient,
@@ -362,14 +371,42 @@ class RemoteCommandRouter(
                 // ===== 播控类 =====
                 "PLAY_TRACK" -> {
                     val trackId = p?.long("trackId") ?: error("缺少 trackId")
-                    withPlaybackService { it.playTrack(trackId) }
+                    val source = p?.str("source")?.takeIf { it.isNotBlank() }
+                        ?.let { LibrarySource.normalize(it) }
+                    withPlaybackService { it.playTrack(trackId, source) }
                     onStateMutated(false)
                     null
                 }
                 "PLAY_FOLDER" -> {
                     val folderId = p?.long("folderId") ?: error("缺少 folderId")
                     val startIndex = p.int("startIndex")
-                    withPlaybackService { it.playFolder(folderId, startIndex) }
+                    val requestedSource = p?.str("source")?.takeIf { it.isNotBlank() }
+                        ?.let { LibrarySource.normalize(it) }
+                    val folderSource = withContext(Dispatchers.IO) {
+                        val folder = db.folderDao().getById(folderId) ?: error("目录不存在")
+                        val actualSource = LibrarySource.normalize(folder.source)
+                        if (requestedSource != null && requestedSource != actualSource) {
+                            error("来源不匹配，已阻止跨库播放")
+                        }
+                        val root = File(prefs.getSettings().rootDirPath)
+                        val rawTracks = db.trackDao().getByFolderAndSource(folderId, actualSource)
+                        val playable = if (actualSource == LibrarySource.LOCAL) {
+                            rawTracks.filter {
+                                com.xunting.domain.library.LocalLibraryPolicy.isPlayableLocalTrack(it, root)
+                            }
+                        } else {
+                            com.xunting.domain.library.LocalLibraryPolicy.filterNetdiskTracks(rawTracks)
+                        }
+                        if (playable.isEmpty()) {
+                            if (actualSource == LibrarySource.NETDISK) {
+                                error("该目录下暂无直属音视频，请进入子目录操作")
+                            } else {
+                                error("该目录下暂无音频")
+                            }
+                        }
+                        actualSource
+                    }
+                    withPlaybackService { it.playFolder(folderId, startIndex, folderSource) }
                     onStateMutated(false)
                     null
                 }
@@ -899,15 +936,34 @@ class RemoteCommandRouter(
                     val planId = p?.long("planId") ?: error("缺少 planId")
                     val stepId = p?.long("stepId") ?: 0L
                     val sourceUri = p?.str("sourceUri")?.trim() ?: error("缺少 sourceUri")
+                    val requestedSource = p?.str("source")?.takeIf { it.isNotBlank() }
+                        ?.let { LibrarySource.normalize(it) }
                     val targetPlanId = withContext(Dispatchers.IO) {
-                        val folder = db.folderDao().getByRelativePath(sourceUri.trim('/'))
+                        val folder = findFolderForSource(sourceUri, requestedSource)
                             ?: error("目录不存在")
+                        val folderSource = LibrarySource.normalize(folder.source)
+                        val root = File(prefs.getSettings().rootDirPath)
+                        val rawTracks = db.trackDao().getByFolderAndSource(folder.id, folderSource)
+                        val playable = if (folderSource == LibrarySource.LOCAL) {
+                            rawTracks.filter {
+                                com.xunting.domain.library.LocalLibraryPolicy.isPlayableLocalTrack(it, root)
+                            }
+                        } else {
+                            com.xunting.domain.library.LocalLibraryPolicy.filterNetdiskTracks(rawTracks)
+                        }
+                        if (playable.isEmpty()) {
+                            if (folderSource == LibrarySource.NETDISK) {
+                                error("该目录下暂无直属音视频，请进入子目录操作")
+                            } else {
+                                error("该目录下暂无音频")
+                            }
+                        }
                         val repository = ListeningPlanRepository(db)
                         val effectiveId = if (stepId > 0L) {
-                            repository.changeStepSource(stepId, folder.relativePath)
+                            repository.changeStepSource(stepId, folder.relativePath, folderSource)
                                 ?: error("步骤或计划不存在")
                         } else {
-                            repository.changePlanSource(planId, folder.relativePath)
+                            repository.changePlanSource(planId, folder.relativePath, folderSource)
                                 ?: error("计划不存在")
                             planId
                         }
@@ -965,11 +1021,32 @@ class RemoteCommandRouter(
                         else -> null
                     }
                     val planId = withContext(Dispatchers.IO) {
-                        val folder = db.folderDao().getByRelativePath(sourceUri.trim('/')) ?: error("目录不存在")
+                        val requestedSource = p?.str("source")?.takeIf { it.isNotBlank() }
+                            ?.let { LibrarySource.normalize(it) }
+                        val folder = findFolderForSource(sourceUri, requestedSource)
+                            ?: error("目录不存在")
+                        val folderSource = LibrarySource.normalize(folder.source)
+                        val root = File(prefs.getSettings().rootDirPath)
+                        val rawTracks = db.trackDao().getByFolderAndSource(folder.id, folderSource)
+                        val playable = if (folderSource == LibrarySource.LOCAL) {
+                            rawTracks.filter {
+                                com.xunting.domain.library.LocalLibraryPolicy.isPlayableLocalTrack(it, root)
+                            }
+                        } else {
+                            com.xunting.domain.library.LocalLibraryPolicy.filterNetdiskTracks(rawTracks)
+                        }
+                        if (playable.isEmpty()) {
+                            if (folderSource == LibrarySource.NETDISK) {
+                                error("该目录下暂无直属音视频，请进入子目录操作")
+                            } else {
+                                error("该目录下暂无音频")
+                            }
+                        }
                         db.listeningPlanDao().insert(
                             ListeningPlanEntity(
                                 name = name.ifBlank { folder.name },
                                 sourceUri = folder.relativePath,
+                                source = folderSource,
                                 playMode = p?.str("playMode") ?: PlaybackMode.ALL,
                                 windowSize = (p?.int("windowSize") ?: 3).coerceAtLeast(1),
                                 stepSize = (p?.int("stepSize") ?: 1).coerceAtLeast(1),
@@ -989,10 +1066,13 @@ class RemoteCommandRouter(
                     val planId = p?.long("planId") ?: error("缺少 planId")
                     val list = withContext(Dispatchers.IO) {
                         val plan = db.listeningPlanDao().getById(planId) ?: error("计划不存在")
-                        val folder = db.folderDao().getByRelativePath(plan.sourceUri.trim('/'))
-                            ?: error("目录不存在")
+                        val planSource = LibrarySource.normalize(plan.source)
+                        val folder = db.folderDao().getBySourceAndRelativePath(
+                            planSource,
+                            plan.sourceUri.trim('/')
+                        ) ?: error("目录不存在")
                         com.xunting.domain.compiler.PlanTrackSelection
-                            .playable(db.trackDao().getByFolder(folder.id))
+                            .playable(db.trackDao().getByFolderAndSource(folder.id, planSource))
                             .mapIndexed { index, track ->
                                 com.xunting.remote.PlanTrackDto(
                                     id = track.id,
@@ -1006,9 +1086,18 @@ class RemoteCommandRouter(
                 }
 
                 "LIST_PLAN_FOLDERS" -> {
-                    val albums = withContext(Dispatchers.IO) { db.folderDao().getAllAlbums() }
+                    val albums = withContext(Dispatchers.IO) {
+                        db.folderDao().getBySource(LibrarySource.LOCAL).filter { it.isAlbum == 1 }
+                    }
                     json.encodeToJsonElement(
-                        albums.map { mapOf("id" to it.id.toString(), "path" to it.relativePath, "name" to it.name) }
+                        albums.map {
+                            mapOf(
+                                "id" to it.id.toString(),
+                                "path" to it.relativePath,
+                                "name" to it.name,
+                                "source" to LibrarySource.LOCAL
+                            )
+                        }
                     )
                 }
                 "SET_FOLDER_SPEED" -> {
@@ -1025,29 +1114,28 @@ class RemoteCommandRouter(
                 "LIST_LOCAL_DIR" -> {
                     val parentId = p?.long("parentId")?.takeIf { it > 0L }
                     val listing = withContext(Dispatchers.IO) {
-                        val allFolders = db.folderDao().getAllFolders()
-                        val parent = parentId?.let { id -> allFolders.firstOrNull { it.id == id } }
-                        // 只显示真正有本地文件的目录与曲目：纯网盘镜像条目不出现在本地目录，
-                        // 这样删掉本地缓存后目录会自动消失，而不是留下一个空壳
-                        val visibleIds = visibleLocalFolderIds(
-                            folders = allFolders,
-                            folderIdsWithLocalTracks = db.trackDao().getFolderIdsWithLocalFiles().toSet()
+                        val data = localLibraryRepository.listDirectory(parentId)
+                        LocalDirListingDto(
+                            parentFolder = data.parent,
+                            folders = data.folders,
+                            tracks = data.tracks,
+                            source = LibrarySource.LOCAL
                         )
-                        val children = allFolders.filter { it.parentId == parentId && it.id in visibleIds }
-                        val tracks = if (parentId != null) {
-                            db.trackDao().getByFolder(parentId).filter { !it.localPath.isNullOrBlank() }
-                        } else {
-                            emptyList()
-                        }
-                        LocalDirListingDto(parent, children, tracks)
                     }
                     json.encodeToJsonElement(listing)
                 }
-                // 计划编辑器用：返回目录下的全部曲目（含未下载的网盘曲目），不做本地目录过滤
+                // 计划编辑器用：返回目录下的指定来源全部曲目（LOCAL 纯本地；NETDISK 含未下载网盘曲目）
                 "LIST_FOLDER_TRACKS" -> {
                     val folderId = p?.long("folderId") ?: error("缺少 folderId")
-                    val tracks = withContext(Dispatchers.IO) { db.trackDao().getByFolder(folderId) }
-                    json.encodeToJsonElement(FolderTracksDto(folderId = folderId, tracks = tracks))
+                    val folder = withContext(Dispatchers.IO) { db.folderDao().getById(folderId) }
+                        ?: error("目录不存在")
+                    val requestedSource = p?.str("source")?.takeIf { it.isNotBlank() }
+                        ?.let { LibrarySource.normalize(it) }
+                    val source = requestedSource ?: LibrarySource.normalize(folder.source)
+                    val tracks = withContext(Dispatchers.IO) {
+                        db.trackDao().getByFolderAndSource(folderId, source)
+                    }
+                    json.encodeToJsonElement(FolderTracksDto(folderId = folderId, tracks = tracks, source = source))
                 }
                 "SCAN_LOCAL_DIR" -> {
                     val res = scanner.scanRoot(settings.rootDirPath)
@@ -1087,6 +1175,26 @@ class RemoteCommandRouter(
                     val folderId = p?.long("folderId") ?: error("缺少 folderId")
                     val result = withContext(Dispatchers.IO) {
                         localMediaDeletionRepository.deleteFolder(folderId)
+                    }
+                    onStateMutated(true)
+                    json.encodeToJsonElement(result)
+                }
+                "PREVIEW_DELETE_LOCAL_PATH" -> {
+                    val rawPath = p?.str("path")?.takeIf { it.isNotBlank() }
+                        ?: error("缺少 path")
+                    val preview = withContext(Dispatchers.IO) {
+                        localMediaDeletionRepository.previewPath(rawPath)
+                    } ?: error("目标不存在或路径非法")
+                    json.encodeToJsonElement(preview)
+                }
+                "DELETE_LOCAL_PATH" -> {
+                    val rawPath = p?.str("path")?.takeIf { it.isNotBlank() }
+                        ?: error("缺少 path")
+                    val result = withContext(Dispatchers.IO) {
+                        localMediaDeletionRepository.deletePath(rawPath)
+                    }
+                    if (!result.success && result.deletedFiles == 0) {
+                        error(result.errors.firstOrNull() ?: "删除失败")
                     }
                     onStateMutated(true)
                     json.encodeToJsonElement(result)
@@ -1140,6 +1248,30 @@ class RemoteCommandRouter(
                     val entries = webDavClient.listDirectory(source, remotePath)
                     json.encodeToJsonElement(CloudDirListingDto(source, remotePath, entries))
                 }
+                "GET_NETDISK_CACHE_STATUS" -> {
+                    val single = p?.str("remotePath")?.takeIf { it.isNotBlank() }
+                    val multi = p?.get("remotePaths")?.jsonArray
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                        ?.filter { it.isNotBlank() }
+                        .orEmpty()
+                    val paths = (if (single != null) listOf(single) else multi).distinct()
+                    val statuses = withContext(Dispatchers.IO) {
+                        val root = File(prefs.getSettings().rootDirPath)
+                        paths.associateWith { raw ->
+                            val normalized = WebDavXmlParser.normalizeRemotePath(raw)
+                            val track = db.trackDao().getBySourceAndRemotePath(
+                                LibrarySource.NETDISK,
+                                normalized
+                            )
+                            NetdiskCachePolicy.isLocallyCached(root, normalized, track)
+                        }
+                    }
+                    if (single != null) {
+                        json.encodeToJsonElement(mapOf("remotePath" to single, "cached" to (statuses[single] ?: false)))
+                    } else {
+                        json.encodeToJsonElement(mapOf("statuses" to statuses))
+                    }
+                }
                 "SYNC_CLOUD_PLAN_FOLDER" -> {
                     val remotePath = p?.str("remotePath") ?: error("缺少 remotePath")
                     val source = withContext(Dispatchers.IO) { webDavClient.getDefaultSource() }
@@ -1151,6 +1283,7 @@ class RemoteCommandRouter(
                             put("folderPath", folder?.relativePath ?: "")
                             put("folderName", folder?.name ?: "")
                             put("folderId", folder?.id ?: 0L)
+                            put("source", LibrarySource.NETDISK)
                         }
                     )
                 }
@@ -1169,9 +1302,76 @@ class RemoteCommandRouter(
                         fileSize = fileSize
                     )
                     val track = webDavClient.syncSingleCloudFileToDb(source, entry)
-                    withPlaybackService { it.playTrack(track.id) }
+                    withPlaybackService { it.playTrack(track.id, source = LibrarySource.NETDISK) }
                     onStateMutated(true)
-                    json.encodeToJsonElement(mapOf("trackId" to track.id))
+                    json.encodeToJsonElement(mapOf("trackId" to track.id, "source" to LibrarySource.NETDISK))
+                }
+                "PLAY_CLOUD_DIR" -> {
+                    val sourceId = p?.long("sourceId")
+                    val remotePath = WebDavXmlParser.normalizeRemotePath(p?.str("remotePath") ?: error("缺少 remotePath"))
+                    val source = withContext(Dispatchers.IO) {
+                        sourceId?.let { db.cloudSourceDao().getById(it) } ?: webDavClient.getDefaultSource()
+                    } ?: error("未找到 OpenList 网盘源")
+                    val tracks = withContext(Dispatchers.IO) {
+                        webDavClient.syncCloudFolderToDb(source, remotePath, recursive = false)
+                    }
+                    val playable = tracks.filter {
+                        com.xunting.domain.library.LocalLibraryPolicy.isPlayableNetdiskTrack(it)
+                    }
+                    if (playable.isEmpty()) error("该目录下暂无直属音视频，请进入子目录操作")
+                    val folderId = playable.first().folderId
+                    withPlaybackService {
+                        it.playFolder(folderId, source = LibrarySource.NETDISK)
+                    }
+                    onStateMutated(false)
+                    json.encodeToJsonElement(
+                        mapOf(
+                            "folderId" to folderId,
+                            "source" to LibrarySource.NETDISK,
+                            "trackCount" to playable.size
+                        )
+                    )
+                }
+                "PREVIEW_CACHE_CLOUD_DIR" -> {
+                    val sourceId = p?.long("sourceId")
+                    val remotePath = WebDavXmlParser.normalizeRemotePath(
+                        p?.str("remotePath") ?: error("缺少 remotePath")
+                    )
+                    val source = withContext(Dispatchers.IO) {
+                        sourceId?.let { db.cloudSourceDao().getById(it) } ?: webDavClient.getDefaultSource()
+                    } ?: error("未找到已配置的 OpenList 网盘源")
+                    val preview = withContext(Dispatchers.IO) {
+                        downloadManager.previewCloudCacheDir(
+                            source = source,
+                            remotePath = remotePath,
+                            maxDepth = p?.int("maxDepth"),
+                            maxFiles = p?.int("maxFiles")
+                        )
+                    }
+                    json.encodeToJsonElement(preview)
+                }
+                "CACHE_CLOUD_DIR" -> {
+                    val sourceId = p?.long("sourceId")
+                    val remotePath = WebDavXmlParser.normalizeRemotePath(
+                        p?.str("remotePath") ?: error("缺少 remotePath")
+                    )
+                    val recursive = p?.bool("recursive") ?: true
+                    val maxDepth = p?.int("maxDepth") ?: CloudCachePlanner.HARD_MAX_DEPTH
+                    val maxFiles = p?.int("maxFiles") ?: CloudCachePlanner.HARD_MAX_FILES
+                    val source = withContext(Dispatchers.IO) {
+                        sourceId?.let { db.cloudSourceDao().getById(it) } ?: webDavClient.getDefaultSource()
+                    } ?: error("未找到已配置的 OpenList 网盘源")
+                    val result = withContext(Dispatchers.IO) {
+                        downloadManager.cacheCloudDir(
+                            source = source,
+                            remotePath = remotePath,
+                            recursive = recursive,
+                            maxDepth = maxDepth,
+                            maxFiles = maxFiles
+                        )
+                    }
+                    onStateMutated(true)
+                    json.encodeToJsonElement(result)
                 }
                 "ENQUEUE_DOWNLOAD" -> {
                     val dto = json.decodeFromJsonElement<EnqueueDownloadPayload>(
@@ -1181,47 +1381,108 @@ class RemoteCommandRouter(
                         dto.sourceId?.let { db.cloudSourceDao().getById(it) } ?: webDavClient.getDefaultSource()
                     } ?: error("未找到 OpenList 网盘源")
 
-                    val tracksToQueue = mutableListOf<TrackEntity>()
-                    var primaryFolderId: Long? = null
-                    if (!dto.remoteDirPath.isNullOrBlank()) {
-                        val synced = webDavClient.syncCloudFolderToDb(source, dto.remoteDirPath, recursive = dto.recursive)
-                        tracksToQueue.addAll(synced)
-                        primaryFolderId = synced.firstOrNull()?.folderId
-                            ?: db.folderDao().getByRelativePath(dto.remoteDirPath.trim('/'))?.id
-                    }
-                    for (entry in dto.entries) {
-                        if (entry.isDirectory) {
-                            val synced = webDavClient.syncCloudFolderToDb(source, entry.remotePath, recursive = dto.recursive)
-                            tracksToQueue.addAll(synced)
-                            if (primaryFolderId == null) {
-                                primaryFolderId = synced.firstOrNull()?.folderId
-                                    ?: db.folderDao().getByRelativePath(entry.remotePath.trim('/'))?.id
-                            }
-                        } else {
-                            val t = webDavClient.syncSingleCloudFileToDb(source, entry)
-                            tracksToQueue.add(t)
-                            if (primaryFolderId == null) primaryFolderId = t.folderId
+                    val recursiveDirs = buildList {
+                        dto.remoteDirPath?.takeIf { it.isNotBlank() }?.let {
+                            add(WebDavXmlParser.normalizeRemotePath(it))
                         }
-                    }
-                    val enqueued = if (dto.syncOnly) 0 else {
-                        downloadManager.enqueueTracks(
-                            tracks = tracksToQueue.distinctBy { it.id },
-                            priority = DownloadManager.PRIORITY_MANUAL,
-                            sourceIdOverride = source.id
+                        dto.entries.filter { it.isDirectory }.forEach {
+                            add(WebDavXmlParser.normalizeRemotePath(it.remotePath))
+                        }
+                    }.distinct()
+                    if (dto.recursive && !dto.syncOnly && recursiveDirs.isNotEmpty() &&
+                        dto.entries.all { it.isDirectory }
+                    ) {
+                        // 兼容旧 ENQUEUE_DOWNLOAD 递归参数：统一收口到受控递归上限（3 层 / 200 文件）
+                        var scannedTotal = 0
+                        var skippedTotal = 0
+                        var pendingTotal = 0
+                        var enqueuedTotal = 0
+                        val messages = mutableListOf<String>()
+                        for (dirPath in recursiveDirs) {
+                            val res = withContext(Dispatchers.IO) {
+                                downloadManager.cacheCloudDir(
+                                    source = source,
+                                    remotePath = dirPath,
+                                    recursive = true,
+                                    maxDepth = CloudCachePlanner.HARD_MAX_DEPTH,
+                                    maxFiles = CloudCachePlanner.HARD_MAX_FILES
+                                )
+                            }
+                            scannedTotal += res.scannedMediaFiles
+                            skippedTotal += res.alreadyCachedCount
+                            pendingTotal += res.pendingCount
+                            enqueuedTotal += res.enqueuedCount
+                            if (res.message.isNotBlank()) messages.add(res.message)
+                        }
+                        val primaryDir = recursiveDirs.first()
+                        val primaryFolderId = db.folderDao().getBySourceAndRelativePath(
+                            LibrarySource.NETDISK,
+                            primaryDir.trim('/')
+                        )?.id
+                        val folderPath = primaryFolderId
+                            ?.let { db.folderDao().getById(it)?.relativePath }
+                            .orEmpty()
+                        onStateMutated(true)
+                        json.encodeToJsonElement(
+                            buildJsonObject {
+                                put("syncedCount", scannedTotal)
+                                put("enqueuedCount", enqueuedTotal)
+                                put("alreadyCachedCount", skippedTotal)
+                                put("pendingCount", pendingTotal)
+                                put("folderId", primaryFolderId ?: 0L)
+                                put("folderPath", folderPath)
+                                put("message", messages.distinct().joinToString("；"))
+                            }
+                        )
+                    } else {
+                        val tracksToQueue = mutableListOf<TrackEntity>()
+                        var primaryFolderId: Long? = null
+                        if (!dto.remoteDirPath.isNullOrBlank()) {
+                            val synced = webDavClient.syncCloudFolderToDb(source, dto.remoteDirPath, recursive = false)
+                            tracksToQueue.addAll(synced)
+                            primaryFolderId = synced.firstOrNull()?.folderId
+                                ?: db.folderDao().getBySourceAndRelativePath(
+                                    LibrarySource.NETDISK,
+                                    dto.remoteDirPath.trim('/')
+                                )?.id
+                        }
+                        for (entry in dto.entries) {
+                            if (entry.isDirectory) {
+                                val synced = webDavClient.syncCloudFolderToDb(source, entry.remotePath, recursive = false)
+                                tracksToQueue.addAll(synced)
+                                if (primaryFolderId == null) {
+                                    primaryFolderId = synced.firstOrNull()?.folderId
+                                        ?: db.folderDao().getBySourceAndRelativePath(
+                                            LibrarySource.NETDISK,
+                                            entry.remotePath.trim('/')
+                                        )?.id
+                                }
+                            } else {
+                                val t = webDavClient.syncSingleCloudFileToDb(source, entry)
+                                tracksToQueue.add(t)
+                                if (primaryFolderId == null) primaryFolderId = t.folderId
+                            }
+                        }
+                        val enqueued = if (dto.syncOnly) 0 else {
+                            downloadManager.enqueueTracks(
+                                tracks = tracksToQueue.distinctBy { it.id },
+                                priority = DownloadManager.PRIORITY_MANUAL,
+                                sourceIdOverride = source.id
+                            )
+                        }
+                        val folderPath = primaryFolderId
+                            ?.let { db.folderDao().getById(it)?.relativePath }
+                            .orEmpty()
+                        onStateMutated(true)
+                        json.encodeToJsonElement(
+                            buildJsonObject {
+                                put("syncedCount", tracksToQueue.size)
+                                put("enqueuedCount", enqueued)
+                                put("folderId", primaryFolderId ?: 0L)
+                                put("folderPath", folderPath)
+                            }
                         )
                     }
-                    val folderPath = primaryFolderId
-                        ?.let { db.folderDao().getById(it)?.relativePath }
-                        .orEmpty()
-                    onStateMutated(true)
-                    json.encodeToJsonElement(
-                        buildJsonObject {
-                            put("syncedCount", tracksToQueue.size)
-                            put("enqueuedCount", enqueued)
-                            put("folderId", primaryFolderId ?: 0L)
-                            put("folderPath", folderPath)
-                        }
-                    )
                 }
                 "PACK_SCHEDULE_OFFLINE" -> {
                     val slotId = p?.long("slotId") ?: error("缺少 slotId")
@@ -1230,8 +1491,45 @@ class RemoteCommandRouter(
                     json.encodeToJsonElement(mapOf("enqueuedCount" to queued))
                 }
                 "LIST_DOWNLOADS" -> {
-                    val tasks = withContext(Dispatchers.IO) { db.downloadTaskDao().getAll() }
+                    val tasks = withContext(Dispatchers.IO) {
+                        downloadManager.listTasks().map { it.toDto() }
+                    }
                     json.encodeToJsonElement(tasks)
+                }
+                "LIST_DOWNLOAD_TASKS" -> {
+                    val summary = withContext(Dispatchers.IO) { downloadManager.listTaskSummary() }
+                    json.encodeToJsonElement(summary)
+                }
+                "CANCEL_ALL_DOWNLOAD_TASKS" -> {
+                    val cancelledCount = withContext(Dispatchers.IO) {
+                        downloadManager.cancelAllActiveDownloads()
+                    }
+                    onStateMutated(false)
+                    json.encodeToJsonElement(
+                        buildJsonObject {
+                            put("cancelledCount", cancelledCount)
+                            put("terminatedCount", cancelledCount)
+                        }
+                    )
+                }
+                "CANCEL_DOWNLOAD_TASK" -> {
+                    val taskId = p?.long("taskId") ?: error("缺少 taskId")
+                    val result = withContext(Dispatchers.IO) { downloadManager.cancelTask(taskId) }
+                    onStateMutated(false)
+                    json.encodeToJsonElement(result)
+                }
+                "RETRY_DOWNLOAD_TASK" -> {
+                    val taskId = p?.long("taskId") ?: error("缺少 taskId")
+                    val task = withContext(Dispatchers.IO) { downloadManager.retryTask(taskId) }
+                        ?: error("任务不存在")
+                    onStateMutated(false)
+                    json.encodeToJsonElement(task.toDto())
+                }
+                "DELETE_DOWNLOAD_TASK" -> {
+                    val taskId = p?.long("taskId") ?: error("缺少 taskId")
+                    val result = withContext(Dispatchers.IO) { downloadManager.deleteTask(taskId) }
+                    onStateMutated(false)
+                    json.encodeToJsonElement(result)
                 }
                 "PAUSE_DOWNLOADS" -> {
                     downloadManager.pauseAllDownloads()
@@ -1248,10 +1546,10 @@ class RemoteCommandRouter(
                     onStateMutated(false)
                     null
                 }
-                "CLEAR_DONE_DOWNLOADS" -> {
-                    withContext(Dispatchers.IO) { db.downloadTaskDao().clearCompleted() }
+                "CLEAR_DONE_DOWNLOADS", "CLEAR_FINISHED_DOWNLOADS" -> {
+                    val cleared = withContext(Dispatchers.IO) { downloadManager.clearFinishedTasks() }
                     onStateMutated(false)
-                    null
+                    json.encodeToJsonElement(mapOf("clearedCount" to cleared))
                 }
 
                 // ===== 闲置缓存扫描与清理（只删未被启用课表引用的本地文件，保留进度与账本） =====
@@ -1471,6 +1769,16 @@ class RemoteCommandRouter(
     }
 
     /** 保存后异步预缓存，不阻塞接口响应 */
+    /** 显式来源优先定位目录；兼容旧调用方缺省 source 时按 LOCAL 优先、其次 NETDISK（不靠路径前缀猜测） */
+    private suspend fun findFolderForSource(sourceUri: String, source: String?): FolderEntity? {
+        val rel = sourceUri.trim('/')
+        if (source != null) {
+            return db.folderDao().getBySourceAndRelativePath(LibrarySource.normalize(source), rel)
+        }
+        return db.folderDao().getBySourceAndRelativePath(LibrarySource.LOCAL, rel)
+            ?: db.folderDao().getBySourceAndRelativePath(LibrarySource.NETDISK, rel)
+    }
+
     private fun precacheSlotAsync(slotId: Long) {
         (context.applicationContext as XuntingApplication).appScope.launch(Dispatchers.IO) {
             runCatching { downloadManager.packScheduleOffline(slotId) }
@@ -1518,8 +1826,12 @@ class RemoteCommandRouter(
         db.listeningPlanDao().getAll()
             .filter { it.id in planIds }
             .forEach { plan ->
-                val folder = db.folderDao().getByRelativePath(plan.sourceUri.trim('/')) ?: return@forEach
-                trackDao.getByFolder(folder.id).forEach { referencedTrackIds.add(it.id) }
+                if (LibrarySource.normalize(plan.source) != LibrarySource.NETDISK) return@forEach
+                val folder = db.folderDao().getBySourceAndRelativePath(
+                    LibrarySource.NETDISK,
+                    plan.sourceUri.trim('/')
+                ) ?: return@forEach
+                trackDao.getByFolderAndSource(folder.id, LibrarySource.NETDISK).forEach { referencedTrackIds.add(it.id) }
             }
 
         val cached = trackDao.getAllCachedTracks()

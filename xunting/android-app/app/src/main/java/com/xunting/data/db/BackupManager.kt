@@ -130,6 +130,35 @@ object BackupMergePlanner {
     private fun normalizeRemotePath(path: String?): String? =
         path?.trim()?.takeIf { it.isNotEmpty() }
 
+    /** 兼容旧备份缺失 source 字段：仅依据 remotePath/sourceId 元数据归类，不按路径前缀猜测 */
+    private fun normalizedFolderSource(folder: FolderEntity): String {
+        val explicit = folder.source.trim().uppercase()
+        return when (explicit) {
+            com.xunting.data.model.LibrarySource.NETDISK -> com.xunting.data.model.LibrarySource.NETDISK
+            com.xunting.data.model.LibrarySource.LOCAL ->
+                if (!folder.remotePath.isNullOrBlank() || folder.sourceId != null) {
+                    com.xunting.data.model.LibrarySource.NETDISK
+                } else com.xunting.data.model.LibrarySource.LOCAL
+            else -> if (!folder.remotePath.isNullOrBlank() || folder.sourceId != null) {
+                com.xunting.data.model.LibrarySource.NETDISK
+            } else com.xunting.data.model.LibrarySource.LOCAL
+        }
+    }
+
+    private fun normalizedTrackSource(track: TrackEntity): String {
+        val explicit = track.source.trim().uppercase()
+        return when (explicit) {
+            com.xunting.data.model.LibrarySource.NETDISK -> com.xunting.data.model.LibrarySource.NETDISK
+            com.xunting.data.model.LibrarySource.LOCAL ->
+                if (!track.remotePath.isNullOrBlank()) {
+                    com.xunting.data.model.LibrarySource.NETDISK
+                } else com.xunting.data.model.LibrarySource.LOCAL
+            else -> if (!track.remotePath.isNullOrBlank()) {
+                com.xunting.data.model.LibrarySource.NETDISK
+            } else com.xunting.data.model.LibrarySource.LOCAL
+        }
+    }
+
     fun planMerge(
         backup: XuntingBackupPayload,
         existing: ExistingLibraryState,
@@ -161,15 +190,16 @@ object BackupMergePlanner {
             }
         }
 
-        // 2. 按 relativePath 合并目录树（保留新扫描目录的自增 ID，重建未扫到的网盘/历史目录）
+        // 2. 按 (source, relativePath) 合并目录树：LOCAL 与 NETDISK 同层级目录物理隔离，互不覆盖
         val mergedFoldersById = linkedMapOf<Long, FolderEntity>()
-        val folderIdByRelPath = mutableMapOf<String, Long>()
+        val folderIdBySourceAndRel = mutableMapOf<Pair<String, String>, Long>()
         for (f in existing.folders) {
             mergedFoldersById[f.id] = f
-            folderIdByRelPath[normalizeRelPath(f.relativePath)] = f.id
+            folderIdBySourceAndRel[normalizedFolderSource(f) to normalizeRelPath(f.relativePath)] = f.id
         }
         var nextFolderId = (mergedFoldersById.keys.maxOrNull() ?: 0L) + 1L
         val folderIdMap = mutableMapOf<Long, Long>()
+        val backupRelPathSources = mutableMapOf<String, MutableSet<String>>()
 
         // 拓扑排序：先处理父目录再处理子目录，保证重建网盘子目录时 parentId 已映射完成
         val backupFoldersById = backup.folders.associateBy { it.id }
@@ -185,12 +215,15 @@ object BackupMergePlanner {
 
         for (oldFolder in orderedBackupFolders) {
             val normRel = normalizeRelPath(oldFolder.relativePath)
-            val existingId = folderIdByRelPath[normRel]
+            val folderSource = normalizedFolderSource(oldFolder)
+            backupRelPathSources.getOrPut(normRel) { mutableSetOf() }.add(folderSource)
+            val existingId = folderIdBySourceAndRel[folderSource to normRel]
             val mappedSourceId = oldFolder.sourceId?.let { sourceIdMap[it] ?: it }
             if (existingId != null) {
                 val cur = mergedFoldersById[existingId]!!
                 // 保留新扫出来的 id / parentId / name / isAlbum，将备份里的进度与网盘元数据精准回填
                 mergedFoldersById[existingId] = cur.copy(
+                    source = folderSource,
                     isAlbum = if (cur.isAlbum == 1 || oldFolder.isAlbum == 1) 1 else 0,
                     sourceId = cur.sourceId ?: mappedSourceId,
                     remotePath = cur.remotePath?.takeIf { it.isNotBlank() } ?: normalizeRemotePath(oldFolder.remotePath),
@@ -211,21 +244,23 @@ object BackupMergePlanner {
                 val restored = oldFolder.copy(
                     id = assignedId,
                     parentId = mappedParentId,
+                    source = folderSource,
                     sourceId = mappedSourceId
                 )
                 mergedFoldersById[assignedId] = restored
-                folderIdByRelPath[normRel] = assignedId
+                folderIdBySourceAndRel[folderSource to normRel] = assignedId
                 folderIdMap[oldFolder.id] = assignedId
             }
         }
 
-        // 3. 按 (folderRelativePath, fileName) 优先、其次 remotePath 合并曲目（保护新扫描本地文件与未扫到的网盘曲目）
+        // 3. 按 (folderId, source, fileName) 优先、其次 remotePath 合并曲目（避免 LOCAL/NETDISK 同路径同名串库）
         val mergedTracksById = linkedMapOf<Long, TrackEntity>()
-        val existingTrackByFolderAndName = mutableMapOf<Pair<Long, String>, Long>()
+        val existingTrackByFolderAndName = mutableMapOf<Triple<Long, String, String>, Long>()
         val existingTrackByRemote = mutableMapOf<String, Long>()
         for (t in existing.tracks) {
             mergedTracksById[t.id] = t
-            existingTrackByFolderAndName[t.folderId to t.fileName] = t.id
+            val source = normalizedTrackSource(t)
+            existingTrackByFolderAndName[Triple(t.folderId, t.fileName, source)] = t.id
             normalizeRemotePath(t.remotePath)?.let { existingTrackByRemote[it] = t.id }
         }
         var nextTrackId = (mergedTracksById.keys.maxOrNull() ?: 0L) + 1L
@@ -234,13 +269,15 @@ object BackupMergePlanner {
         for (oldTrack in backup.tracks) {
             val mappedFolderId = folderIdMap[oldTrack.folderId] ?: continue
             val normRemote = normalizeRemotePath(oldTrack.remotePath)
-            val matchedTrackId = existingTrackByFolderAndName[mappedFolderId to oldTrack.fileName]
+            val trackSource = normalizedTrackSource(oldTrack)
+            val matchedTrackId = existingTrackByFolderAndName[Triple(mappedFolderId, oldTrack.fileName, trackSource)]
                 ?: normRemote?.let { existingTrackByRemote[it] }
 
             if (matchedTrackId != null) {
                 val cur = mergedTracksById[matchedTrackId]!!
                 // 保留新扫出来的自增 ID 和真实磁盘 localPath / isCached / fileSize / sortOrder，回填进度与时长
                 mergedTracksById[matchedTrackId] = cur.copy(
+                    source = trackSource,
                     remotePath = cur.remotePath?.takeIf { it.isNotBlank() } ?: normRemote,
                     durationMs = if (cur.durationMs > 0L) cur.durationMs else oldTrack.durationMs,
                     playCount = maxOf(cur.playCount, oldTrack.playCount)
@@ -259,25 +296,43 @@ object BackupMergePlanner {
                 val restored = oldTrack.copy(
                     id = assignedId,
                     folderId = mappedFolderId,
+                    source = trackSource,
                     localPath = if (localStillExists) oldLocal else null,
                     isCached = if (localStillExists) 1 else 0
                 )
                 mergedTracksById[assignedId] = restored
-                existingTrackByFolderAndName[mappedFolderId to restored.fileName] = assignedId
+                existingTrackByFolderAndName[Triple(mappedFolderId, restored.fileName, trackSource)] = assignedId
                 normRemote?.let { existingTrackByRemote[it] = assignedId }
                 trackIdMap[oldTrack.id] = assignedId
             }
         }
 
-        // 4. 重映射共享计划（保留游标/断点，更新 SPECIFIC_TRACKS 中的 trackIdsJson）
+        // 4. 重映射共享计划（保留游标/断点与显式来源，更新 SPECIFIC_TRACKS 中的 trackIdsJson）
         val planIdMap = mutableMapOf<Long, Long>()
         var nextPlanId = 1L
         val restoredPlans = backup.plans.map { plan ->
             val newId = if (plan.id > 0L && plan.id !in planIdMap.values) plan.id else nextPlanId++
             if (newId >= nextPlanId) nextPlanId = newId + 1L
             planIdMap[plan.id] = newId
+            val rel = normalizeRelPath(plan.sourceUri)
+            val explicitSource = plan.source.trim().uppercase()
+            val resolvedSource = when {
+                explicitSource == com.xunting.data.model.LibrarySource.NETDISK ->
+                    com.xunting.data.model.LibrarySource.NETDISK
+                explicitSource == com.xunting.data.model.LibrarySource.LOCAL &&
+                    backupRelPathSources[rel]?.let {
+                        com.xunting.data.model.LibrarySource.NETDISK in it &&
+                            com.xunting.data.model.LibrarySource.LOCAL !in it
+                    } == true -> com.xunting.data.model.LibrarySource.NETDISK
+                backupRelPathSources[rel]?.let {
+                    com.xunting.data.model.LibrarySource.NETDISK in it &&
+                        com.xunting.data.model.LibrarySource.LOCAL !in it
+                } == true -> com.xunting.data.model.LibrarySource.NETDISK
+                else -> com.xunting.data.model.LibrarySource.LOCAL
+            }
             plan.copy(
                 id = newId,
+                source = resolvedSource,
                 trackIdsJson = remapTrackIdsJson(plan.trackIdsJson, trackIdMap)
             )
         }
@@ -413,6 +468,7 @@ object BackupMergePlanner {
             unit.copy(
                 trackId = newTrackId,
                 folderId = newFolderId,
+                source = freshTrack?.source?.takeIf { it.isNotBlank() } ?: unit.source,
                 localPath = freshTrack?.localPath ?: unit.localPath,
                 remotePath = freshTrack?.remotePath ?: unit.remotePath,
                 sourceStepId = newStepId

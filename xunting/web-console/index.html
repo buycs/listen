@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=211" />
+  <link rel="stylesheet" href="css/style.css?v=215" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=211"></script>
-  <script src="js/transport.js?v=211"></script>
-  <script src="js/qr-decoder.js?v=211"></script>
-  <script src="js/app.js?v=211"></script>
+  <script src="js/crypto.js?v=215"></script>
+  <script src="js/transport.js?v=215"></script>
+  <script src="js/qr-decoder.js?v=215"></script>
+  <script src="js/app.js?v=215"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -1157,138 +1157,171 @@
   <main class="page" x-show="tab === 'library'" x-cloak>
     <div class="card col library-card">
       <div class="segmented">
-        <button :class="libSource === 'local' ? 'active' : ''" @click="switchLibrarySource('local')">本地</button>
-        <button :class="libSource === 'cloud' ? 'active' : ''" @click="switchLibrarySource('cloud')">网盘</button>
-      </div>
-      <div class="row between library-toolbar" style="gap:6px;" x-show="libSource === 'local'">
-        <div class="row flex-1" style="gap:6px;min-width:0;">
-          <span class="small muted truncate" x-text="currentParentFolder ? currentParentFolder.relativePath : '全部目录'"></span>
-          <span class="small muted nowrap" x-show="(status.settings && status.settings.cacheUsedMb) > 0" x-text="cacheUsageSummaryText()"></span>
-        </div>
-        <div class="row" style="gap:4px;">
-          <button class="sm tonal" @click="scanLocalOnDevice()">扫描本地</button>
-          <button class="sm outline" @click="loadLocalDir(currentParentId)">刷新</button>
-        </div>
+        <button type="button" :class="libSource === 'local' ? 'active' : ''" @click="switchLibrarySource('local')">本地资源</button>
+        <button type="button" :class="libSource === 'cloud' ? 'active' : ''" @click="switchLibrarySource('cloud')">网盘资源</button>
       </div>
 
-      <div class="download-strip" x-show="downloadStripVisible()">
-        <div class="row between small">
-          <span class="truncate flex-1" x-text="downloadStripText()"></span>
-          <span x-text="downloadStripPercent() + '%'"></span>
-        </div>
-        <div class="bar-bg"><div class="bar-fill" :style="'width:' + downloadStripPercent() + '%'"></div></div>
-      </div>
-
+      <!-- 本地资源页 -->
       <template x-if="libSource === 'local'">
         <div class="col library-list">
-          <div class="row between" x-show="currentParentFolder">
-            <button class="sm outline" @click="loadLocalDir(currentParentFolder.parentId)">← 返回上级</button>
-            <span class="small bold truncate flex-1" x-text="currentParentFolder && currentParentFolder.relativePath"></span>
-            <button class="sm" x-show="currentParentFolder && currentParentFolder.isAlbum === 1" @click="runCmd('playFolder_current', 'PLAY_FOLDER', { folderId: currentParentFolder.id }, { success: '已发送播放指令' })">▶ 续播</button>
+          <div class="row between lib-breadcrumb-row">
+            <div class="row lib-breadcrumbs flex-1">
+              <button type="button" class="lib-crumb-btn" :class="localBreadcrumbs.length === 0 ? 'active' : ''"
+                      @click.stop="loadLocalDir(0, [])">全部目录</button>
+              <template x-for="(c, idx) in localBreadcrumbs" :key="'lbc_' + c.id">
+                <span class="row lib-crumb-part">
+                  <span class="lib-crumb-sep">/</span>
+                  <button type="button" class="lib-crumb-btn"
+                          :class="idx === localBreadcrumbs.length - 1 ? 'active' : ''"
+                          @click.stop="openLocalCrumb(idx)" x-text="c.name"></button>
+                </span>
+              </template>
+            </div>
+            <button type="button" class="lib-head-btn" title="刷新本地目录" aria-label="刷新本地目录"
+                    :disabled="isPending('localScan')" @click.stop="refreshLocalLibrary()">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg>
+            </button>
           </div>
 
           <template x-if="dirFolders.length === 0 && dirTracks.length === 0">
-            <div class="muted" style="text-align:center;padding:14px 0;">当前目录为空，可点击右上角「扫描本地」刷新曲库。</div>
+            <div class="lib-empty muted small">暂无本地音频</div>
           </template>
 
           <div class="library-rows" x-show="dirFolders.length > 0 || dirTracks.length > 0">
-            <template x-for="f in dirFolders" :key="'f_' + f.id">
+            <template x-for="f in dirFolders" :key="'lf_' + f.id">
               <div class="list-item">
-                <div class="flex-1" style="cursor:pointer;" @click="loadLocalDir(f.id)">
+                <div class="flex-1 lib-row-main" @click.stop="openLocalFolder(f)">
                   <div class="bold truncate" x-text="'📁 ' + f.name"></div>
-                  <div class="small muted" x-text="f.isAlbum === 1 ? ('专辑 · 断点第 ' + (f.lastTrackIndex + 1) + ' 首' + (f.defaultSpeed ? ' · 默认 ' + f.defaultSpeed + 'x' : '')) : '分类目录'"></div>
+                  <div class="small muted truncate" x-show="f.isAlbum === 1"
+                       x-text="'专辑 · 断点第 ' + (f.lastTrackIndex + 1) + ' 首' + (f.defaultSpeed ? ' · 默认 ' + f.defaultSpeed + 'x' : '')"></div>
                 </div>
-                <button class="sm tonal" x-show="f.isAlbum === 1" @click="runCmd('playFolder_' + f.id, 'PLAY_FOLDER', { folderId: f.id }, { success: '已发送播放指令' })">▶</button>
-                <button type="button" class="sm danger" title="删除本地文件夹（仅删本地文件）" @click.stop="deleteLocalFolder(f)">🗑</button>
+                <div class="row lib-actions">
+                  <button type="button" class="lib-act-btn" title="播放" aria-label="播放本地目录"
+                          @click.stop="playLocalFolder(f)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path class="icon-play" d="M8 5v14l11-7z"/></svg>
+                  </button>
+                  <button type="button" class="lib-act-btn" title="加入排课" aria-label="加入排课"
+                          @click.stop="addLocalFolderToPlan(f)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                  </button>
+                  <button type="button" class="lib-act-btn danger" title="删除" aria-label="删除本地目录"
+                          @click.stop="previewDeleteLocalPath(f.relativePath, f.name, true)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
+                  </button>
+                </div>
               </div>
             </template>
 
-            <template x-for="t in dirTracks" :key="'t_' + t.id">
-              <div class="list-item" style="cursor:pointer;" @click="runCmd('playTrack_' + t.id, 'PLAY_TRACK', { trackId: t.id }, { success: '已发送播放指令' })">
-                <div class="flex-1">
-                  <div class="truncate" x-text="(t.sortOrder + 1) + '. ' + t.title"></div>
+            <template x-for="t in dirTracks" :key="'lt_' + t.id">
+              <div class="list-item">
+                <div class="flex-1 lib-row-main" @click.stop="playLocalTrack(t)">
+                  <div class="truncate" x-text="t.title || t.fileName"></div>
                   <div class="small muted truncate">
-                    <span x-text="((t.format || 'audio').toUpperCase()) + ' · ' + formatMs(t.durationMs) + ' · 已听 ' + t.playCount + ' 遍'"></span>
+                    <span x-text="((t.format || 'audio').toUpperCase()) + (t.durationMs > 0 ? ' · ' + formatMs(t.durationMs) : '') + ' · 已听 ' + (t.playCount || 0) + ' 遍'"></span>
                     <span class="corrupted-tag" x-show="t.isCorrupted === 1 || t.isCorrupted === true"> · 疑似损坏</span>
                   </div>
                 </div>
-                <span class="badge" x-text="t.remotePath ? '已缓存' : '本地'"></span>
-                <button type="button" class="sm danger" title="删除本地音频（仅删本地文件）" @click.stop="deleteLocalTrack(t)">🗑</button>
+                <div class="row lib-actions">
+                  <button type="button" class="lib-act-btn" title="播放" aria-label="播放本地音频"
+                          @click.stop="playLocalTrack(t)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path class="icon-play" d="M8 5v14l11-7z"/></svg>
+                  </button>
+                  <button type="button" class="lib-act-btn" title="加入排课" aria-label="加入排课"
+                          @click.stop="addLocalTrackToPlan(t)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                  </button>
+                  <button type="button" class="lib-act-btn danger" title="删除" aria-label="删除本地音频"
+                          @click.stop="previewDeleteLocalPath(t.localPath, t.title || t.fileName, false)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6"/></svg>
+                  </button>
+                </div>
               </div>
             </template>
           </div>
         </div>
       </template>
 
+      <!-- 网盘资源页 -->
       <template x-if="libSource === 'cloud'">
-        <div class="col library-cloud">
-          <div class="subblock col" x-show="cloudConfigOpen">
-            <div class="row between">
-              <span class="section-title">网盘服务（WebDAV）</span>
-              <span class="small muted">默认本机 OpenList</span>
-            </div>
-            <div class="field">
-              <label>WebDAV 地址</label>
-              <input type="text" x-model="cloudForm.baseUrl" placeholder="http://127.0.0.1:5244/dav" />
-            </div>
-            <div class="form-grid-2">
-              <div class="field">
-                <label>账号（可选）</label>
-                <input type="text" x-model="cloudForm.username" />
-              </div>
-              <div class="field">
-                <label>密码（可选）</label>
-                <input type="password" x-model="cloudForm.password" />
-              </div>
-            </div>
-            <button class="sm" @click="saveCloudSourceConfig()">保存并重新连接</button>
-          </div>
-
-          <div class="col library-list">
-            <div class="row between" style="gap:4px;">
-              <button class="sm outline" x-show="cloudPath !== '/'" @click="loadCloudDir(cloudParentPath())">← 上一级</button>
-              <span class="small bold truncate flex-1" x-text="'网盘：' + cloudPath"></span>
-              <div class="row" style="gap:4px;">
-                <button class="sm outline" @click="loadCloudDir(cloudPath)">刷新</button>
-                <button class="sm outline" @click="cloudConfigOpen = !cloudConfigOpen" x-text="cloudConfigOpen ? '收起配置' : '网盘配置'"></button>
-              </div>
-            </div>
-            <div class="small muted">只读浏览与预下载；网盘视图不提供删除。</div>
-            <div class="row" x-show="cloudEntries.length > 0">
-              <button class="sm tonal flex-1" @click="addCurrentCloudDirToNewSchedule()">➕ 排入计划</button>
-              <button class="sm flex-1" @click="cacheCurrentCloudDir(false)">⬇ 缓存本目录</button>
-            </div>
-
-            <div class="muted small" x-show="cloudLoading" style="text-align:center;padding:12px 0;">正在读取网盘目录...</div>
-            <div class="alert-inline small" x-show="cloudError && !cloudLoading" x-text="cloudError"></div>
-
-            <template x-if="!cloudLoading && !cloudError && cloudEntries.length === 0">
-              <div class="muted small" style="text-align:center;padding:14px 0;">当前网盘目录为空或无可播音频。</div>
-            </template>
-
-            <div class="library-rows" x-show="cloudEntries.length > 0">
-              <template x-for="entry in cloudEntries" :key="entry.remotePath">
-                <div class="list-item">
-                  <div class="flex-1" style="cursor:pointer;"
-                       @click="entry.isDirectory ? loadCloudDir(entry.remotePath) : playCloudTrack(entry)">
-                    <div class="truncate" :class="entry.isDirectory ? 'bold' : ''"
-                         x-text="(entry.isDirectory ? '📁 ' : '🎵 ') + entry.name"></div>
-                    <div class="small muted"
-                         x-text="entry.isDirectory ? '点击进入目录' : ((entry.format || 'audio').toUpperCase() + (entry.fileSize > 0 ? ' · ' + formatBytes(entry.fileSize) : '') + ' · 点击试听(边播边存)')"></div>
-                  </div>
-                  <template x-if="entry.isDirectory">
-                    <button class="sm tonal" @click="cacheCloudEntry(entry, false)">⬇ 缓存</button>
-                  </template>
-                  <template x-if="!entry.isDirectory && entry.isCached">
-                    <span class="badge">已缓存</span>
-                  </template>
-                  <template x-if="!entry.isDirectory && !entry.isCached">
-                    <button class="sm outline" @click="cacheCloudEntry(entry, false)">⬇ 缓存</button>
-                  </template>
-                </div>
+        <div class="col library-list">
+          <div class="row between lib-breadcrumb-row">
+            <div class="row lib-breadcrumbs flex-1">
+              <button type="button" class="lib-crumb-btn" :class="cloudPath === '/' ? 'active' : ''"
+                      @click.stop="loadCloudDir('/')">全部网盘</button>
+              <template x-for="(c, idx) in cloudBreadcrumbs()" :key="'cbc_' + c.path">
+                <span class="row lib-crumb-part">
+                  <span class="lib-crumb-sep">/</span>
+                  <button type="button" class="lib-crumb-btn"
+                          :class="idx === cloudBreadcrumbs().length - 1 ? 'active' : ''"
+                          @click.stop="loadCloudDir(c.path)" x-text="c.name"></button>
+                </span>
               </template>
             </div>
-            <div class="small muted">云端条目只读；如需删除本地缓存，请切到「本地」视图。</div>
+            <div class="row lib-head-actions">
+              <button type="button" class="lib-task-pill" :class="downloadBadgeHasFailure() ? 'has-error' : ''"
+                      title="缓存任务管理" aria-label="缓存任务管理" @click.stop="openCacheTaskPanel()">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+                <span>任务</span>
+                <span class="lib-task-badge" :class="downloadBadgeHasFailure() ? 'danger' : ''"
+                      x-show="downloadBadgeCount() > 0"
+                      x-text="downloadBadgeCount() > 99 ? '99+' : downloadBadgeCount()"></span>
+              </button>
+              <button type="button" class="lib-head-btn" title="刷新网盘目录" aria-label="刷新网盘目录"
+                      @click.stop="loadCloudDir(cloudPath)">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="muted small" x-show="cloudLoading" style="text-align:center;padding:12px 0;">正在读取网盘目录...</div>
+
+          <template x-if="!cloudLoading && cloudPath === '/' && cloudEntries.length === 0">
+            <div class="col lib-empty" style="align-items:center;gap:8px;">
+              <div class="muted small">暂未挂载网盘，请在熏听机 App 端完成登录配置</div>
+              <button type="button" class="sm outline" @click.stop="loadCloudDir('/')">刷新状态</button>
+            </div>
+          </template>
+
+          <template x-if="!cloudLoading && cloudPath !== '/' && cloudEntries.length === 0">
+            <div class="lib-empty muted small" x-text="cloudError || '当前目录为空'"></div>
+          </template>
+
+          <div class="library-rows" x-show="!cloudLoading && cloudEntries.length > 0">
+            <template x-for="entry in cloudEntries" :key="'cloud_' + entry.remotePath">
+              <div class="list-item">
+                <div class="flex-1 lib-row-main"
+                     @click.stop="entry.isDirectory ? loadCloudDir(entry.remotePath) : handleCloudPlay(entry)">
+                  <div class="truncate" :class="entry.isDirectory ? 'bold' : ''"
+                       x-text="(entry.isDirectory ? '📁 ' : '🎵 ') + entry.name"></div>
+                  <div class="small muted truncate" x-show="!entry.isDirectory"
+                       x-text="(entry.format || 'audio').toUpperCase() + (entry.fileSize > 0 ? ' · ' + formatBytes(entry.fileSize) : '') + (entry.isCached ? ' · 已缓存' : '')"></div>
+                </div>
+                <!-- 根目录顶级网盘节点仅用于进入，右侧显示浅灰进入箭头 -->
+                <span class="lib-root-chevron" x-show="cloudPath === '/'" aria-hidden="true"
+                      @click.stop="loadCloudDir(entry.remotePath)">›</span>
+                <div class="row lib-actions" x-show="cloudPath !== '/'">
+                  <button type="button" class="lib-act-btn" title="播放/试播" aria-label="播放或试播"
+                          @click.stop="handleCloudPlay(entry)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path class="icon-play" d="M8 5v14l11-7z"/></svg>
+                  </button>
+                  <button type="button" class="lib-act-btn" title="加入排课" aria-label="加入排课"
+                          @click.stop="addCloudEntryToPlan(entry)">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                  </button>
+                  <!-- 单根按钮同时承载目录/单文件缓存四态：已缓存 ✓ / 下载中 spinner / 扫描中 spinner / 缓存 ↓ -->
+                  <button type="button" class="lib-act-btn"
+                          :class="(!entry.isDirectory && entry.isCached) ? 'lib-act-cached' : ((cloudEntryDownloading(entry) || cloudEntryScanning(entry)) ? 'lib-act-loading' : '')"
+                          :title="cloudEntryScanning(entry) ? '点击取消目录扫描' : ((!entry.isDirectory && entry.isCached) ? '已完整缓存' : '缓存到本机')"
+                          :aria-label="cloudEntryScanning(entry) ? '点击取消目录扫描' : ((!entry.isDirectory && entry.isCached) ? '已完整缓存' : '缓存到本机')"
+                          :disabled="(!entry.isDirectory && entry.isCached) || cloudEntryDownloading(entry)"
+                          @click.stop="cloudEntryScanning(entry) ? cancelCloudCacheScan() : cacheCloudEntry(entry)">
+                    <svg x-show="!entry.isDirectory && entry.isCached" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12l5 5 9-10"/></svg>
+                    <span class="lib-spinner" x-show="!(!entry.isDirectory && entry.isCached) && (cloudEntryDownloading(entry) || cloudEntryScanning(entry))"></span>
+                    <svg x-show="!(!entry.isDirectory && entry.isCached) && !cloudEntryDownloading(entry) && !cloudEntryScanning(entry)" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M8 11l4 4 4-4M5 19h14"/></svg>
+                  </button>
+                </div>
+              </div>
+            </template>
           </div>
         </div>
       </template>
@@ -1912,6 +1945,119 @@
     </div>
   </div>
 
+  <!-- 缓存任务管理面板 -->
+  <div class="modal-backdrop" x-show="cacheTaskPanelOpen" :hidden="!cacheTaskPanelOpen" hidden @click.self="closeCacheTaskPanel()" style="z-index:78;" x-cloak>
+    <div class="modal-sheet" style="max-height:82vh;">
+      <div class="row between">
+        <span class="modal-title">缓存任务管理</span>
+        <button type="button" class="sm outline" @click="closeCacheTaskPanel()">关闭</button>
+      </div>
+      <div class="row between" style="gap:8px;">
+        <span class="small muted"
+              x-text="'下载中 ' + (downloadTaskSummary.activeCount || 0) + ' · 排队 ' + (downloadTaskSummary.queuedCount || 0) + ' · 失败 ' + (downloadTaskSummary.failedCount || 0)"></span>
+        <div class="row" style="gap:6px;">
+          <button type="button" class="sm danger" x-show="downloadActiveCount() > 0"
+                  @click="cancelAllConfirmOpen = true">全部终止</button>
+          <button type="button" class="sm outline" x-show="downloadFinishedCount() > 0"
+                  title="仅清空历史记录，不会删除已缓存的本地文件"
+                  @click="clearFinishedDownloads()">清空记录</button>
+        </div>
+      </div>
+      <div class="small muted" x-show="downloadFinishedCount() > 0">仅清空历史记录，不会删除已缓存的本地文件</div>
+      <div class="cache-cancel-all-confirm col" style="gap:5px;" x-show="cancelAllConfirmOpen && downloadActiveCount() > 0">
+        <div class="small bold" style="color:var(--danger);">确认全部终止？</div>
+        <div class="small">终止全部进行中与排队中的缓存任务并清理未完成临时文件？</div>
+        <div class="row" style="justify-content:flex-end;gap:6px;">
+          <button type="button" class="sm outline" @click="cancelAllConfirmOpen = false">取消</button>
+          <button type="button" class="sm danger" :disabled="isPending('cancelAllDownloads')"
+                  @click="cancelAllDownloads()"
+                  x-text="isPending('cancelAllDownloads') ? '终止中…' : '确认全部终止'"></button>
+        </div>
+      </div>
+      <div class="small muted" x-show="sortedDownloadTasks().length === 0" style="text-align:center;padding:14px 0;">当前暂无缓存任务</div>
+      <div class="col" style="gap:8px;overflow-y:auto;max-height:56vh;">
+        <template x-for="task in sortedDownloadTasks()" :key="'ct_' + task.taskId">
+          <div class="task-row col">
+            <div class="row between" style="gap:8px;">
+              <span class="small bold truncate flex-1" x-text="downloadTaskTitle(task)"></span>
+              <span class="small nowrap" :style="task.status === 'FAILED' ? 'color:var(--danger)' : (task.status === 'COMPLETED' || task.status === 'DONE' ? 'color:var(--primary)' : '')"
+                    x-text="downloadStatusLabel(task.status)"></span>
+            </div>
+            <div class="row between small muted">
+              <span class="truncate flex-1" x-text="downloadTaskBytesText(task)"></span>
+              <span class="nowrap" x-text="downloadTaskProgressPercent(task) + '%'"></span>
+            </div>
+            <div class="bar-bg" style="margin-top:0;"><div class="bar-fill" :style="'width:' + downloadTaskProgressPercent(task) + '%'"></div></div>
+            <div class="small" style="color:var(--danger);" x-show="!!task.errorMessage" x-text="task.errorMessage"></div>
+            <div class="row" style="justify-content:flex-end;gap:6px;">
+              <button type="button" class="sm danger"
+                      x-show="task.status === 'DOWNLOADING' || task.status === 'QUEUED' || task.status === 'PENDING'"
+                      @click="cancelDownloadTask(task.taskId)">取消</button>
+              <button type="button" class="sm outline"
+                      x-show="task.status === 'FAILED'"
+                      @click="retryDownloadTask(task.taskId)">重试</button>
+              <button type="button" class="sm danger"
+                      x-show="task.status === 'COMPLETED' || task.status === 'DONE' || task.status === 'FAILED' || task.status === 'CANCELLED'"
+                      title="仅移除任务记录，不会删除已缓存的本地文件"
+                      @click="deleteDownloadTask(task.taskId)">移除</button>
+            </div>
+          </div>
+        </template>
+      </div>
+    </div>
+  </div>
+
+  <!-- 网盘大文件直连播放确认 -->
+  <div class="modal-backdrop" x-show="cloudLargeConfirm.open" :hidden="!cloudLargeConfirm.open" hidden @click.self="cancelLargeCloudConfirm()" style="z-index:78;" x-cloak>
+    <div class="modal-sheet">
+      <div class="row between">
+        <span class="modal-title">大文件直连播放提醒</span>
+        <button type="button" class="sm outline" @click="cancelLargeCloudConfirm()">关闭</button>
+      </div>
+      <div class="small muted">该文件体积较大，直连播放可能卡顿，建议先缓存到本地。</div>
+      <div class="small bold truncate" x-text="cloudLargeConfirm.entry && cloudLargeConfirm.entry.name"></div>
+      <div class="row" style="justify-content:flex-end;gap:6px;">
+        <button type="button" class="sm outline" @click="cancelLargeCloudConfirm()">取消</button>
+        <button type="button" class="sm" @click="confirmLargeCloudCache()">改为缓存</button>
+        <button type="button" class="sm outline" @click="confirmLargeCloudStream()">仍要直连试播</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 网盘目录受控递归缓存确认 -->
+  <div class="modal-backdrop" x-show="cacheConfirm.open" :hidden="!cacheConfirm.open" hidden @click.self="cancelCacheCloudConfirm()" style="z-index:80;" x-cloak>
+    <div class="modal-sheet col" style="gap:8px;">
+      <div class="row between">
+        <span class="modal-title">缓存网盘目录？</span>
+        <button type="button" class="sm outline" @click="cancelCacheCloudConfirm()">关闭</button>
+      </div>
+      <div class="small bold truncate" x-text="cacheConfirm.entry && cacheConfirm.entry.name"></div>
+      <div class="small muted"
+           x-text="cacheConfirm.preview ? ('扫描子目录 ' + Math.max(0, (cacheConfirm.preview.totalDirs || 0) - 1) + ' 个（共扫描 ' + (cacheConfirm.preview.totalDirs || 0) + ' 个目录） · 发现音视频 ' + (cacheConfirm.preview.scannedMediaFiles || 0) + ' 个') : ''"></div>
+      <div class="small muted"
+           x-text="cacheConfirm.preview ? ('待缓存 ' + (cacheConfirm.preview.pendingCount || 0) + ' 个 · 已自动跳过 ' + (cacheConfirm.preview.alreadyCachedCount || 0) + ' 个（已缓存/队列中）') : ''"></div>
+      <div class="small muted"
+           x-text="cacheConfirm.preview ? ('预计占用 ' + formatBytes(cacheConfirm.preview.pendingBytes || 0) + ' · 本机剩余 ' + formatBytes(cacheConfirm.preview.freeStorageBytes || 0)) : ''"></div>
+      <div class="risk-box" x-show="cacheConfirm.preview && cacheConfirm.preview.insufficientSpace">
+        <div class="risk-title">空间不足警告</div>
+        <div>本机剩余空间低于待缓存体积 + 500MB 安全余量，建议先清理空间或减少缓存范围。</div>
+      </div>
+      <div class="risk-box" x-show="cacheConfirm.preview && cacheConfirm.preview.truncatedByLimit">
+        <div class="risk-title">已达单次递归上限</div>
+        <div>已达单次递归上限（最多 3 层 / 200 个文件），建议进入更具体的子目录分批缓存，或仅缓存当前已扫到的前 200 个文件。</div>
+      </div>
+      <div class="small muted"
+           x-show="cacheConfirm.preview && cacheConfirm.preview.hasSubdirectories && !cacheConfirm.preview.truncatedByLimit">
+        包含子目录：将按最多 3 层受控递归缓存，期间可在任务面板一键全部终止。
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:6px;">
+        <button type="button" class="sm outline" @click="cancelCacheCloudConfirm()">取消</button>
+        <button type="button" class="sm" :disabled="isPending('cacheCloudDir')" @click="confirmCacheCloudDir()"
+                x-text="isPending('cacheCloudDir') ? '缓存中…' : '开始缓存'"></button>
+      </div>
+    </div>
+  </div>
+
   <!-- 本地文件安全删除弹窗 -->
   <div class="modal-backdrop" x-show="localDeleteOpen" :hidden="!localDeleteOpen" hidden @click.self="cancelLocalDelete()" style="z-index:74;">
     <div class="modal-sheet">
@@ -1925,8 +2071,8 @@
           <div class="small muted" x-text="line"></div>
         </template>
         <div class="risk-box" x-show="localDeleteAffected.length > 0">
-          <div class="risk-title">⚠ 以下已启用课表引用了该内容：</div>
-          <div class="risk-names" x-text="localDeleteAffected.join('、')"></div>
+          <div class="risk-title" x-text="'当前有 ' + localDeleteAffectedCount + ' 条排课步骤正在使用此本地目录'"></div>
+          <div class="risk-names" x-text="'受影响：' + localDeleteAffected.join('、')"></div>
           <div>删除后相关时段可能少播或空播，请确认后再继续。</div>
         </div>
         <div class="small muted">只删除本机本地文件，不会删除网盘源文件；不支持移动或重命名。</div>
