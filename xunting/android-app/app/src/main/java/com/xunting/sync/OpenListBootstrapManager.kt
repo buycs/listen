@@ -33,6 +33,54 @@ class OpenListBootstrapManager(
     @Volatile
     private var rateLimitedRecoveryEpoch: Long = -1L
 
+    /** 托管管理员 Token 缓存：同一 OpenList 进程代际内复用，仅在 401/失效时串行刷新一次 */
+    @Volatile
+    private var cachedAuth: OpenListBootstrapAuth? = null
+
+    @Volatile
+    private var cachedAuthEpoch: Long = Long.MIN_VALUE
+
+    private val directoryCacheBypass = OpenListDirectoryCacheBypass(
+        isServiceReady = { isLocalOpenListServiceReady() },
+        cachedTokenProvider = { currentCachedAuth()?.token },
+        tokenRefresher = { failedToken -> refreshAuthAfterUnauthorized(failedToken).map { it.token } },
+        refreshCall = { token, fsPath -> apiClient.listFsDirectory(token, fsPath, refresh = true) },
+        onLog = { message -> runCatching { android.util.Log.i("OpenListBypass", message) } }
+    )
+
+    private fun currentCachedAuth(): OpenListBootstrapAuth? {
+        val auth = cachedAuth ?: return null
+        if (cachedAuthEpoch != processManager.recoveryEpoch) {
+            cachedAuth = null
+            return null
+        }
+        return auth
+    }
+
+    private fun rememberAuth(auth: OpenListBootstrapAuth) {
+        cachedAuth = auth
+        cachedAuthEpoch = processManager.recoveryEpoch
+    }
+
+    private fun isLocalOpenListServiceReady(): Boolean =
+        processManager.isAliveNow() && processManager.state.value.phase == OpenListPhase.RUNNING
+
+    private suspend fun refreshAuthAfterUnauthorized(failedToken: String): Result<OpenListBootstrapAuth> =
+        authMutex.withLock {
+            val current = currentCachedAuth()
+            if (current != null && current.token != failedToken) {
+                return@withLock Result.success(current)
+            }
+            cachedAuth = null
+            authenticateLocked().onSuccess { rememberAuth(it) }
+        }
+
+    /** 显式手动刷新网盘目录时穿透本机 OpenList 30 分钟目录缓存（仅本机托管源生效） */
+    suspend fun refreshDirectoryCache(
+        source: com.xunting.data.db.CloudSourceEntity,
+        remotePath: String
+    ): Result<Unit> = directoryCacheBypass.refresh(source.baseUrl, remotePath)
+
     /** 同一 OpenList 进程代际内 429 熔断；一键重启/新进程拉起后 recoveryEpoch 变化自动解除 */
     fun isRateLimitCircuitOpen(): Boolean =
         rateLimitedRecoveryEpoch >= 0L && rateLimitedRecoveryEpoch == processManager.recoveryEpoch
@@ -55,10 +103,10 @@ class OpenListBootstrapManager(
 
     /** 应用启动后的后台预自举：失败只记录结果，不删除/覆盖任何已有配置 */
     suspend fun ensureInitialized(): Result<OpenListBootstrapAuth> =
-        authMutex.withLock { authenticateLocked() }
+        authMutex.withLock { authenticateLocked() }.onSuccess { rememberAuth(it) }
 
     suspend fun authenticate(): Result<OpenListBootstrapAuth> =
-        authMutex.withLock { authenticateLocked() }
+        authMutex.withLock { authenticateLocked() }.onSuccess { rememberAuth(it) }
 
     private suspend fun authenticateLocked(): Result<OpenListBootstrapAuth> {
         if (isRateLimitCircuitOpen()) {
@@ -270,6 +318,13 @@ class OpenListBootstrapManager(
                 IllegalStateException("新密码登录验证失败：${err?.message ?: "请重试"}")
             )
         }
+        rememberAuth(
+            OpenListBootstrapAuth(
+                token = loginRes.getOrThrow(),
+                username = OpenListBootstrapPolicy.DEFAULT_ADMIN_USERNAME,
+                password = clean
+            )
+        )
         val binding = OpenListBootstrapPolicy.planLocalSourceBinding(
             database.cloudSourceDao().getAll(),
             OpenListBootstrapPolicy.DEFAULT_ADMIN_USERNAME,

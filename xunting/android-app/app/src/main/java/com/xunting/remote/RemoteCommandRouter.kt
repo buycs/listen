@@ -35,6 +35,7 @@ import com.xunting.media.XuntingPlaybackService
 import com.xunting.sync.CacheLruEvictor
 import com.xunting.sync.CloudCachePlanner
 import com.xunting.sync.DownloadManager
+import com.xunting.sync.OpenListDirectoryRefreshPolicy
 import com.xunting.sync.toDto
 import com.xunting.sync.WebDavClient
 import com.xunting.sync.WebDavEntry
@@ -1242,10 +1243,11 @@ class RemoteCommandRouter(
                 "LIST_CLOUD_DIR" -> {
                     val sourceId = p?.long("sourceId")
                     val remotePath = WebDavXmlParser.normalizeRemotePath(p?.str("remotePath") ?: "/")
+                    val forceRefresh = OpenListDirectoryRefreshPolicy.parseForceRefresh(p)
                     val source = withContext(Dispatchers.IO) {
                         sourceId?.let { db.cloudSourceDao().getById(it) } ?: webDavClient.getDefaultSource()
                     } ?: error("未找到已配置的 OpenList 网盘源")
-                    val entries = webDavClient.listDirectory(source, remotePath)
+                    val entries = webDavClient.listDirectory(source, remotePath, forceRefresh = forceRefresh)
                     json.encodeToJsonElement(CloudDirListingDto(source, remotePath, entries))
                 }
                 "GET_NETDISK_CACHE_STATUS" -> {

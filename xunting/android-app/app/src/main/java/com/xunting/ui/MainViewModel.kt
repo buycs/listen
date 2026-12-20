@@ -822,7 +822,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun loadCloudDir(path: String = _netdiskLibrary.value.path) {
+    fun loadCloudDir(
+        path: String = _netdiskLibrary.value.path,
+        forceRefresh: Boolean = false
+    ) {
         val normalized = com.xunting.sync.WebDavXmlParser.normalizeRemotePath(path.ifBlank { "/" })
         _netdiskLibrary.value = _netdiskLibrary.value.copy(
             path = normalized,
@@ -863,7 +866,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ) {
                     error(com.xunting.sync.OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE)
                 }
-                val entries = app.webDavClient.listDirectory(source, normalized)
+                val entries = app.webDavClient.listDirectory(
+                    source = source,
+                    remotePath = normalized,
+                    forceRefresh = forceRefresh
+                )
+                // 用最新目录结果整体覆盖 App 侧该路径的内存快照，避免残留旧条目
                 _netdiskLibrary.value = _netdiskLibrary.value.copy(
                     path = normalized,
                     loading = false,
@@ -883,7 +891,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun refreshCloudDir() = loadCloudDir(_netdiskLibrary.value.path)
+    /** 显式点击刷新：穿透本机 OpenList 30 分钟目录缓存并覆盖内存快照 */
+    fun refreshCloudDir() = loadCloudDir(_netdiskLibrary.value.path, forceRefresh = true)
 
     fun openCloudDir(entry: com.xunting.sync.WebDavEntry) {
         if (entry.isDirectory) loadCloudDir(entry.remotePath)

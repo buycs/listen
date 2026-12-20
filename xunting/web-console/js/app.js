@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v219',
+    webShellVersion: 'v220',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -5380,13 +5380,20 @@ onWheelScroll(e) {
       }
     },
 
-    async loadCloudDir(path, silent) {
+    async refreshCloudDir() {
+      await this.loadCloudDir(this.cloudPath || '/', false, true);
+    },
+
+    async loadCloudDir(path, silent, forceRefresh = false) {
       const targetPath = path || this.cloudPath || '/';
       this.cloudPath = targetPath;
       this.cloudLoading = true;
       this.cloudError = '';
       try {
-        const data = await this.cmd('LIST_CLOUD_DIR', { remotePath: targetPath }, true);
+        const data = await this.cmd('LIST_CLOUD_DIR', {
+          remotePath: targetPath,
+          forceRefresh: !!forceRefresh,
+        }, true);
         if (data) {
           this.cloudSource = data.source || null;
           this.cloudPath = data.currentPath || targetPath;

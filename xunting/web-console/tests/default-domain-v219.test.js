@@ -4,7 +4,7 @@
  * 1. 全新配置默认使用 https://listen.xtbox.top；
  * 2. 旧默认 workers.dev（末尾有无 /）自动迁移；
  * 3. 自定义自建公网地址严格保留不被覆盖；
- * 4. v219 版本号与输入框占位同步。
+ * 4. v220 版本号与输入框占位同步。
  */
 const assert = require('assert/strict');
 const fs = require('fs');
@@ -30,7 +30,7 @@ const storage = new MemoryStorage();
 global.localStorage = storage;
 const transport = require(path.join(webDir, 'js/transport.js'));
 
-assert.ok(html.includes('?v=219') && sw.includes('xunting-shell-v219') && js.includes("webShellVersion: 'v219'"), 'Web 壳版本应为 v219');
+assert.ok(html.includes('?v=220') && sw.includes('xunting-shell-v220') && js.includes("webShellVersion: 'v220'"), 'Web 壳版本应为 v220');
 assert.ok(html.includes('placeholder="https://listen.xtbox.top"'), 'Web 配对表单占位应同步新默认域名');
 assert.ok(!html.includes(LEGACY_DEFAULT), 'Web 页面占位不得残留旧默认 workers.dev 地址');
 assert.equal(transport.DEFAULT_REMOTE_URL, NEW_DEFAULT);

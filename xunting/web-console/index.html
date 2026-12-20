@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=219" />
+  <link rel="stylesheet" href="css/style.css?v=220" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=219"></script>
-  <script src="js/transport.js?v=219"></script>
-  <script src="js/qr-decoder.js?v=219"></script>
-  <script src="js/app.js?v=219"></script>
+  <script src="js/crypto.js?v=220"></script>
+  <script src="js/transport.js?v=220"></script>
+  <script src="js/qr-decoder.js?v=220"></script>
+  <script src="js/app.js?v=220"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -1295,7 +1295,7 @@
                       x-text="downloadBadgeCount() > 99 ? '99+' : downloadBadgeCount()"></span>
               </button>
               <button type="button" class="lib-head-btn" title="刷新网盘目录" aria-label="刷新网盘目录"
-                      @click.stop="loadCloudDir(cloudPath)">
+                      @click.stop="refreshCloudDir()">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.34 5.66"/><path d="M20 4v7h-7"/></svg>
               </button>
             </div>
@@ -1313,7 +1313,7 @@
           <template x-if="!cloudLoading && cloudPath === '/' && cloudEntries.length === 0">
             <div class="col lib-empty" style="align-items:center;gap:8px;">
               <div class="muted small">暂未挂载网盘，请在熏听机 App 端完成登录配置</div>
-              <button type="button" class="sm outline" @click.stop="loadCloudDir('/')">刷新状态</button>
+              <button type="button" class="sm outline" @click.stop="refreshCloudDir()">刷新状态</button>
             </div>
           </template>
 

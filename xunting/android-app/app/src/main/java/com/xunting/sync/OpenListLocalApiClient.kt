@@ -642,6 +642,48 @@ class OpenListLocalApiClient(
         }
     }
 
+    /**
+     * 显式刷新本机 OpenList 目录缓存：POST /api/fs/list，请求体 refresh=true。
+     * 复用调用方传入的托管管理员 Token；401/Token 失效由上层串行刷新 Token 后重试一次。
+     */
+    suspend fun listFsDirectory(
+        token: String,
+        fsPath: String,
+        refresh: Boolean = true
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = OpenListDirectoryRefreshPolicy
+                .buildFsListRequestBody(fsPath, refresh = refresh)
+                .toRequestBody(JSON_MEDIA_TYPE)
+            val req = Request.Builder()
+                .url(url(OpenListDirectoryRefreshPolicy.FS_LIST_ENDPOINT))
+                .header("Authorization", token)
+                .post(body)
+                .build()
+            okHttpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw OpenListApiException(
+                        resp.code,
+                        formatOpenListApiError(resp.code, raw, "刷新网盘目录")
+                    )
+                }
+                val parsed = runCatching {
+                    json.decodeFromString<OpenListApiResp<JsonObject>>(raw)
+                }.getOrElse {
+                    throw OpenListApiException(resp.code, "刷新网盘目录失败：OpenList 返回数据格式异常")
+                }
+                if (parsed.code != 200) {
+                    val code = parsed.code.takeIf { it > 0 } ?: resp.code
+                    throw OpenListApiException(
+                        code,
+                        formatOpenListApiError(code, raw, "刷新网盘目录")
+                    )
+                }
+            }
+        }
+    }
+
     private fun executeUpsert(token: String, plan: StorageUpsertPlan) {
         val action = if (plan.isUpdate) "更新网盘挂载" else "写入网盘挂载"
         val body = serializeUpsertRequest(plan.request).toRequestBody(JSON_MEDIA_TYPE)

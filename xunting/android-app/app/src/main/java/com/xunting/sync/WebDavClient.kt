@@ -178,6 +178,8 @@ class WebDavClient(
     private val rootDirProvider: suspend () -> String = { "" }
 ) {
     companion object {
+        private val logger = java.util.logging.Logger.getLogger(WebDavClient::class.java.name)
+
         private const val PROPFIND_XML =
             """<?xml version="1.0" encoding="utf-8"?><D:propfind xmlns:D="DAV:"><D:prop><D:displayname/><D:getcontentlength/><D:resourcetype/></D:prop></D:propfind>"""
     }
@@ -195,6 +197,13 @@ class WebDavClient(
      */
     @Volatile
     var onAuthHttpError: ((remotePath: String, httpCode: Int) -> Unit)? = null
+
+    /**
+     * 显式 forceRefresh 且源为本机托管 OpenList 时的缓存穿透钩子：
+     * 由应用层接入 OpenListBootstrapManager；失败只记录日志并继续走原 WebDAV 刷新，绝不阻塞。
+     */
+    @Volatile
+    var onForceRefreshLocalOpenList: (suspend (CloudSourceEntity, String) -> Result<Unit>)? = null
 
     fun buildAuthHeader(source: CloudSourceEntity): String? {
         val u = source.username?.trim().orEmpty()
@@ -248,11 +257,28 @@ class WebDavClient(
      */
     suspend fun listDirectory(
         source: CloudSourceEntity,
-        remotePath: String = "/"
+        remotePath: String = "/",
+        forceRefresh: Boolean = false
     ): List<WebDavEntry> = withContext(Dispatchers.IO) {
         if (!OpenListBootstrapPolicy.isSourceCredentialReady(source)) {
             error("本机 OpenList 尚未完成凭据初始化，已阻止空凭据 WebDAV 请求")
         }
+        OpenListDirectoryRefreshPolicy.runBypassIfNeeded(
+            forceRefresh = forceRefresh,
+            sourceBaseUrl = source.baseUrl,
+            remotePath = remotePath,
+            onBypass = { path ->
+                val hook = onForceRefreshLocalOpenList
+                if (hook == null) {
+                    Result.failure(IllegalStateException("未接入本机 OpenList 缓存穿透处理器"))
+                } else {
+                    hook(source, path)
+                }
+            },
+            onFailure = { err ->
+                logger.warning("OpenList cache bypass failed, fallback to WebDAV: ${err.message ?: err::class.java.simpleName}")
+            }
+        )
         val url = WebDavXmlParser.buildRequestUrl(source.baseUrl, remotePath)
         val reqBuilder = Request.Builder()
             .url(url)

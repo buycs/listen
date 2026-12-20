@@ -163,6 +163,10 @@ class XuntingApplication : Application() {
             apiClient = openListApiClient,
             webDavClient = webDavClient
         )
+        // 显式刷新网盘目录时穿透本机 OpenList 30 分钟缓存；日常浏览保持命中缓存
+        webDavClient.onForceRefreshLocalOpenList = { source, remotePath ->
+            openListBootstrap.refreshDirectoryCache(source, remotePath)
+        }
         // 被动钩子：WebDAV 访问或下载重试耗尽遇到 401/403 时触发凭证失效核验
         webDavClient.onAuthHttpError = { remotePath, code ->
             cloudAuthAlertMonitor.onAuthFailureExhausted(remotePath, "HTTP $code")
