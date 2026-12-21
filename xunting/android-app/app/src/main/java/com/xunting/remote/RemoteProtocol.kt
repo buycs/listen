@@ -286,7 +286,11 @@ data class ListeningPlanDto(
     /** 滑窗「遍数（BY_ROUNDS）」当前窗口内曲目下标（0 起） */
     val trackIndexInWindow: Int = 0,
     /** 计划级续播衔接回退秒数（3..600，默认 3） */
-    val resumeRewindSec: Int = 3
+    val resumeRewindSec: Int = 3,
+    /** 顺序播放到尾是否折返循环（默认 true，旧 Web 自动忽略） */
+    val loopAtEnd: Boolean = true,
+    /** 顺序播放是否启用断点续播（方案 B 下等价于 playMode == SEQ_RESUME） */
+    val resumeEnabled: Boolean = false
 )
 
 @Serializable
@@ -498,3 +502,21 @@ private fun JsonObject?.parseConflictPolicy(): ConflictPolicy {
 
 private fun JsonObject.stringArg(key: String): String? =
     (get(key) as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+
+/**
+ * 方案 B：顺序播放与断点续播的 playMode 写回映射（纯函数，便于单测防旧版 Web 误覆盖）：
+ * - explicitResumeEnabled == null（未携带该字段，如旧版 Web 保存）：完整保留 rawPlayMode；
+ * - explicitResumeEnabled != null 且 rawPlayMode 为 ALL / SEQ_RESUME：开启映射为 SEQ_RESUME，关闭映射为 ALL；
+ * - 其余模式（SLIDING_WINDOW / SHUFFLE / EBBINGHAUS）：保持原样不被改写。
+ */
+fun resolvePlanPlayModeWithResume(rawPlayMode: String, explicitResumeEnabled: Boolean?): String {
+    if (explicitResumeEnabled == null) return rawPlayMode
+    return if (rawPlayMode == com.xunting.data.db.PlaybackMode.ALL ||
+        rawPlayMode == com.xunting.data.db.PlaybackMode.SEQ_RESUME
+    ) {
+        if (explicitResumeEnabled) com.xunting.data.db.PlaybackMode.SEQ_RESUME
+        else com.xunting.data.db.PlaybackMode.ALL
+    } else {
+        rawPlayMode
+    }
+}

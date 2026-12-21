@@ -707,11 +707,9 @@ class RemoteCommandRouter(
                     }
                     val savedId = withContext(Dispatchers.IO) {
                         val dao = db.scheduleStepDao()
-                        // 结束条件三选一；顺序续播按 SPEC 强制按时长
-                        val planMode = db.listeningPlanDao().getById(planId)?.playMode
-                        val picked = requestedStopType.takeIf { it in StepStopType.ALL }
+                        // 所有播放模式均已放开全部 5 种结束条件（含顺序续播使用到点即停/轮数/每首/总首数）
+                        val stopType = requestedStopType.takeIf { it in StepStopType.ALL }
                             ?: StepStopType.BY_DURATION
-                        val stopType = if (planMode == PlaybackMode.SEQ_RESUME) StepStopType.BY_DURATION else picked
                         val isDuration = stopType == StepStopType.BY_DURATION ||
                             stopType == StepStopType.BY_DURATION_HARD
                         val effectiveRepeat = if (isDuration) 1 else repeatCount.coerceAtLeast(1)
@@ -867,12 +865,19 @@ class RemoteCommandRouter(
                             ?: com.xunting.domain.compiler.PlanTrackSelection.parseIds(existing.trackIdsJson)
                         val rawModeParams = p?.str("modeParamsJson")
                             ?.takeIf { it.isNotBlank() && it != "null" }
+                        // resumeEnabled 严格按可空解析：仅当请求体显式携带时才按方案 B 映射 playMode，避免未刷新旧版 Web 误关续播
+                        val hasResumeEnabled = p?.containsKey("resumeEnabled") == true
+                        val explicitResumeEnabled = if (hasResumeEnabled) p?.bool("resumeEnabled") else null
+                        val hasLoopAtEnd = p?.containsKey("loopAtEnd") == true
+                        val explicitLoopAtEnd = if (hasLoopAtEnd) p?.bool("loopAtEnd") else null
                         val hasDirectModeFields = p?.containsKey("dailyNew") == true ||
                             p?.containsKey("intervals") == true ||
                             p?.containsKey("reviewRepeat") == true ||
                             p?.containsKey("newRepeat") == true ||
                             p?.containsKey("targetRounds") == true ||
-                            p?.containsKey("resumeRewindSec") == true
+                            p?.containsKey("resumeRewindSec") == true ||
+                            hasLoopAtEnd ||
+                            hasResumeEnabled
                         // 局部安全合并 modeParamsJson：先合并 incoming JSON 中实际出现的键，再叠加独立字段，绝不冲掉其他模式参数
                         val mergedModeParams = when {
                             rawModeParams != null || hasDirectModeFields -> {
@@ -890,19 +895,18 @@ class RemoteCommandRouter(
                                     reviewRepeat = p?.int("reviewRepeat"),
                                     newRepeat = p?.int("newRepeat"),
                                     targetRounds = p?.int("targetRounds"),
-                                    resumeRewindSec = p?.int("resumeRewindSec")
+                                    resumeRewindSec = p?.int("resumeRewindSec"),
+                                    loopAtEnd = explicitLoopAtEnd,
+                                    resumeEnabled = explicitResumeEnabled
                                 )
                             }
                             else -> null
                         }
-                        val nextPlayMode = p?.str("playMode") ?: existing.playMode
+                        val rawPlayMode = p?.str("playMode") ?: existing.playMode
+                        val nextPlayMode = resolvePlanPlayModeWithResume(rawPlayMode, explicitResumeEnabled)
                         val nextWindowAdvance = p?.str("windowAdvance") ?: existing.windowAdvance
-                        val requestedContinueDaily = p?.bool("continueDaily") ?: existing.continueDaily
-                        val effectiveContinueDaily = com.xunting.domain.compiler.ContinueDailyPolicy.eligible(
-                            continueDaily = requestedContinueDaily,
-                            playMode = nextPlayMode,
-                            windowAdvance = nextWindowAdvance
-                        )
+                        // continueDaily 已由统一滑窗游标取代，统一写回 false 并清理旧快照
+                        val effectiveContinueDaily = false
                         val edited = existing.copy(
                             name = p?.str("name")?.ifBlank { existing.name } ?: existing.name,
                             targetType = targetType,
@@ -924,9 +928,7 @@ class RemoteCommandRouter(
                             ebbinghausDayIndex = (p?.int("ebbinghausDayIndex") ?: existing.ebbinghausDayIndex).coerceAtLeast(0)
                         )
                         ListeningPlanRepository(db).savePlanEdit(edited)
-                        if (!effectiveContinueDaily) {
-                            db.continueDailySnapshotDao().deleteByPlan(planId)
-                        }
+                        db.continueDailySnapshotDao().deleteByPlan(planId)
                     }
                     precachePlanAsync(planId)
                     onStateMutated(true)

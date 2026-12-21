@@ -91,12 +91,41 @@ class PlanBindingTest {
 
     // 第 7 节第 2 条：精准 Diff
     @Test
-    fun `renaming or changing window params keeps progress and stamp`() {
-        val old = plan()
-        val edited = old.copy(name = "改名", windowSize = 5, stepSize = 2, oldTrackRepeat = 2, newTrackRepeat = 3)
+    fun `renaming or changing loop and rewind params keeps progress and stamp`() {
+        val old = plan(playMode = PlaybackMode.SEQ_RESUME)
+        val edited = old.copy(
+            name = "改名",
+            modeParamsJson = """{"loopAtEnd":false,"resumeRewindSec":300}"""
+        )
         val saved = PlanBinding.applyPlanEdit(old, edited)
         assertEquals(4, saved.cursorIndex)
         assertEquals(12_000L, saved.positionMs)
+        assertEquals("2026-12-10", saved.lastPlayedDate)
+    }
+
+    @Test
+    fun `changing sliding window structure resets position while keeping cursor and stamp`() {
+        val old = plan(playMode = PlaybackMode.SLIDING_WINDOW)
+        val edited = old.copy(windowSize = 5, stepSize = 2, oldTrackRepeat = 2, newTrackRepeat = 3)
+        val saved = PlanBinding.applyPlanEdit(old, edited)
+        assertEquals(4, saved.cursorIndex)
+        assertEquals(0L, saved.positionMs)
+        assertEquals("2026-12-10", saved.lastPlayedDate)
+    }
+
+    @Test
+    fun `turning off sliding window resume clears position while preserving cursor days and stamp`() {
+        val old = plan(
+            playMode = PlaybackMode.SLIDING_WINDOW,
+            cursor = 4,
+            positionMs = 95_000L,
+            lastPlayed = "2026-12-10"
+        ).copy(windowPlayedDays = 2, modeParamsJson = """{"targetRounds":3,"resumeEnabled":true}""")
+        val edited = old.copy(modeParamsJson = """{"targetRounds":3,"resumeEnabled":false}""")
+        val saved = PlanBinding.applyPlanEdit(old, edited)
+        assertEquals(4, saved.cursorIndex)
+        assertEquals(0L, saved.positionMs)
+        assertEquals(2, saved.windowPlayedDays)
         assertEquals("2026-12-10", saved.lastPlayedDate)
     }
 

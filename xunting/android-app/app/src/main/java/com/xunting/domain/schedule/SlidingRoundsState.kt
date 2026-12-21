@@ -16,24 +16,28 @@ import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /**
- * 滑动窗口「遍数（BY_ROUNDS）」模式运行态（零点不清零）：
+ * 滑动窗口统一运行态（v2，覆盖 DAILY / PER_TRIGGER / BY_ROUNDS / MANUAL 全部推进方式，零点不清零）：
  * - 持久化在 strategy_states 表的 daily_queue_snapshot_json 列中（按 planId 隔离，天然随 BackupManager 备份恢复）
  * - 毫秒断点复用 listening_plans.position_ms（已受 ScheduleSnapshotRepository.contentKey 隔离，避免心跳风暴）
+ * - windowCursorIndex 用于校验窗口是否发生推进/切换；v1 老数据反序列化时自动为 null（向后兼容）
  */
 @Serializable
 data class SlidingRoundsRuntime(
-    val v: Int = 1,
-    /** 当前处于第几遍（0-based：0 表示第 1 遍） */
+    val v: Int = 2,
+    /** 当前处于第几遍（0-based：0 表示第 1 遍，仅 BY_ROUNDS 语义使用） */
     val currentRound: Int = 0,
     /** 当前窗口展开序列中的曲目下标（0-based） */
-    val trackIndexInWindow: Int = 0
+    val trackIndexInWindow: Int = 0,
+    /** 该运行态归属的窗口起点游标（用于跨日/按场推进后自动归零窗内进度） */
+    val windowCursorIndex: Int? = null
 )
 
 /**
- * 编排出的单个播放单元对应的遍数进度锚点：
+ * 编排出的单个播放单元对应的进度锚点：
  * - 播放中落盘（心跳/暂停/销毁）记录当前 (cursorIndex, currentRound, trackIndexInWindow, positionMs)
  * - 单曲播完（或距末尾 <= 3s）推进到 (nextCursorIndex, nextRound, nextTrackIndexInWindow, 0ms)
  */
+@Serializable
 data class SlidingRoundUnitMark(
     val cursorIndex: Int,
     val currentRound: Int,
@@ -61,9 +65,10 @@ object SlidingRoundsCodec {
 
     fun encode(runtime: SlidingRoundsRuntime): String = json.encodeToString(
         runtime.copy(
-            v = 1,
+            v = 2,
             currentRound = runtime.currentRound.coerceAtLeast(0),
-            trackIndexInWindow = runtime.trackIndexInWindow.coerceAtLeast(0)
+            trackIndexInWindow = runtime.trackIndexInWindow.coerceAtLeast(0),
+            windowCursorIndex = runtime.windowCursorIndex?.coerceAtLeast(0)
         )
     )
 
@@ -73,12 +78,13 @@ object SlidingRoundsCodec {
             ?: return SlidingRoundsRuntime()
         return parsed.copy(
             currentRound = parsed.currentRound.coerceAtLeast(0),
-            trackIndexInWindow = parsed.trackIndexInWindow.coerceAtLeast(0)
+            trackIndexInWindow = parsed.trackIndexInWindow.coerceAtLeast(0),
+            windowCursorIndex = parsed.windowCursorIndex?.coerceAtLeast(0)
         )
     }
 }
 
-/** 读写 strategy_states 中的 BY_ROUNDS 运行态（零 Room 迁移，零点不清零） */
+/** 读写 strategy_states 中的滑窗统一运行态（零 Room 迁移，零点不清零） */
 class SlidingRoundsStore(private val db: XuntingDatabase) {
 
     suspend fun load(planId: Long): SlidingRoundsRuntime = withContext(Dispatchers.IO) {
@@ -88,13 +94,16 @@ class SlidingRoundsStore(private val db: XuntingDatabase) {
 
     suspend fun save(planId: Long, cursorIndex: Int, runtime: SlidingRoundsRuntime) = withContext(Dispatchers.IO) {
         val existing = db.strategyStateDao().getByItemId(planId)
+        val safeCursor = cursorIndex.coerceAtLeast(0)
         db.strategyStateDao().upsert(
             StrategyStateEntity(
                 scheduleItemId = planId,
-                cursorIndex = cursorIndex.coerceAtLeast(0),
+                cursorIndex = safeCursor,
                 lastAdvanceDate = existing?.lastAdvanceDate,
                 ebbinghausHistoryJson = existing?.ebbinghausHistoryJson,
-                dailyQueueSnapshotJson = SlidingRoundsCodec.encode(runtime),
+                dailyQueueSnapshotJson = SlidingRoundsCodec.encode(
+                    runtime.copy(windowCursorIndex = safeCursor)
+                ),
                 dailySnapshotDate = null
             )
         )
@@ -166,8 +175,18 @@ object SlidingRoundsEngine {
         return Triple(slice.nextCursorIndex, 0, 0)
     }
 
+    /** 判断本次单元完播是否恰好完成一整遍（递增 currentRound 或满遍推进下一窗口） */
+    fun isFullRoundCompletion(mark: SlidingRoundUnitMark): Boolean =
+        mark.nextTrackIndexInWindow == 0 &&
+            (mark.nextRound != mark.currentRound || mark.nextCursorIndex != mark.cursorIndex)
+
     /**
-     * 按当前步骤的停止条件展开连续播放序列（支持满遍后无缝继续播下一窗口开头）。
+     * 按当前步骤的停止条件展开连续播放序列，统一支持全部 4 种推进方式：
+     * - BY_ROUNDS：满 targetRounds 遍后无缝推进下一窗口；
+     * - DAILY / PER_TRIGGER / MANUAL：在当前窗口内接力续播并按停止条件同窗折返循环，绝不提前跳窗；
+     * - 校验 runtime.windowCursorIndex：与当前窗口起点不一致时自动归零窗内进度与断点；
+     * - resumeEnabled == false 时固定从窗首 00:00 起播（不应用 resumeRewindSec），但保留 BY_ROUNDS 已完成遍数；
+     * - 完整支持 BY_PER_TRACK（每首连播 N 遍）。
      */
     fun compose(
         plan: ListeningPlanEntity,
@@ -178,6 +197,8 @@ object SlidingRoundsEngine {
     ): SlidingRoundsComposition? {
         if (tracks.isEmpty()) return null
         val params = PlanModeParams.parse(plan.modeParamsJson)
+        val resumeEnabled = PlanModeParams.isSlidingResumeEnabled(plan.modeParamsJson)
+        val isByRoundsAdvance = plan.windowAdvance == com.xunting.data.db.WindowAdvance.BY_ROUNDS
         val targetRounds = params.targetRounds.coerceIn(
             PlanModeParams.MIN_TARGET_ROUNDS,
             PlanModeParams.MAX_TARGET_ROUNDS
@@ -197,17 +218,28 @@ object SlidingRoundsEngine {
             cursorIndex = cursor
         ) ?: return null
 
-        var round = runtime.currentRound.coerceIn(0, targetRounds - 1)
-        var trackIdxInWin = runtime.trackIndexInWindow.coerceIn(0, firstWindow.second.lastIndex)
+        // 若运行态记录的归属窗口与当前窗口不一致，说明窗口已推进/切换，自动归零窗内进度与断点
+        val windowMismatched = runtime.windowCursorIndex != null && runtime.windowCursorIndex != cursor
+        var round = when {
+            windowMismatched || !isByRoundsAdvance -> 0
+            else -> runtime.currentRound.coerceIn(0, targetRounds - 1)
+        }
+        var trackIdxInWin = if (windowMismatched || !resumeEnabled) {
+            0
+        } else {
+            runtime.trackIndexInWindow.coerceIn(0, firstWindow.second.lastIndex)
+        }
 
-        val originPosMs = plan.positionMs.coerceAtLeast(0L)
-        val startPosMs = (originPosMs - rewindMs).coerceAtLeast(0L)
+        val originPosMs = if (windowMismatched || !resumeEnabled) 0L else plan.positionMs.coerceAtLeast(0L)
+        val startPosMs = if (!resumeEnabled) 0L else (originPosMs - rewindMs).coerceAtLeast(0L)
 
         val speed = StepAdvancedPolicy.baseSpeed(step.speed, folderDefaultSpeed)
         val resultTracks = mutableListOf<TrackEntity>()
         val resultMarks = mutableListOf<SlidingRoundUnitMark>()
 
         val isDuration = step.stopType == StepStopType.BY_DURATION || step.stopType == StepStopType.BY_DURATION_HARD
+        val isPerTrack = step.stopType == StepStopType.BY_PER_TRACK
+        val perTrackRepeatCount = if (isPerTrack) step.repeatCount.coerceIn(1, 20) else 1
         val targetDurationMs = if (isDuration) (step.durationLimitMin.coerceAtLeast(1) + 15).toLong() * 60_000L else 0L
         val targetUnits = when (step.stopType) {
             StepStopType.BY_TOTAL_PLAYS -> step.repeatCount.coerceAtLeast(1).coerceAtMost(PlanTrackComposer.MAX_UNITS)
@@ -217,7 +249,7 @@ object SlidingRoundsEngine {
             }
             StepStopType.BY_PER_TRACK -> {
                 val baseLen = firstWindow.second.size
-                (baseLen * step.repeatCount.coerceAtLeast(1)).coerceAtMost(PlanTrackComposer.MAX_UNITS)
+                (baseLen * perTrackRepeatCount).coerceAtMost(PlanTrackComposer.MAX_UNITS)
             }
             else -> PlanTrackComposer.MAX_UNITS
         }
@@ -241,31 +273,58 @@ object SlidingRoundsEngine {
             val (slice, expanded) = windowPair
             val safeTrackIdx = trackIdxInWin.coerceIn(0, expanded.lastIndex)
             val track = tracks[expanded[safeTrackIdx]]
-            val (nextCursor, nextRound, nextTrackIdx) = nextStateAfterUnit(
-                slice = slice,
-                expandedSize = expanded.size,
-                targetRounds = targetRounds,
-                currentRound = round,
-                trackIndexInWindow = safeTrackIdx
-            )
-
-            resultTracks += track
-            resultMarks += SlidingRoundUnitMark(
-                cursorIndex = slice.startIndex,
-                currentRound = round,
-                trackIndexInWindow = safeTrackIdx,
-                nextCursorIndex = nextCursor,
-                nextRound = nextRound,
-                nextTrackIndexInWindow = nextTrackIdx
-            )
-
-            val durMs = if (track.durationMs > 0L) track.durationMs else 180_000L
-            val effectiveDurMs = if (resultTracks.size == 1 && startPosMs > 0L && startPosMs < durMs) {
-                durMs - startPosMs
+            val (nextCursor, nextRound, nextTrackIdx) = if (isByRoundsAdvance) {
+                nextStateAfterUnit(
+                    slice = slice,
+                    expandedSize = expanded.size,
+                    targetRounds = targetRounds,
+                    currentRound = round,
+                    trackIndexInWindow = safeTrackIdx
+                )
             } else {
-                durMs
+                // DAILY / PER_TRIGGER / MANUAL：同窗内循环，不自动推进 plan.cursorIndex
+                val nextTrack = safeTrackIdx + 1
+                if (nextTrack < expanded.size) {
+                    Triple(slice.startIndex, 0, nextTrack)
+                } else {
+                    Triple(slice.startIndex, 0, 0)
+                }
             }
-            accWallMs += (effectiveDurMs / speed).toLong()
+
+            val emitCount = if (isPerTrack) perTrackRepeatCount else 1
+            for (rep in 0 until emitCount) {
+                if (resultTracks.size >= PlanTrackComposer.MAX_UNITS) break
+                val isLastRep = rep == emitCount - 1
+                resultTracks += track
+                resultMarks += if (isLastRep) {
+                    SlidingRoundUnitMark(
+                        cursorIndex = slice.startIndex,
+                        currentRound = round,
+                        trackIndexInWindow = safeTrackIdx,
+                        nextCursorIndex = nextCursor,
+                        nextRound = nextRound,
+                        nextTrackIndexInWindow = nextTrackIdx
+                    )
+                } else {
+                    // 非末遍播完仍停留在同一窗内单元，确保中途打断或未播满 N 遍时不跳过该首
+                    SlidingRoundUnitMark(
+                        cursorIndex = slice.startIndex,
+                        currentRound = round,
+                        trackIndexInWindow = safeTrackIdx,
+                        nextCursorIndex = slice.startIndex,
+                        nextRound = round,
+                        nextTrackIndexInWindow = safeTrackIdx
+                    )
+                }
+
+                val durMs = if (track.durationMs > 0L) track.durationMs else 180_000L
+                val effectiveDurMs = if (resultTracks.size == 1 && startPosMs > 0L && startPosMs < durMs) {
+                    durMs - startPosMs
+                } else {
+                    durMs
+                }
+                accWallMs += (effectiveDurMs / speed).toLong()
+            }
 
             cursor = nextCursor
             round = nextRound

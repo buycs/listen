@@ -358,3 +358,20 @@ class PlaybackRestoreCoordinator {
         return true
     }
 }
+
+/**
+ * 串播单元起播偏移（startPositionMs）一次性消费策略（纯函数，便于 JVM 单测）：
+ * - 每个队列下标的续播偏移仅在首次自动切入或首次起播时消费一次；
+ * - 同场循环回到同一 index 或手动重播时归 0L；
+ * - 若该单元因网络抖动/403 在进入 STATE_READY 前触发重试，由播放器保留 activeUnitResolvedStartPosMs 沿用，不重复经过本函数。
+ */
+object UnitStartPositionPolicy {
+    fun resolveAutoAdvanceStartPositionMs(
+        unitStartPositionMs: Long,
+        targetIndex: Int,
+        consumedIndices: Set<Int>
+    ): Long {
+        if (targetIndex in consumedIndices) return 0L
+        return unitStartPositionMs.coerceAtLeast(0L)
+    }
+}

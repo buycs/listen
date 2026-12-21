@@ -21,6 +21,10 @@ data class ModeParams(
     val targetRounds: Int = 1,
     /** 计划级续播衔接回退秒数（3..600 秒，默认 3 秒；仅作用于跨场/跨天续播，不影响临时暂停） */
     val resumeRewindSec: Int = 3,
+    /** 顺序播放播到目录末尾时是否折返循环（默认 true，兼容老数据） */
+    val loopAtEnd: Boolean = true,
+    /** 顺序播放断点续播显式开关（可选，方案 B 下仍以 playMode == SEQ_RESUME 为主） */
+    val resumeEnabled: Boolean? = null,
     // EBBINGHAUS 参数
     val dailyNew: Int = 1,
     val intervals: List<Int> = listOf(1, 2, 4, 7, 15),
@@ -56,7 +60,11 @@ data class CompiledPlayUnit(
     val maxDurationMin: Int? = null,
     val advanceFolderResume: Boolean = false,
     /** 来源步骤的听众角色标签（JSON 数组，手动点播默认 "[]" 归未指定） */
-    val roleIdsJson: String = "[]"
+    val roleIdsJson: String = "[]",
+    /** 顺序续播时该单元在原目录中的真实 0-based 下标（供折返循环与冷启动快照精准对齐） */
+    val resumeTrackIndex: Int? = null,
+    /** 滑窗全推进方式通用：每个单元自带当前/下一游标锚点（冷启动快照自洽） */
+    val slidingRoundMark: com.xunting.domain.schedule.SlidingRoundUnitMark? = null
 ) {
     /** 播放解析时使用的显式来源；兼容旧快照空值仅按远端元数据兜底 */
     fun resolvedSource(): String = com.xunting.data.model.LibrarySource.resolve(source, remotePath)

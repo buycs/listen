@@ -61,4 +61,55 @@ class RemoteProtocolTest {
         assertNull(payload.epochSecOrNull("missing"))
         assertNull(payload.epochSecOrNull("bogus"))
     }
+
+    @Test
+    fun `upsert plan resumeEnabled mapping preserves legacy web requests`() {
+        // 旧版 Web 未携带 resumeEnabled（null）时：完整保留原 playMode，绝不误关续播
+        assertEquals("SEQ_RESUME", resolvePlanPlayModeWithResume("SEQ_RESUME", null))
+        assertEquals("ALL", resolvePlanPlayModeWithResume("ALL", null))
+        assertEquals("SLIDING_WINDOW", resolvePlanPlayModeWithResume("SLIDING_WINDOW", null))
+
+        // 新版 Web 显式携带 resumeEnabled：按方案 B 映射
+        assertEquals("SEQ_RESUME", resolvePlanPlayModeWithResume("ALL", true))
+        assertEquals("ALL", resolvePlanPlayModeWithResume("SEQ_RESUME", false))
+
+        // 非顺序模式不受 resumeEnabled 误覆盖
+        assertEquals("SLIDING_WINDOW", resolvePlanPlayModeWithResume("SLIDING_WINDOW", true))
+        assertEquals("EBBINGHAUS", resolvePlanPlayModeWithResume("EBBINGHAUS", false))
+    }
+
+    @Test
+    fun `listening plan dto keeps backward compatibility for loopAtEnd and resumeEnabled`() {
+        val legacyJson = """{"id":1,"name":"老计划","playMode":"SEQ_RESUME"}"""
+        val decoded = json.decodeFromString<ListeningPlanDto>(legacyJson)
+        assertTrue(decoded.loopAtEnd)
+        assertEquals(false, decoded.resumeEnabled)
+        assertEquals("SEQ_RESUME", decoded.playMode)
+    }
+
+    @Test
+    fun `sliding window nullable resumeEnabled preserves legacy json and merges explicit value`() {
+        // 模拟旧版 Web 未携带 resumeEnabled 且 modeParamsJson 不含该键 -> 保留原有 false
+        val existingRaw = """{"targetRounds":4,"resumeRewindSec":60,"resumeEnabled":false}"""
+        val legacyMerged = com.xunting.domain.compiler.PlanModeParams.merge(
+            existingRaw = com.xunting.domain.compiler.PlanModeParams.encode(
+                com.xunting.domain.compiler.PlanModeParams.mergeJson(existingRaw, """{"resumeRewindSec":120}""")
+            ),
+            resumeEnabled = null
+        )
+        assertEquals(false, legacyMerged.resumeEnabled)
+        assertEquals(120, legacyMerged.resumeRewindSec)
+        assertEquals(4, legacyMerged.targetRounds)
+
+        // 显式携带 resumeEnabled = true -> 合并写入且不改写 SLIDING_WINDOW playMode
+        assertEquals("SLIDING_WINDOW", resolvePlanPlayModeWithResume("SLIDING_WINDOW", true))
+        val explicitTrue = com.xunting.domain.compiler.PlanModeParams.merge(
+            existingRaw = com.xunting.domain.compiler.PlanModeParams.encode(legacyMerged),
+            resumeEnabled = true
+        )
+        assertEquals(true, explicitTrue.resumeEnabled)
+        assertEquals(true, com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(
+            com.xunting.domain.compiler.PlanModeParams.encode(explicitTrue)
+        ))
+    }
 }

@@ -2676,11 +2676,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updateStep(step: ScheduleStepEntity) {
         viewModelScope.launch(Dispatchers.IO) {
+            val normalizedStopType = step.stopType.takeIf { it in StepStopType.ALL } ?: StepStopType.BY_DURATION
+            val isDuration = normalizedStopType == StepStopType.BY_DURATION ||
+                normalizedStopType == StepStopType.BY_DURATION_HARD
             app.database.scheduleStepDao().update(
                 step.copy(
-                    stopType = step.stopType.takeIf { it in StepStopType.ALL } ?: StepStopType.BY_DURATION,
-                    repeatCount = if (step.stopType == StepStopType.BY_DURATION) 1 else step.repeatCount.coerceAtLeast(1),
-                    durationLimitMin = if (step.stopType == StepStopType.BY_DURATION) step.durationLimitMin.coerceAtLeast(1) else 0,
+                    stopType = normalizedStopType,
+                    repeatCount = if (isDuration) 1 else step.repeatCount.coerceAtLeast(1),
+                    durationLimitMin = if (isDuration) step.durationLimitMin.coerceAtLeast(1) else 0,
+                    maxDurationMin = if (isDuration) null else step.maxDurationMin?.takeIf { it > 0 },
                     speed = step.speed?.coerceIn(0.5f, 2.0f)
                 )
             )
@@ -3040,7 +3044,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             tracks = tracks,
             folderDefaultSpeed = folder.defaultSpeed ?: 1.0f,
             pendingCrossDay = context.pendingCrossDay,
-            ebbinghausTracks = context.ebbinghausTracks
+            ebbinghausTracks = context.ebbinghausTracks,
+            slidingRoundsRuntime = com.xunting.domain.schedule.SlidingRoundsCodec.decode(state?.dailyQueueSnapshotJson)
         )
     }
 }
@@ -3070,7 +3075,8 @@ data class StepPreviewSource(
     val tracks: List<com.xunting.data.db.TrackEntity>,
     val folderDefaultSpeed: Float = 1.0f,
     val pendingCrossDay: Boolean = false,
-    val ebbinghausTracks: List<com.xunting.data.db.TrackEntity>? = null
+    val ebbinghausTracks: List<com.xunting.data.db.TrackEntity>? = null,
+    val slidingRoundsRuntime: com.xunting.domain.schedule.SlidingRoundsRuntime? = null
 )
 
 /** 排课页 UI 状态快照 */

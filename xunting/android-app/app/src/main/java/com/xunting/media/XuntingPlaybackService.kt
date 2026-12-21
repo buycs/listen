@@ -34,6 +34,7 @@ import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import androidx.room.withTransaction
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -209,6 +210,15 @@ class XuntingPlaybackService : MediaSessionService() {
     private var activeSlotManual: Boolean = false
     private val manualEffectiveStepIds = mutableSetOf<Long>()
     private val manualTriggerAdvancedStepIds = mutableSetOf<Long>()
+    // 串播单元起播偏移一次性消费集合：防同场循环回 0 或二次切入重复回退
+    private val consumedUnitStartIndices = mutableSetOf<Int>()
+    // 当前单元首次起播已解析的偏移量与是否已成功进入 STATE_READY（重试时不丢失续播偏移）
+    private var activeUnitResolvedStartPosMs: Long = 0L
+    private var activeUnitReachedReady: Boolean = false
+    // 滑窗 DAILY 延迟推进已落盘步骤集合（保证每个步骤单次会话最多推进一次）
+    private val committedDailyAdvanceStepIds = mutableSetOf<Long>()
+    // 步骤时长到期 2s 渐弱停播防重入锁（防 250ms 轮询多次拉起 fadeOutAndStop）
+    private var stepFadeOutInProgress: Boolean = false
     private var activeStepId: Long = -1L
     private var activeStepStartElapsedMs: Long = 0L
     private var softStopWaitingTrackEnd: Boolean = false
@@ -820,12 +830,15 @@ class XuntingPlaybackService : MediaSessionService() {
             val idx = (startIndex ?: folder.lastTrackIndex).coerceIn(0, units.lastIndex)
             val seekPos = if (startIndex == null) folder.lastPositionMs else 0L
 
-            // 手动点播接管：先存旧时间槽断点与当日剩余队列，再结束会话
+            // 手动点播接管：先等待旧时间槽断点落盘完成，再结束会话
             if (activeSlotId != null) {
-                persistActiveSlotProgress(naturalEnd = false)
-                persistContinueDailySnapshot()
+                persistActiveSlotProgressAwait(naturalEnd = false, stepCompleted = false)
                 clearSlotSession()
             }
+            consumedUnitStartIndices.clear()
+            activeUnitResolvedStartPosMs = 0L
+            activeUnitReachedReady = false
+            stepFadeOutInProgress = false
             activePlan = null
             activePlanStepIds = emptyList()
             manualSpeedOverride = null
@@ -1042,9 +1055,10 @@ class XuntingPlaybackService : MediaSessionService() {
         gapJob?.cancel()
         stopSeqResumeHeartbeat()
         clearPendingPreempt()
+        stepFadeOutInProgress = false
         interruptNetdiskBufferingIfNeeded()
         // 自动串播被暂停：先存后停，进度冻结
-        persistActiveSlotProgress(naturalEnd = false)
+        persistActiveSlotProgress(naturalEnd = false, stepCompleted = false)
         if (saveDailySnapshot) saveContinueDailySnapshotIfNeeded()
         if (player.isPlaying) {
             lastKnownPositionMs = player.currentPosition.coerceAtLeast(lastKnownPositionMs)
@@ -1104,6 +1118,10 @@ class XuntingPlaybackService : MediaSessionService() {
                 queueEndedStandby = false
                 suppressPlayLogSnapshotPersist = false
                 userManuallyPaused = false
+                consumedUnitStartIndices.clear()
+                activeUnitResolvedStartPosMs = 0L
+                activeUnitReachedReady = false
+                stepFadeOutInProgress = false
                 activeStepId = -1L
                 activeStepStartElapsedMs = 0L
                 lastKnownPositionMs = 0L
@@ -1152,15 +1170,19 @@ class XuntingPlaybackService : MediaSessionService() {
             }
             ResumeAction.RELOAD_UNIT_AND_PLAY -> {
                 val unit = queueUnits.getOrNull(currentIndex) ?: return
-                val hwMs = resumeHighWaterTracker.currentHighWaterMs(highWaterKey(unit.sourceStepId, currentIndex))
-                val durMs = player.duration.takeIf { it > 0L } ?: unit.durationMs
-                val safePosMs = PlaybackResumePolicy.computeSafeResumePositionMs(
-                    currentPositionMs = player.currentPosition,
-                    lastKnownPositionMs = lastKnownPositionMs,
-                    highWaterPositionMs = hwMs,
-                    durationMs = durMs,
-                    playbackState = player.playbackState
-                )
+                val safePosMs = if (!activeUnitReachedReady && activeUnitResolvedStartPosMs > 0L) {
+                    activeUnitResolvedStartPosMs
+                } else {
+                    val hwMs = resumeHighWaterTracker.currentHighWaterMs(highWaterKey(unit.sourceStepId, currentIndex))
+                    val durMs = player.duration.takeIf { it > 0L } ?: unit.durationMs
+                    PlaybackResumePolicy.computeSafeResumePositionMs(
+                        currentPositionMs = player.currentPosition,
+                        lastKnownPositionMs = lastKnownPositionMs,
+                        highWaterPositionMs = hwMs,
+                        durationMs = durMs,
+                        playbackState = player.playbackState
+                    )
+                }
                 Log.i(
                     TAG,
                     "检测到播放器退化态(state=${player.playbackState}, err=${player.playerError?.errorCodeName}, items=${player.mediaItemCount})，自愈重载「${unit.title}」于 ${safePosMs}ms"
@@ -1425,10 +1447,9 @@ class XuntingPlaybackService : MediaSessionService() {
         preemptOngoingRestore()
         // 新定时排课或手动试播触发时，立即取消旧的临时暂停定时器
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
-        // 换场前先存旧会话断点与当日剩余队列（播放中/暂停中都要存，避免新场编译读到旧快照）
+        // 换场前必须等待旧会话断点落盘完成，消除异步写读竞态
         if (activeSlotId != null) {
-            persistActiveSlotProgress(naturalEnd = false)
-            persistContinueDailySnapshot()
+            persistActiveSlotProgressAwait(naturalEnd = false, stepCompleted = false)
         }
         // 撞上正在播放的内容：剩余不足 30 秒等播完，否则 1.5 秒渐弱抢占
         if (player.isPlaying && currentIndex in queueUnits.indices) {
@@ -1501,6 +1522,11 @@ class XuntingPlaybackService : MediaSessionService() {
         activePlan = plan
         activePlanStepIds = stepIds
         queueUnits = plan.units
+        consumedUnitStartIndices.clear()
+        committedDailyAdvanceStepIds.clear()
+        activeUnitResolvedStartPosMs = 0L
+        activeUnitReachedReady = false
+        stepFadeOutInProgress = false
         // 「播完当前这首再停」只针对换队列时的那一首，新队列开始后失效
         sleepTimerStopAfterTrack = false
         currentIndex = -1
@@ -1519,10 +1545,10 @@ class XuntingPlaybackService : MediaSessionService() {
         audioEffects.setVolumePercent(targetVol, plan.headsetMaxVol)
         applyEffectivePlayerVolume()
         startForeground(NOTIFICATION_ID, buildNotification("正在执行课表：${plan.scheduleName}"))
-        playUnitAt(0, plan.units.firstOrNull()?.startPositionMs ?: 0L, fadeInForHeadset = audioEffects.isCurrentlyHeadset())
+        playUnitAt(0, consumeUnitStartPositionMs(0), fadeInForHeadset = audioEffects.isCurrentlyHeadset())
     }
 
-    // ==================== SEQ_RESUME & 滑窗 BY_ROUNDS 全生命周期断点 ====================
+    // ==================== SEQ_RESUME & 滑窗统一游标全生命周期断点 ====================
 
     private data class SeqResumeSnapshot(
         val planId: Long,
@@ -1531,17 +1557,37 @@ class XuntingPlaybackService : MediaSessionService() {
         val slidingRoundsRuntime: SlidingRoundsRuntime? = null
     )
 
+    /** 消费指定队列下标的起播偏移（仅首次有效，后续同场循环回到同一 index 归 0L） */
+    private fun consumeUnitStartPositionMs(targetIndex: Int): Long {
+        val unitPos = queueUnits.getOrNull(targetIndex)?.startPositionMs ?: 0L
+        val resolved = UnitStartPositionPolicy.resolveAutoAdvanceStartPositionMs(
+            unitStartPositionMs = unitPos,
+            targetIndex = targetIndex,
+            consumedIndices = consumedUnitStartIndices
+        )
+        consumedUnitStartIndices += targetIndex
+        return resolved
+    }
+
     private fun highWaterKey(stepId: Long, queueIndex: Int): String = "$stepId#$queueIndex"
 
     private fun isSlidingByRounds(binding: CompiledSlotStep): Boolean =
-        binding.playMode == PlaybackMode.SLIDING_WINDOW &&
-            binding.windowAdvance == WindowAdvance.BY_ROUNDS
+        binding.playMode == PlaybackMode.SLIDING_WINDOW
 
     private fun currentProgressTrackedBinding(): CompiledSlotStep? {
         val unit = queueUnits.getOrNull(currentIndex) ?: return null
         val binding = activeSlotSteps[unit.sourceStepId] ?: return null
-        return binding.takeIf { it.playMode == PlaybackMode.SEQ_RESUME || isSlidingByRounds(it) }
+        return binding.takeIf {
+            it.playMode == PlaybackMode.SEQ_RESUME ||
+                (isSlidingByRounds(it) && it.slidingResumeEnabled)
+        }
     }
+
+    private fun resolveSeqAbsoluteIndex(unit: CompiledPlayUnit, queueIndex: Int, binding: CompiledSlotStep): Int =
+        (unit.resumeTrackIndex ?: (queueIndex - binding.unitStartIndex + binding.trackIndexOffset)).coerceAtLeast(0)
+
+    private fun resolveSlidingMark(unit: CompiledPlayUnit, queueIndex: Int, binding: CompiledSlotStep) =
+        unit.slidingRoundMark ?: binding.slidingRoundMarks.getOrNull(queueIndex - binding.unitStartIndex)
 
     private fun startSeqResumeHeartbeat() {
         if (seqResumeHeartbeatJob?.isActive == true) return
@@ -1551,18 +1597,23 @@ class XuntingPlaybackService : MediaSessionService() {
                 delay(SEQ_RESUME_HEARTBEAT_MS)
                 if (!player.isPlaying) break
                 val binding = currentProgressTrackedBinding() ?: break
+                val unit = queueUnits.getOrNull(currentIndex) ?: break
+                // 手动补听达到 5 秒有效收听门槛后立刻允许心跳落盘，防止中途强杀丢断点
+                if (activeSlotManual && playLogRecorder.hasEffectiveLog()) {
+                    manualEffectiveStepIds += unit.sourceStepId
+                }
                 if (binding.playMode == PlaybackMode.SEQ_RESUME) {
                     persistSeqResumeProgress(
                         index = currentIndex,
                         positionMs = player.currentPosition,
-                        durationMs = player.duration,
+                        durationMs = currentPlaybackDurationForSettle(),
                         reason = SeqResumeFlushReason.HEARTBEAT
                     )
                 } else if (isSlidingByRounds(binding)) {
                     persistSlidingByRoundsProgress(
                         index = currentIndex,
                         positionMs = player.currentPosition,
-                        durationMs = player.duration,
+                        durationMs = currentPlaybackDurationForSettle(),
                         completedUnit = false
                     )
                 }
@@ -1579,24 +1630,27 @@ class XuntingPlaybackService : MediaSessionService() {
         index: Int,
         positionMs: Long,
         durationMs: Long,
-        reason: SeqResumeFlushReason
+        reason: SeqResumeFlushReason,
+        completedUnit: Boolean = false
     ) {
         val unit = queueUnits.getOrNull(index) ?: return
         if (activeSlotManual && unit.sourceStepId !in manualEffectiveStepIds) return
         val binding = activeSlotSteps[unit.sourceStepId] ?: return
         if (binding.playMode != PlaybackMode.SEQ_RESUME) return
-        val absoluteIndex = (index - binding.unitStartIndex + binding.trackIndexOffset).coerceAtLeast(0)
+        val absoluteIndex = resolveSeqAbsoluteIndex(unit, index, binding)
         val effectivePosMs = if (reason == SeqResumeFlushReason.TRANSITION) {
             0L
         } else {
             resumeHighWaterTracker.resolvePositionToSave(highWaterKey(unit.sourceStepId, index), positionMs)
         }
+        val safeDurationMs = durationMs.takeIf { it > 0L } ?: unit.durationMs.coerceAtLeast(0L)
         val (savedIndex, savedPos) = SeqResumeState.resolveForFlush(
             reason = reason,
             currentIndex = absoluteIndex,
             currentPosMs = effectivePosMs,
-            durationMs = durationMs,
-            totalTracks = binding.trackCount
+            durationMs = safeDurationMs,
+            totalTracks = binding.trackCount,
+            completedUnit = completedUnit
         )
         withContext(Dispatchers.IO) {
             val dao = app.database.listeningPlanDao()
@@ -1612,9 +1666,10 @@ class XuntingPlaybackService : MediaSessionService() {
     }
 
     /**
-     * 滑窗「遍数（BY_ROUNDS）」进度落盘（心跳/暂停/停播/单曲播完共用）：
+     * 滑动窗口统一进度落盘（覆盖 DAILY / PER_TRIGGER / BY_ROUNDS / MANUAL，心跳/暂停/停播/单曲播完共用）：
      * - 毫秒断点写 listening_plans.position_ms（受 contentKey 隔离，零心跳广播风暴）
-     * - (currentRound, trackIndexInWindow) 写 strategy_states（零点不清零）
+     * - (currentRound, trackIndexInWindow, windowCursorIndex) 写 strategy_states（零点不清零，窗口切换自动校验归零）
+     * - 当 slidingResumeEnabled == false 时，不保存未完结的窗内断点；仅在 BY_ROUNDS 完整播完一整遍时才递增 currentRound / 推进窗口
      */
     private suspend fun persistSlidingByRoundsProgress(
         index: Int,
@@ -1626,21 +1681,58 @@ class XuntingPlaybackService : MediaSessionService() {
         if (activeSlotManual && unit.sourceStepId !in manualEffectiveStepIds) return
         val binding = activeSlotSteps[unit.sourceStepId] ?: return
         if (!isSlidingByRounds(binding)) return
-        val relativeIdx = index - binding.unitStartIndex
-        val mark = binding.slidingRoundMarks.getOrNull(relativeIdx) ?: return
+        val mark = resolveSlidingMark(unit, index, binding) ?: return
+        if (!binding.slidingResumeEnabled) {
+            if (binding.windowAdvance == WindowAdvance.BY_ROUNDS &&
+                completedUnit &&
+                com.xunting.domain.schedule.SlidingRoundsEngine.isFullRoundCompletion(mark)
+            ) {
+                val targetCursor = mark.nextCursorIndex
+                val targetRuntime = SlidingRoundsRuntime(
+                    v = 2,
+                    currentRound = mark.nextRound,
+                    trackIndexInWindow = 0,
+                    windowCursorIndex = targetCursor
+                )
+                withContext(Dispatchers.IO) {
+                    val dao = app.database.listeningPlanDao()
+                    val plan = dao.getById(binding.planId) ?: return@withContext
+                    dao.update(
+                        plan.copy(
+                            cursorIndex = targetCursor,
+                            positionMs = 0L,
+                            updatedAt = System.currentTimeMillis()
+                        )
+                    )
+                    SlidingRoundsStore(app.database).save(binding.planId, targetCursor, targetRuntime)
+                }
+            }
+            return
+        }
+        val safeDurationMs = durationMs.takeIf { it > 0L } ?: unit.durationMs.coerceAtLeast(0L)
         val effectivePosMs = if (completedUnit) {
-            durationMs.coerceAtLeast(0L)
+            safeDurationMs
         } else {
             resumeHighWaterTracker.resolvePositionToSave(highWaterKey(unit.sourceStepId, index), positionMs)
         }
         val nearEnd = completedUnit ||
-            (durationMs > 0L && (durationMs - effectivePosMs) <= SeqResumeState.TAIL_TOLERANCE_MS)
+            (safeDurationMs > 0L && (safeDurationMs - effectivePosMs) <= SeqResumeState.TAIL_TOLERANCE_MS)
         val targetCursor = if (nearEnd) mark.nextCursorIndex else mark.cursorIndex
         val targetPos = if (nearEnd) 0L else effectivePosMs
         val targetRuntime = if (nearEnd) {
-            SlidingRoundsRuntime(currentRound = mark.nextRound, trackIndexInWindow = mark.nextTrackIndexInWindow)
+            SlidingRoundsRuntime(
+                v = 2,
+                currentRound = mark.nextRound,
+                trackIndexInWindow = mark.nextTrackIndexInWindow,
+                windowCursorIndex = targetCursor
+            )
         } else {
-            SlidingRoundsRuntime(currentRound = mark.currentRound, trackIndexInWindow = mark.trackIndexInWindow)
+            SlidingRoundsRuntime(
+                v = 2,
+                currentRound = mark.currentRound,
+                trackIndexInWindow = mark.trackIndexInWindow,
+                windowCursorIndex = targetCursor
+            )
         }
         withContext(Dispatchers.IO) {
             val dao = app.database.listeningPlanDao()
@@ -1665,19 +1757,20 @@ class XuntingPlaybackService : MediaSessionService() {
             player.currentPosition
         )
         if (binding.playMode == PlaybackMode.SEQ_RESUME) {
-            val absoluteIndex = (currentIndex - binding.unitStartIndex + binding.trackIndexOffset).coerceAtLeast(0)
+            val absoluteIndex = resolveSeqAbsoluteIndex(unit, currentIndex, binding)
+            val safeDurationMs = player.duration.takeIf { it > 0L } ?: unit.durationMs.coerceAtLeast(0L)
             val (savedIndex, savedPos) = SeqResumeState.resolveForFlush(
                 reason = SeqResumeFlushReason.DESTROY,
                 currentIndex = absoluteIndex,
                 currentPosMs = effectivePosMs,
-                durationMs = player.duration,
+                durationMs = safeDurationMs,
                 totalTracks = binding.trackCount
             )
             return SeqResumeSnapshot(binding.planId, savedIndex, savedPos)
         }
         if (isSlidingByRounds(binding)) {
-            val mark = binding.slidingRoundMarks.getOrNull(currentIndex - binding.unitStartIndex) ?: return null
-            val dur = player.duration.coerceAtLeast(0L)
+            val mark = resolveSlidingMark(unit, currentIndex, binding) ?: return null
+            val dur = player.duration.takeIf { it > 0L } ?: unit.durationMs.coerceAtLeast(0L)
             val nearEnd = dur > 0L && (dur - effectivePosMs) <= SeqResumeState.TAIL_TOLERANCE_MS
             return if (nearEnd) {
                 SeqResumeSnapshot(
@@ -1685,8 +1778,10 @@ class XuntingPlaybackService : MediaSessionService() {
                     cursorIndex = mark.nextCursorIndex,
                     positionMs = 0L,
                     slidingRoundsRuntime = SlidingRoundsRuntime(
+                        v = 2,
                         currentRound = mark.nextRound,
-                        trackIndexInWindow = mark.nextTrackIndexInWindow
+                        trackIndexInWindow = mark.nextTrackIndexInWindow,
+                        windowCursorIndex = mark.nextCursorIndex
                     )
                 )
             } else {
@@ -1695,8 +1790,10 @@ class XuntingPlaybackService : MediaSessionService() {
                     cursorIndex = mark.cursorIndex,
                     positionMs = effectivePosMs,
                     slidingRoundsRuntime = SlidingRoundsRuntime(
+                        v = 2,
                         currentRound = mark.currentRound,
-                        trackIndexInWindow = mark.trackIndexInWindow
+                        trackIndexInWindow = mark.trackIndexInWindow,
+                        windowCursorIndex = mark.cursorIndex
                     )
                 )
             }
@@ -1903,6 +2000,11 @@ class XuntingPlaybackService : MediaSessionService() {
                 val effectiveAutoPlay = restoreCoordinator.consumePendingAutoPlay(generation)
                 queueEndedStandby = false
                 queueUnits = restoredUnits
+                consumedUnitStartIndices.clear()
+                committedDailyAdvanceStepIds.clear()
+                activeUnitResolvedStartPosMs = 0L
+                activeUnitReachedReady = false
+                stepFadeOutInProgress = false
                 currentIndex = idx
                 lastKnownPositionMs = restoredPosMs
                 manualSpeedOverride = snapshot.speed?.coerceIn(0.5f, 2.0f)
@@ -1952,74 +2054,198 @@ class XuntingPlaybackService : MediaSessionService() {
     }
 
     /**
-     * 落库当前时间槽步骤的进度：
-     * - SEQ_RESUME：先存后停，带高水位保护与切片偏移保存 (index, position)
-     * - SLIDING_WINDOW(BY_ROUNDS)：落盘 (cursorIndex, positionMs) + strategy_states 遍数运行态
-     * - SLIDING_WINDOW(PER_TRIGGER)：仅自然播完才推进游标，被打断冻结
-     * - 其余模式不动进度
+     * 落库当前时间槽步骤的进度（异步触发入口，供非挂起回调使用）
      */
-    private fun persistActiveSlotProgress(naturalEnd: Boolean) {
+    private fun persistActiveSlotProgress(naturalEnd: Boolean, stepCompleted: Boolean = naturalEnd) {
+        if (activeSlotId == null) return
+        val unit = queueUnits.getOrNull(currentIndex) ?: return
+        val stepId = unit.sourceStepId
+        val binding = activeSlotSteps[stepId] ?: return
+        val absoluteIndex = resolveSeqAbsoluteIndex(unit, currentIndex, binding)
+        val rawPosMs = player.currentPosition.coerceAtLeast(0L)
+        val positionMs = resumeHighWaterTracker.resolvePositionToSave(highWaterKey(stepId, currentIndex), rawPosMs)
+        val durationMs = currentPlaybackDurationForSettle()
+        val idxSnapshot = currentIndex
+        val slotId = activeSlotId ?: return
+        if (activeSlotManual) {
+            settleManualStepProgress(
+                stepId = stepId,
+                queueIndex = idxSnapshot,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                naturalEnd = naturalEnd,
+                effectiveLog = false,
+                stepCompleted = stepCompleted
+            )
+            return
+        }
+        serviceScope.launch(Dispatchers.IO) {
+            writeActiveSlotProgressToDb(
+                slotId = slotId,
+                stepId = stepId,
+                unit = unit,
+                binding = binding,
+                queueIndex = idxSnapshot,
+                absoluteIndex = absoluteIndex,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                naturalEnd = naturalEnd,
+                stepCompleted = stepCompleted
+            )
+        }
+    }
+
+    /**
+     * 落库当前时间槽步骤的进度（挂起等待写完，供 launchSession / playFolder / fadeOutAndStop 抢占前消除写读竞态）
+     */
+    private suspend fun persistActiveSlotProgressAwait(naturalEnd: Boolean, stepCompleted: Boolean = naturalEnd) {
         val slotId = activeSlotId ?: return
         val unit = queueUnits.getOrNull(currentIndex) ?: return
         val stepId = unit.sourceStepId
         val binding = activeSlotSteps[stepId] ?: return
-        val absoluteIndex = (currentIndex - binding.unitStartIndex + binding.trackIndexOffset).coerceAtLeast(0)
+        val absoluteIndex = resolveSeqAbsoluteIndex(unit, currentIndex, binding)
         val rawPosMs = player.currentPosition.coerceAtLeast(0L)
         val positionMs = resumeHighWaterTracker.resolvePositionToSave(highWaterKey(stepId, currentIndex), rawPosMs)
-        val durationMs = player.duration.coerceAtLeast(0L)
+        val durationMs = currentPlaybackDurationForSettle()
+        val idxSnapshot = currentIndex
         if (activeSlotManual) {
             settleManualStepProgress(
                 stepId = stepId,
-                queueIndex = currentIndex,
+                queueIndex = idxSnapshot,
                 positionMs = positionMs,
                 durationMs = durationMs,
                 naturalEnd = naturalEnd,
-                effectiveLog = false
+                effectiveLog = false,
+                stepCompleted = stepCompleted
             )
             return
         }
-        val currentIdxSnapshot = currentIndex
-        serviceScope.launch(Dispatchers.IO) {
-            val planDao = app.database.listeningPlanDao()
-            val plan = planDao.getById(binding.planId) ?: return@launch
-            when (binding.playMode) {
-                PlaybackMode.SEQ_RESUME -> {
-                    val (index, savedPos) = SeqResumeState.resolveResumeStateToSave(
-                        currentIndex = absoluteIndex,
-                        currentPosMs = positionMs,
-                        durationMs = durationMs,
-                        totalTracks = binding.trackCount
-                    )
-                    planDao.update(
-                        plan.copy(cursorIndex = index, positionMs = savedPos, updatedAt = System.currentTimeMillis())
-                    )
-                }
+        withContext(Dispatchers.IO) {
+            writeActiveSlotProgressToDb(
+                slotId = slotId,
+                stepId = stepId,
+                unit = unit,
+                binding = binding,
+                queueIndex = idxSnapshot,
+                absoluteIndex = absoluteIndex,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                naturalEnd = naturalEnd,
+                stepCompleted = stepCompleted
+            )
+        }
+    }
 
-                PlaybackMode.SLIDING_WINDOW -> {
-                    when (binding.windowAdvance) {
-                        WindowAdvance.PER_TRIGGER -> {
-                            if (naturalEnd) {
-                                planDao.update(
-                                    plan.copy(cursorIndex = binding.nextCursorIndex, updatedAt = System.currentTimeMillis())
+    private suspend fun writeActiveSlotProgressToDb(
+        slotId: Long,
+        stepId: Long,
+        unit: CompiledPlayUnit,
+        binding: CompiledSlotStep,
+        queueIndex: Int,
+        absoluteIndex: Int,
+        positionMs: Long,
+        durationMs: Long,
+        naturalEnd: Boolean,
+        stepCompleted: Boolean
+    ) {
+        val planDao = app.database.listeningPlanDao()
+        val plan = planDao.getById(binding.planId) ?: return
+        val safeDurationMs = durationMs.takeIf { it > 0L } ?: unit.durationMs.coerceAtLeast(0L)
+        when (binding.playMode) {
+            PlaybackMode.SEQ_RESUME -> {
+                val (index, savedPos) = SeqResumeState.resolveResumeStateToSave(
+                    currentIndex = absoluteIndex,
+                    currentPosMs = positionMs,
+                    durationMs = safeDurationMs,
+                    totalTracks = binding.trackCount,
+                    completedUnit = naturalEnd
+                )
+                planDao.update(
+                    plan.copy(cursorIndex = index, positionMs = savedPos, updatedAt = System.currentTimeMillis())
+                )
+            }
+
+            PlaybackMode.SLIDING_WINDOW -> {
+                when (binding.windowAdvance) {
+                    WindowAdvance.PER_TRIGGER -> {
+                        if (stepCompleted) {
+                            // 按场推进且本步已完成（自然播完/软停/硬停/防拖堂/maxDurationMin）：推进到下一窗口并清零窗内进度
+                            val nextCursor = binding.nextCursorIndex.coerceAtLeast(0)
+                            planDao.update(
+                                plan.copy(
+                                    cursorIndex = nextCursor,
+                                    positionMs = 0L,
+                                    updatedAt = System.currentTimeMillis()
                                 )
-                            }
-                        }
-                        WindowAdvance.BY_ROUNDS -> {
+                            )
+                            SlidingRoundsStore(app.database).save(
+                                binding.planId,
+                                nextCursor,
+                                SlidingRoundsRuntime(v = 2, currentRound = 0, trackIndexInWindow = 0, windowCursorIndex = nextCursor)
+                            )
+                        } else {
+                            // 中途暂停/打断/抢占：冻结窗口，仅保存当前窗内游标与毫秒断点
                             persistSlidingByRoundsProgress(
-                                index = currentIdxSnapshot,
+                                index = queueIndex,
                                 positionMs = positionMs,
-                                durationMs = durationMs,
-                                completedUnit = naturalEnd
+                                durationMs = safeDurationMs,
+                                completedUnit = false
                             )
                         }
-                        else -> Unit
+                    }
+                    else -> {
+                        persistSlidingByRoundsProgress(
+                            index = queueIndex,
+                            positionMs = positionMs,
+                            durationMs = safeDurationMs,
+                            completedUnit = naturalEnd
+                        )
                     }
                 }
-
-                else -> Unit
             }
-            Log.i(TAG, "时间槽进度落库: slot=$slotId step=$stepId natural=$naturalEnd")
-            app.autoBackupManager.requestAutoBackup("slot_progress")
+
+            else -> Unit
+        }
+        Log.i(TAG, "时间槽进度落库: slot=$slotId step=$stepId natural=$naturalEnd stepCompleted=$stepCompleted")
+        app.autoBackupManager.requestAutoBackup("slot_progress")
+    }
+
+    /**
+     * 滑窗 DAILY 延迟推进幂等落盘：仅当真正切入该步骤且非手动补听时写入；
+     * 若跨日引发窗口切换（windowChanged == true），同步清零 positionMs 并重置 SlidingRoundsStore 杜绝旧窗残留。
+     */
+    private fun commitPendingDailyAdvanceIfNeeded(binding: CompiledSlotStep?) {
+        if (binding == null || activeSlotManual) return
+        val pending = binding.pendingDailyAdvance ?: return
+        if (!committedDailyAdvanceStepIds.add(binding.stepId)) return
+        serviceScope.launch(Dispatchers.IO) {
+            app.database.withTransaction {
+                val dao = app.database.listeningPlanDao()
+                val plan = dao.getById(pending.planId) ?: return@withTransaction
+                if (plan.lastPlayedDate == pending.targetLastPlayedDate) return@withTransaction
+                dao.update(
+                    plan.copy(
+                        cursorIndex = pending.targetCursorIndex,
+                        windowPlayedDays = pending.targetWindowPlayedDays,
+                        lastPlayedDate = pending.targetLastPlayedDate,
+                        positionMs = if (pending.windowChanged) 0L else plan.positionMs,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                if (pending.windowChanged) {
+                    SlidingRoundsStore(app.database).save(
+                        pending.planId,
+                        pending.targetCursorIndex,
+                        SlidingRoundsRuntime(
+                            v = 2,
+                            currentRound = 0,
+                            trackIndexInWindow = 0,
+                            windowCursorIndex = pending.targetCursorIndex
+                        )
+                    )
+                }
+            }
+            Log.i(TAG, "滑窗 DAILY 延迟推进落盘: plan=${pending.planId} cursor=${pending.targetCursorIndex} changed=${pending.windowChanged}")
         }
     }
 
@@ -2033,7 +2259,8 @@ class XuntingPlaybackService : MediaSessionService() {
         positionMs: Long,
         durationMs: Long,
         naturalEnd: Boolean,
-        effectiveLog: Boolean
+        effectiveLog: Boolean,
+        stepCompleted: Boolean = naturalEnd
     ) {
         if (!activeSlotManual) return
         val binding = activeSlotSteps[stepId] ?: return
@@ -2044,18 +2271,105 @@ class XuntingPlaybackService : MediaSessionService() {
 
         val safePosMs = resumeHighWaterTracker.resolvePositionToSave(highWaterKey(stepId, queueIndex), positionMs)
         val slotId = activeSlotId ?: return
+        val unit = queueUnits.getOrNull(queueIndex) ?: return
+        val safeDurationMs = durationMs.takeIf { it > 0L } ?: unit.durationMs.coerceAtLeast(0L)
 
         if (isSlidingByRounds(binding)) {
-            val mark = binding.slidingRoundMarks.getOrNull(queueIndex - binding.unitStartIndex)
+            if (binding.windowAdvance == WindowAdvance.PER_TRIGGER && stepCompleted) {
+                val alreadyAdvanced = stepId in manualTriggerAdvancedStepIds
+                if (!alreadyAdvanced) {
+                    manualTriggerAdvancedStepIds += stepId
+                    val nextCursor = binding.nextCursorIndex.coerceAtLeast(0)
+                    serviceScope.launch(Dispatchers.IO) {
+                        val dao = app.database.listeningPlanDao()
+                        val plan = dao.getById(binding.planId) ?: return@launch
+                        dao.update(
+                            plan.copy(
+                                cursorIndex = nextCursor,
+                                positionMs = 0L,
+                                updatedAt = System.currentTimeMillis()
+                            )
+                        )
+                        SlidingRoundsStore(app.database).save(
+                            binding.planId,
+                            nextCursor,
+                            SlidingRoundsRuntime(v = 2, currentRound = 0, trackIndexInWindow = 0, windowCursorIndex = nextCursor)
+                        )
+                    }
+                }
+                return
+            }
+            val mark = resolveSlidingMark(unit, queueIndex, binding)
             val settled = ManualReplayProgressPolicy.settleSlidingByRounds(
                 activeSlotId = slotId,
                 isManualSession = true,
                 effective = true,
                 mark = mark,
                 positionMs = safePosMs,
-                durationMs = durationMs,
-                completedUnit = naturalEnd
-            ) ?: return
+                durationMs = safeDurationMs,
+                completedUnit = naturalEnd,
+                resumeEnabled = binding.slidingResumeEnabled
+            )
+            if (binding.windowAdvance == WindowAdvance.DAILY) {
+                val today = java.time.LocalDate.now().toString()
+                serviceScope.launch(Dispatchers.IO) {
+                    app.database.withTransaction {
+                        val dao = app.database.listeningPlanDao()
+                        val plan = dao.getById(binding.planId) ?: return@withTransaction
+                        val dailyUpdated = if (plan.lastPlayedDate != today) {
+                            ManualReplayProgressPolicy.settle(
+                                activeSlotId = slotId,
+                                isManualSession = true,
+                                plan = plan,
+                                playMode = binding.playMode,
+                                windowAdvance = binding.windowAdvance,
+                                totalTracks = binding.trackCount,
+                                nextCursorIndex = binding.nextCursorIndex,
+                                today = today,
+                                currentIndex = resolveSeqAbsoluteIndex(unit, queueIndex, binding),
+                                positionMs = safePosMs,
+                                durationMs = safeDurationMs,
+                                effective = true,
+                                completedUnit = naturalEnd
+                            )
+                        } else {
+                            null
+                        }
+                        val windowChanged = dailyUpdated != null && dailyUpdated.cursorIndex != plan.cursorIndex
+                        val basePlan = dailyUpdated ?: plan
+                        when {
+                            windowChanged -> {
+                                dao.update(basePlan.copy(positionMs = 0L, updatedAt = System.currentTimeMillis()))
+                                SlidingRoundsStore(app.database).save(
+                                    binding.planId,
+                                    basePlan.cursorIndex,
+                                    SlidingRoundsRuntime(
+                                        v = 2,
+                                        currentRound = 0,
+                                        trackIndexInWindow = 0,
+                                        windowCursorIndex = basePlan.cursorIndex
+                                    )
+                                )
+                            }
+                            binding.slidingResumeEnabled && settled != null -> {
+                                dao.update(
+                                    basePlan.copy(
+                                        cursorIndex = settled.cursorIndex,
+                                        positionMs = settled.positionMs,
+                                        updatedAt = System.currentTimeMillis()
+                                    )
+                                )
+                                SlidingRoundsStore(app.database).save(binding.planId, settled.cursorIndex, settled.runtime)
+                            }
+                            dailyUpdated != null -> {
+                                dao.update(basePlan.copy(updatedAt = System.currentTimeMillis()))
+                            }
+                        }
+                    }
+                }
+                return
+            }
+            if (settled == null) return
             serviceScope.launch(Dispatchers.IO) {
                 val dao = app.database.listeningPlanDao()
                 val plan = dao.getById(binding.planId) ?: return@launch
@@ -2072,12 +2386,7 @@ class XuntingPlaybackService : MediaSessionService() {
         }
 
         val alreadyAdvanced = stepId in manualTriggerAdvancedStepIds
-        if (binding.playMode == PlaybackMode.SLIDING_WINDOW &&
-            binding.windowAdvance == WindowAdvance.PER_TRIGGER
-        ) {
-            manualTriggerAdvancedStepIds += stepId
-        }
-        val absoluteIndex = (queueIndex - binding.unitStartIndex + binding.trackIndexOffset).coerceAtLeast(0)
+        val absoluteIndex = resolveSeqAbsoluteIndex(unit, queueIndex, binding)
         val today = java.time.LocalDate.now().toString()
         serviceScope.launch(Dispatchers.IO) {
             val dao = app.database.listeningPlanDao()
@@ -2093,9 +2402,10 @@ class XuntingPlaybackService : MediaSessionService() {
                 today = today,
                 currentIndex = absoluteIndex,
                 positionMs = safePosMs,
-                durationMs = durationMs,
+                durationMs = safeDurationMs,
                 effective = true,
-                perTriggerAlreadyAdvanced = alreadyAdvanced
+                perTriggerAlreadyAdvanced = alreadyAdvanced,
+                completedUnit = naturalEnd
             ) ?: return@launch
             dao.update(updated.copy(updatedAt = System.currentTimeMillis()))
         }
@@ -2106,6 +2416,11 @@ class XuntingPlaybackService : MediaSessionService() {
         stopSeqResumeHeartbeat()
         lastSeqResumeMediaId = null
         resumeHighWaterTracker.clear()
+        consumedUnitStartIndices.clear()
+        committedDailyAdvanceStepIds.clear()
+        activeUnitResolvedStartPosMs = 0L
+        activeUnitReachedReady = false
+        stepFadeOutInProgress = false
         activeSlotId = null
         activeSlotSteps = emptyMap()
         activeSlotManual = false
@@ -2249,7 +2564,10 @@ class XuntingPlaybackService : MediaSessionService() {
         restoredPlayLogState: PlayLogSessionState? = null,
         isNetdiskStream: Boolean = false
     ) {
+        val prevIndex = currentIndex
         currentIndex = index
+        activeUnitResolvedStartPosMs = startPositionMs.coerceAtLeast(0L)
+        activeUnitReachedReady = false
         if (isNetdiskStream) {
             netdiskStallGuard.onUnitStarted(
                 unitKey = "${unit.sourceStepId}#$index#${unit.trackId}",
@@ -2261,11 +2579,12 @@ class XuntingPlaybackService : MediaSessionService() {
         queueEndedStandby = false
         suppressPlayLogSnapshotPersist = false
         lastKnownPositionMs = startPositionMs.coerceAtLeast(0L)
-        // 检测是否进入了新的串联步骤，重置该步骤的真实墙钟倒计时起点与首曲高水位
+        // 检测是否进入了新的串联步骤，重置该步骤的真实墙钟倒计时起点、首曲高水位并落盘 DAILY 延迟推进
         if (unit.sourceStepId != activeStepId) {
             activeStepId = unit.sourceStepId
             activeStepStartElapsedMs = SystemClock.elapsedRealtime()
             softStopWaitingTrackEnd = false
+            stepFadeOutInProgress = false
             lastSeqResumeMediaId = null
             val binding = activeSlotSteps[unit.sourceStepId]
             if (binding != null && index == binding.unitStartIndex && binding.initialHighWaterPositionMs > 0L) {
@@ -2276,6 +2595,13 @@ class XuntingPlaybackService : MediaSessionService() {
             } else {
                 resumeHighWaterTracker.clear()
             }
+            commitPendingDailyAdvanceIfNeeded(binding)
+        } else if (index != prevIndex) {
+            // 同一步骤内切入后续曲目：立即将高水位重置为新曲起点（常规为 0L），防止前曲高水位污染后曲断点
+            resumeHighWaterTracker.resetOnManualSeek(
+                highWaterKey(unit.sourceStepId, index),
+                startPositionMs.coerceAtLeast(0L)
+            )
         }
 
         val effectiveSpeed = (manualSpeedOverride ?: unit.speed).coerceIn(0.5f, 2.0f)
@@ -2458,6 +2784,7 @@ class XuntingPlaybackService : MediaSessionService() {
         override fun onPlaybackStateChanged(playbackState: Int) {
             if (playbackState == Player.STATE_READY) {
                 consecutiveErrorCount = 0
+                activeUnitReachedReady = true
                 streamReconnectGuard.onPlaybackReady()
                 audioEffects.bindAudioSession(player.audioSessionId)
                 onWakeupPlayerPrepared()
@@ -2504,15 +2831,20 @@ class XuntingPlaybackService : MediaSessionService() {
                     if (isOnlineUnit && CloudAuthErrorClassifier.isAuthHttpCode(httpCode)) {
                         app.cloudAuthAlertMonitor.recordTransientStreamAuthHint(unit.remotePath, httpCode!!)
                     }
-                    val hwMs = resumeHighWaterTracker.currentHighWaterMs(highWaterKey(unit.sourceStepId, currentIndex))
-                    val durMs = player.duration.takeIf { it > 0L } ?: unit.durationMs
-                    val resumePosMs = PlaybackResumePolicy.computeSafeResumePositionMs(
-                        currentPositionMs = player.currentPosition,
-                        lastKnownPositionMs = lastKnownPositionMs,
-                        highWaterPositionMs = hwMs,
-                        durationMs = durMs,
-                        playbackState = Player.STATE_IDLE
-                    )
+                    val resumePosMs = if (!activeUnitReachedReady && activeUnitResolvedStartPosMs > 0L) {
+                        // 首曲/切步首曲在进入 STATE_READY 前重试：必须沿用该次已解析的续播偏移，不因已消费标记丢失
+                        activeUnitResolvedStartPosMs
+                    } else {
+                        val hwMs = resumeHighWaterTracker.currentHighWaterMs(highWaterKey(unit.sourceStepId, currentIndex))
+                        val durMs = player.duration.takeIf { it > 0L } ?: unit.durationMs
+                        PlaybackResumePolicy.computeSafeResumePositionMs(
+                            currentPositionMs = player.currentPosition,
+                            lastKnownPositionMs = lastKnownPositionMs,
+                            highWaterPositionMs = hwMs,
+                            durationMs = durMs,
+                            playbackState = Player.STATE_IDLE
+                        )
+                    }
                     Log.w(
                         TAG,
                         "流/运行时异常，自动重解析 URI 续播第 $attempt/$MAX_STREAM_RECONNECT_RETRIES 次: ${unit.title} @ ${resumePosMs}ms (${error.errorCodeName})"
@@ -2623,14 +2955,16 @@ class XuntingPlaybackService : MediaSessionService() {
             return
         }
 
-        // 若当前步骤处于软停止等待本首播完的状态，切到下一个步骤或结束计划
+        // 若当前步骤处于软停止等待本首播完的状态，先完成本步结算（确保 PER_TRIGGER 推进），再切下一步或结束计划
         if (softStopWaitingTrackEnd) {
             softStopWaitingTrackEnd = false
             val nextStepIdx = findNextStepStartIndex(currentIndex)
+            if (activeSlotId != null) {
+                persistActiveSlotProgress(naturalEnd = false, stepCompleted = true)
+            }
             if (nextStepIdx != null) {
-                playUnitAt(nextStepIdx, 0L, fadeInForHeadset = false)
+                playUnitAt(nextStepIdx, consumeUnitStartPositionMs(nextStepIdx), fadeInForHeadset = false)
             } else {
-                saveContinueDailySnapshotIfNeeded(startIndexOverride = currentIndex + 1)
                 finishQueueAndStop(clearContinueDaily = false)
             }
             return
@@ -2643,7 +2977,7 @@ class XuntingPlaybackService : MediaSessionService() {
         if (activeSlotId != null) {
             val nextStepId = queueUnits.getOrNull(nextIdx)?.sourceStepId
             if (nextStepId != finishedUnit?.sourceStepId) {
-                persistActiveSlotProgress(naturalEnd = true)
+                persistActiveSlotProgress(naturalEnd = true, stepCompleted = true)
             }
         }
         if (nextIdx !in queueUnits.indices) {
@@ -2658,10 +2992,10 @@ class XuntingPlaybackService : MediaSessionService() {
                 PlaybackHub.updateState { it.copy(inGapPause = true) }
                 delay(gapMs)
                 PlaybackHub.updateState { it.copy(inGapPause = false) }
-                playUnitAt(nextIdx, 0L, fadeInForHeadset = false)
+                playUnitAt(nextIdx, consumeUnitStartPositionMs(nextIdx), fadeInForHeadset = false)
             }
         } else {
-            playUnitAt(nextIdx, 0L, fadeInForHeadset = false)
+            playUnitAt(nextIdx, consumeUnitStartPositionMs(nextIdx), fadeInForHeadset = false)
         }
     }
 
@@ -2721,7 +3055,7 @@ class XuntingPlaybackService : MediaSessionService() {
         )
         val next = currentIndex + 1
         if (next in queueUnits.indices) {
-            playUnitAt(next, 0L, fadeInForHeadset = false)
+            playUnitAt(next, consumeUnitStartPositionMs(next), fadeInForHeadset = false)
         } else {
             finishQueueAndStop()
         }
@@ -2794,7 +3128,7 @@ class XuntingPlaybackService : MediaSessionService() {
 
     private fun checkStepDurationStop(nowElapsedMs: Long) {
         val unit = queueUnits.getOrNull(currentIndex) ?: return
-        if (softStopWaitingTrackEnd) return
+        if (softStopWaitingTrackEnd || stepFadeOutInProgress) return
 
         val elapsedInStep = nowElapsedMs - activeStepStartElapsedMs
 
@@ -2805,13 +3139,7 @@ class XuntingPlaybackService : MediaSessionService() {
             val capMs = safeCapMin.toLong() * 60_000L
             if (elapsedInStep >= capMs) {
                 Log.i(TAG, "安全时长上限触发 (max_duration_min=${safeCapMin}m)，执行 2 秒渐弱停止")
-                serviceScope.launch {
-                    val nextStepIdx = findNextStepStartIndex(currentIndex)
-                    fadeOutAndStop(durationMs = 2_000L, saveDailySnapshot = nextStepIdx == null)
-                    if (nextStepIdx != null) {
-                        playUnitAt(nextStepIdx, 0L, fadeInForHeadset = false)
-                    }
-                }
+                triggerStepFadeOutAndAdvance()
             }
             return
         }
@@ -2825,13 +3153,7 @@ class XuntingPlaybackService : MediaSessionService() {
 
         if (unit.stopType == StopType.BY_DURATION_HARD) {
             // 硬停止：到点 2 秒渐弱停止并切下一步或结束
-            serviceScope.launch {
-                val nextStepIdx = findNextStepStartIndex(currentIndex)
-                fadeOutAndStop(durationMs = 2_000L, saveDailySnapshot = nextStepIdx == null)
-                if (nextStepIdx != null) {
-                    playUnitAt(nextStepIdx, 0L, fadeInForHeadset = false)
-                }
-            }
+            triggerStepFadeOutAndAdvance()
         } else {
             // BY_DURATION_SOFT 软停止与防拖堂保护：
             // 到点时检查本首按倍速折算剩余时长 <= 阈值(默认10分钟)则播完本首，超过则 2 秒渐弱停止并保存断点
@@ -2842,13 +3164,24 @@ class XuntingPlaybackService : MediaSessionService() {
                 Log.i(TAG, "软停止到点：本首剩余 ${remainingWallMs / 1000}s <= ${cachedSoftStopMaxOvertimeMin}m，等待本首播完")
             } else {
                 Log.i(TAG, "软停止防拖堂触发：本首剩余 ${remainingWallMs / 1000}s 超过阈值，执行 2 秒渐弱停止")
-                serviceScope.launch {
-                    val nextStepIdx = findNextStepStartIndex(currentIndex)
-                    fadeOutAndStop(durationMs = 2_000L, saveDailySnapshot = nextStepIdx == null)
-                    if (nextStepIdx != null) {
-                        playUnitAt(nextStepIdx, 0L, fadeInForHeadset = false)
-                    }
+                triggerStepFadeOutAndAdvance()
+            }
+        }
+    }
+
+    /** 步骤到点渐弱停止并切换下一步（带防重入锁，杜绝 250ms 轮询重复拉起 fadeOutAndStop） */
+    private fun triggerStepFadeOutAndAdvance() {
+        if (stepFadeOutInProgress) return
+        stepFadeOutInProgress = true
+        serviceScope.launch {
+            try {
+                val nextStepIdx = findNextStepStartIndex(currentIndex)
+                fadeOutAndStop(durationMs = 2_000L, saveDailySnapshot = false, stepCompleted = true)
+                if (nextStepIdx != null) {
+                    playUnitAt(nextStepIdx, consumeUnitStartPositionMs(nextStepIdx), fadeInForHeadset = false)
                 }
+            } finally {
+                stepFadeOutInProgress = false
             }
         }
     }
@@ -2892,7 +3225,11 @@ class XuntingPlaybackService : MediaSessionService() {
     /**
      * 渐弱停止并保存断点
      */
-    private suspend fun fadeOutAndStop(durationMs: Long, saveDailySnapshot: Boolean) {
+    private suspend fun fadeOutAndStop(
+        durationMs: Long,
+        saveDailySnapshot: Boolean,
+        stepCompleted: Boolean = false
+    ) {
         userManuallyPaused = true
         wasPlayingBeforeRouteSwitch = false
         seamlessResumeJob?.cancel()
@@ -2900,8 +3237,8 @@ class XuntingPlaybackService : MediaSessionService() {
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
         fadeJob?.cancel()
         gapJob?.cancel()
-        // 先存后停：在音量渐弱前记录断点与当日剩余队列
-        persistActiveSlotProgress(naturalEnd = false)
+        // 先存后停：等待断点落盘完成再渐弱停止，消除切步/抢占竞态
+        persistActiveSlotProgressAwait(naturalEnd = false, stepCompleted = stepCompleted)
         if (saveDailySnapshot) saveContinueDailySnapshotIfNeeded()
         val steps = 15
         val stepDelay = (durationMs / steps).coerceAtLeast(40L)
@@ -3091,56 +3428,11 @@ class XuntingPlaybackService : MediaSessionService() {
 
     // ==================== 统计入账、断点与当日接力快照 ====================
 
-    /** 先读后停：保存当前时间槽各计划今日剩余队列（按 planId） */
-    private fun saveContinueDailySnapshotIfNeeded(startIndexOverride: Int? = null) {
-        serviceScope.launch { persistContinueDailySnapshot(startIndexOverride) }
-    }
+    /** 当日接力快照已由统一滑窗游标（SlidingRoundsRuntime v2）取代，停用新写入（旧表保留零迁移） */
+    private fun saveContinueDailySnapshotIfNeeded(startIndexOverride: Int? = null) = Unit
 
-    /** 快照写入的挂起版本：换场编译前必须等它写完，避免读到旧快照（中途暂停/硬停时保留首曲毫秒断点） */
-    private suspend fun persistContinueDailySnapshot(startIndexOverride: Int? = null) {
-        if (activeSlotId == null) return
-        val curIdx = currentIndex
-        var from = (startIndexOverride ?: curIdx).coerceAtLeast(0)
-        var firstUnitPositionMs = 0L
-        if (startIndexOverride == null && curIdx in queueUnits.indices) {
-            val curUnit = queueUnits[curIdx]
-            val rawPos = player.currentPosition.coerceAtLeast(0L)
-            val safePos = resumeHighWaterTracker.resolvePositionToSave(highWaterKey(curUnit.sourceStepId, curIdx), rawPos)
-            val dur = player.duration.coerceAtLeast(0L)
-            val nearEnd = dur > 0L && (dur - safePos) <= SeqResumeState.TAIL_TOLERANCE_MS
-            if (nearEnd) {
-                from = curIdx + 1
-            } else {
-                firstUnitPositionMs = safePos
-            }
-        }
-        val remaining = if (from < queueUnits.size) {
-            val slice = queueUnits.subList(from, queueUnits.size).toMutableList()
-            if (firstUnitPositionMs > 0L && slice.isNotEmpty()) {
-                slice[0] = slice[0].copy(startPositionMs = firstUnitPositionMs)
-            }
-            slice.toList()
-        } else {
-            emptyList()
-        }
-        val stepPlanMap = activeSlotSteps
-            .filter { !activeSlotManual || it.key in manualEffectiveStepIds }
-            .mapValues { it.value.planId }
-        if (stepPlanMap.isEmpty()) return
-        val planIds = stepPlanMap.values.distinct()
-        withContext(Dispatchers.IO) {
-            val today = java.time.LocalDate.now().toString()
-            val store = ContinueDailyStore(app.database)
-            planIds.forEach { planId ->
-                val plan = app.database.listeningPlanDao().getById(planId) ?: return@forEach
-                if (!ContinueDailyPolicy.eligible(plan.continueDaily, plan.playMode, plan.windowAdvance)) {
-                    return@forEach
-                }
-                val units = remaining.filter { unit -> stepPlanMap[unit.sourceStepId] == planId }
-                store.save(planId, today, units)
-            }
-        }
-    }
+    /** 当日接力快照已停用新写入（旧表保留零迁移） */
+    private suspend fun persistContinueDailySnapshot(startIndexOverride: Int? = null) = Unit
 
     private fun clearContinueDailySnapshots() {
         if (activeSlotId == null) return

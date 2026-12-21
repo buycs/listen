@@ -83,7 +83,9 @@ object PlanModeParams {
         reviewRepeat: Int? = null,
         newRepeat: Int? = null,
         targetRounds: Int? = null,
-        resumeRewindSec: Int? = null
+        resumeRewindSec: Int? = null,
+        loopAtEnd: Boolean? = null,
+        resumeEnabled: Boolean? = null
     ): ModeParams {
         val base = parse(existingRaw)
         return normalize(
@@ -93,7 +95,9 @@ object PlanModeParams {
                 reviewRepeat = reviewRepeat ?: base.reviewRepeat,
                 newRepeat = newRepeat ?: base.newRepeat,
                 targetRounds = targetRounds ?: base.targetRounds,
-                resumeRewindSec = resumeRewindSec ?: base.resumeRewindSec
+                resumeRewindSec = resumeRewindSec ?: base.resumeRewindSec,
+                loopAtEnd = loopAtEnd ?: base.loopAtEnd,
+                resumeEnabled = resumeEnabled ?: base.resumeEnabled
             )
         )
     }
@@ -131,4 +135,15 @@ object PlanModeParams {
     /** 滑窗满遍模式目标遍数（钳制在 1..99） */
     fun targetRounds(raw: String?): Int =
         parse(raw).targetRounds.coerceIn(MIN_TARGET_ROUNDS, MAX_TARGET_ROUNDS)
+
+    /** 顺序播放到尾是否折返循环（默认 true，兼容老数据） */
+    fun loopAtEnd(raw: String?): Boolean = parse(raw).loopAtEnd
+
+    /** 顺序播放是否启用断点续播（方案 B 下以 playMode == SEQ_RESUME 为主，兼顾显式 resumeEnabled） */
+    fun isSeqResumeEnabled(playMode: String, raw: String?): Boolean =
+        playMode == com.xunting.data.db.PlaybackMode.SEQ_RESUME ||
+            (playMode == com.xunting.data.db.PlaybackMode.ALL && parse(raw).resumeEnabled == true)
+
+    /** 滑动窗口是否启用断点续播（缺省为 true，100% 兼容现有滑窗计划与旧备份） */
+    fun isSlidingResumeEnabled(raw: String?): Boolean = parse(raw).resumeEnabled ?: true
 }

@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v222',
+    webShellVersion: 'v223',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -103,6 +103,8 @@ function xuntingApp() {
     planTrackLoading: false,
     planFolders: [],
     planFolderPickerOpen: false,
+    duplicatePlanPromptOpen: false,
+    duplicatePlanPrompt: null,
     planFolderParentId: null,
     planSourceChangePlanId: 0,
     planSourceChangeStepId: 0,
@@ -2111,8 +2113,19 @@ function xuntingApp() {
         reviewRepeat: clamp(obj.reviewRepeat, 1),
         newRepeat: obj.newRepeat == null ? 1 : clamp(obj.newRepeat, 1),
         targetRounds: Math.min(99, Math.max(1, Number(obj.targetRounds) || 1)),
-        resumeRewindSec: Math.min(600, Math.max(3, Number(obj.resumeRewindSec) || 3))
+        resumeRewindSec: Math.min(600, Math.max(3, Number(obj.resumeRewindSec) || 3)),
+        loopAtEnd: obj.loopAtEnd !== false,
+        resumeEnabled: obj.resumeEnabled !== false
       };
+    },
+
+    isSlidingResumeEnabled(p) {
+      if (!p) return true;
+      if (typeof p.slidingResumeEnabled === 'boolean') return p.slidingResumeEnabled;
+      const obj = this.parsePlanModeRaw(p.modeParamsJson);
+      if (typeof obj.resumeEnabled === 'boolean') return obj.resumeEnabled;
+      if (typeof p.resumeEnabled === 'boolean') return p.resumeEnabled;
+      return true;
     },
 
     parseIntervalsInput(raw) {
@@ -2383,10 +2396,19 @@ function xuntingApp() {
 
     planModeLabel(m) {
       return {
-        ALL: '顺序全播',
-        SEQ_RESUME: '顺序续播',
+        ALL: '顺序播放',
+        SEQ_RESUME: '顺序播放 · 续播',
         SHUFFLE: '随机抽取',
         SLIDING_WINDOW: '滑动窗口',
+        EBBINGHAUS: '艾宾浩斯'
+      }[m] || m;
+    },
+
+    planEditorModeLabel(m) {
+      return {
+        SEQUENTIAL: '顺序播放',
+        SLIDING_WINDOW: '滑动窗口',
+        SHUFFLE: '随机抽取',
         EBBINGHAUS: '艾宾浩斯'
       }[m] || m;
     },
@@ -2580,8 +2602,11 @@ function xuntingApp() {
     },
 
     planPreview(p) {
+      const effectiveMode = p.uiMode === 'SEQUENTIAL'
+        ? (p.resumeEnabled ? 'SEQ_RESUME' : 'ALL')
+        : p.playMode;
       const cross = this.planCrossDay(p);
-      if (p.playMode === 'SLIDING_WINDOW') {
+      if (effectiveMode === 'SLIDING_WINDOW') {
         const total = Number(p.trackCount) || 0;
         const start = cross.pending
           ? cross.cursor + 1
@@ -2595,14 +2620,19 @@ function xuntingApp() {
         const roundSuffix = p.windowAdvance === 'BY_ROUNDS'
           ? ('｜第 ' + Math.min(Math.max(1, Number(p.targetRounds) || 1), (Number(p.currentRound) || 0) + 1) + '/' + Math.max(1, Number(p.targetRounds) || 1) + ' 遍')
           : '';
-        return '共 ' + total + ' 集｜本次第 ' + start + '~' + end + ' 集' + roundSuffix + '｜' + next +
+        const winIdx = Number(p.trackIndexInWindow) || 0;
+        const slidingResume = this.isSlidingResumeEnabled(p);
+        const winSuffix = (slidingResume && !cross.pending && winIdx > 0) ? ('｜窗内第 ' + (winIdx + 1) + ' 首') : '';
+        return '共 ' + total + ' 集｜本次第 ' + start + '~' + end + ' 集' + roundSuffix + winSuffix + '｜' + next +
           (cross.pending ? '｜跨日待推进' : '');
       }
-      if (p.playMode === 'EBBINGHAUS') {
+      if (effectiveMode === 'EBBINGHAUS') {
         const day = cross.pending ? cross.day + 1 : (Number(p.ebbinghausDayIndex) || 0) + 1;
         return '当前学习日：第 ' + day + ' 天' + (cross.pending ? '｜跨日待推进' : '');
       }
-      if (p.playMode === 'SEQ_RESUME') return '当前进度：第 ' + (Math.max(1, Number(p.cursorInput) || 1)) + ' 集';
+      if (effectiveMode === 'SEQ_RESUME') {
+        return '当前进度：第 ' + (Math.max(1, Number(p.cursorInput) || 1)) + ' 集';
+      }
       return '从头播放';
     },
 
@@ -2619,6 +2649,8 @@ function xuntingApp() {
           const cur = Math.min(target, (Number(p.currentRound) || 0) + 1);
           extra += ' · 第 ' + cur + '/' + target + ' 遍';
         }
+        const winIdx = Number(p.trackIndexInWindow) || 0;
+        if (this.isSlidingResumeEnabled(p) && winIdx > 0) extra += ' · 窗内第 ' + (winIdx + 1) + ' 首';
       }
       else if (p.playMode === 'EBBINGHAUS') extra = ' · 学习日 ' + ((Number(p.ebbinghausDayIndex) || 0) + 1);
       const refs = this.planUsageCount(p.id);
@@ -2631,6 +2663,12 @@ function xuntingApp() {
       const savedAdvance = p.windowAdvance || 'DAILY';
       const savedTargetRounds = Math.min(99, Math.max(1, Number(p.targetRounds) || mp.targetRounds || 1));
       const savedRewindSec = Math.min(600, Math.max(3, Number(p.resumeRewindSec) || mp.resumeRewindSec || 3));
+      const rawMode = p.playMode || 'ALL';
+      const uiMode = (rawMode === 'ALL' || rawMode === 'SEQ_RESUME') ? 'SEQUENTIAL' : rawMode;
+      const resumeEnabled = rawMode === 'SEQ_RESUME';
+      const slidingResumeEnabled = rawMode === 'SLIDING_WINDOW'
+        ? this.isSlidingResumeEnabled(p)
+        : true;
       this.planEditPlanId = Number(p.id);
       this.planEditStepId = Number(stepId) || 0;
       this.planEditDraft = {
@@ -2642,7 +2680,10 @@ function xuntingApp() {
         rangeEnd: Math.max(1, Number(p.rangeEnd) || Number(p.totalTrackCount) || 1),
         trackIds: Array.isArray(p.trackIds) ? p.trackIds.map(Number) : [],
         selectedCount: Array.isArray(p.trackIds) ? p.trackIds.length : 0,
-        playMode: p.playMode || 'ALL',
+        playMode: rawMode,
+        uiMode: uiMode,
+        resumeEnabled: resumeEnabled,
+        slidingResumeEnabled: slidingResumeEnabled,
         windowSize: Math.max(1, Number(p.windowSize) || 3),
         stepSize: Math.max(1, Number(p.stepSize) || 1),
         cursorInput: (Number(p.cursorIndex) || 0) + 1,
@@ -2652,11 +2693,12 @@ function xuntingApp() {
         advanceEveryNDays: Math.max(1, Number(p.advanceEveryNDays) || 1),
         targetRounds: savedAdvance === 'BY_ROUNDS' ? savedTargetRounds : (savedTargetRounds > 1 ? savedTargetRounds : 3),
         currentRound: Number(p.currentRound) || 0,
+        trackIndexInWindow: Number(p.trackIndexInWindow) || 0,
         resumeRewindSec: savedRewindSec,
         rawModeParamsJson: p.modeParamsJson || '',
         oldTrackRepeat: Math.max(1, Number(p.oldTrackRepeat) || 1),
         newTrackRepeat: Math.max(1, Number(p.newTrackRepeat) || 1),
-        continueDaily: !!p.continueDaily,
+        continueDaily: false,
         ebDailyNewInput: String(mp.dailyNew),
         ebIntervalsInput: (mp.intervals || []).join(', '),
         ebReviewRepeatInput: String(mp.reviewRepeat),
@@ -2670,6 +2712,14 @@ function xuntingApp() {
         totalTrackCount: Number(p.totalTrackCount) || Number(p.trackCount) || 0
       };
       this.planEditOpen = true;
+    },
+
+    selectPlanEditorMode(uiMode) {
+      if (!this.planEditDraft) return;
+      this.planEditDraft.uiMode = uiMode;
+      this.planEditDraft.playMode = uiMode === 'SEQUENTIAL'
+        ? (this.planEditDraft.resumeEnabled ? 'SEQ_RESUME' : 'ALL')
+        : uiMode;
     },
 
     selectPlanWindowAdvance(adv) {
@@ -2731,17 +2781,31 @@ function xuntingApp() {
     async savePlanEditor() {
       const d = this.planEditDraft;
       if (!d) return;
-      const effectiveContinueDaily = d.playMode === 'SLIDING_WINDOW' && d.windowAdvance === 'DAILY' && !!d.continueDaily;
+      const isSeq = d.uiMode === 'SEQUENTIAL';
+      const effectivePlayMode = isSeq
+        ? (d.resumeEnabled ? 'SEQ_RESUME' : 'ALL')
+        : d.uiMode;
       const mergedParams = this.parsePlanModeRaw(d.rawModeParamsJson);
       const safeRewind = Math.min(600, Math.max(3, Number(d.resumeRewindSec) || 3));
       mergedParams.resumeRewindSec = safeRewind;
+      if (isSeq) {
+        mergedParams.loopAtEnd = true;
+        mergedParams.resumeEnabled = !!d.resumeEnabled;
+      } else if (effectivePlayMode === 'SLIDING_WINDOW') {
+        mergedParams.resumeEnabled = d.slidingResumeEnabled !== false;
+      }
       const payload = {
         id: d.id,
         name: String(d.name || '').trim(),
-        playMode: d.playMode,
-        continueDaily: effectiveContinueDaily,
+        playMode: effectivePlayMode,
+        continueDaily: false,
         resumeRewindSec: safeRewind
       };
+      if (isSeq) {
+        payload.resumeEnabled = !!d.resumeEnabled;
+      } else if (effectivePlayMode === 'SLIDING_WINDOW') {
+        payload.resumeEnabled = d.slidingResumeEnabled !== false;
+      }
       if (d.targetType === 'TRACK_RANGE') {
         payload.targetType = 'TRACK_RANGE';
         payload.rangeStart = Math.max(1, Number(d.rangeStart) || 1);
@@ -2752,10 +2816,10 @@ function xuntingApp() {
       } else {
         payload.targetType = 'FOLDER';
       }
-      if (d.playMode === 'SLIDING_WINDOW' || d.playMode === 'SEQ_RESUME') {
+      if (effectivePlayMode === 'SLIDING_WINDOW' || effectivePlayMode === 'SEQ_RESUME') {
         payload.cursorIndex = Math.max(0, (Number(d.cursorInput) || 1) - 1);
       }
-      if (d.playMode === 'SLIDING_WINDOW') {
+      if (effectivePlayMode === 'SLIDING_WINDOW') {
         payload.windowSize = Math.max(1, Number(d.windowSize) || 1);
         payload.stepSize = Math.max(1, Number(d.stepSize) || 1);
         payload.windowAdvance = d.windowAdvance || 'DAILY';
@@ -2768,7 +2832,7 @@ function xuntingApp() {
           payload.targetRounds = safeRounds;
         }
       }
-      if (d.playMode === 'EBBINGHAUS') {
+      if (effectivePlayMode === 'EBBINGHAUS') {
         payload.ebbinghausDayIndex = Math.max(0, (Number(d.dayInput) || 1) - 1);
         mergedParams.dailyNew = Math.max(1, Number(d.ebDailyNewInput) || 1);
         mergedParams.intervals = this.parseIntervalsInput(d.ebIntervalsInput);
@@ -3600,7 +3664,6 @@ function xuntingApp() {
         roleIds: [],
         roleIdsTouched: false
       };
-      if (this.stepEditIsSeq()) this.stepEditDraft.stopType = 'BY_DURATION';
       this.stepPreview = null;
       this.stepEditOpen = true;
       if (planId > 0) this.refreshStepPreview();
@@ -3609,7 +3672,6 @@ function xuntingApp() {
     onStepPlanChange(rawPlanId) {
       const pid = Number(rawPlanId) || 0;
       this.stepEditDraft.planId = pid;
-      if (this.stepEditIsSeq()) this.stepEditDraft.stopType = 'BY_DURATION';
       if (pid > 0) {
         this.scheduleStepPreview();
       } else {
@@ -3656,7 +3718,6 @@ function xuntingApp() {
         roleIds: this.validRolesForIds(step.roleIds).map((r) => String(r.id)),
         roleIdsTouched: false
       };
-      if (this.stepEditIsSeq()) this.stepEditDraft.stopType = 'BY_DURATION';
       this.stepPreview = null;
       this.stepEditOpen = true;
       this.refreshStepPreview();
@@ -4051,6 +4112,57 @@ function xuntingApp() {
       this.loadPlanCloudDir(d.remotePath);
     },
 
+    findExistingPlanByDir(source, sourceUri) {
+      const normSrc = String(source || 'LOCAL').toUpperCase() === 'NETDISK' ? 'NETDISK' : 'LOCAL';
+      const normUri = String(sourceUri || '').replace(/^\/+|\/+$/g, '');
+      return (this.scheduleState.plans || []).find((p) => {
+        const ps = String(p.source || 'LOCAL').toUpperCase() === 'NETDISK' ? 'NETDISK' : 'LOCAL';
+        const pu = String(p.sourceUri || '').replace(/^\/+|\/+$/g, '');
+        return ps === normSrc && pu === normUri;
+      }) || null;
+    },
+
+    closeDuplicatePlanPrompt() {
+      this.duplicatePlanPromptOpen = false;
+      this.duplicatePlanPrompt = null;
+    },
+
+    async confirmReuseExistingPlan() {
+      const prompt = this.duplicatePlanPrompt;
+      this.closeDuplicatePlanPrompt();
+      if (!prompt || !prompt.slotId || !prompt.existingPlan) return;
+      this.planFolderPickerOpen = false;
+      await this.attachPlanToSlot(prompt.slotId, Number(prompt.existingPlan.id));
+    },
+
+    async confirmCreateSeparatePlan() {
+      const prompt = this.duplicatePlanPrompt;
+      this.closeDuplicatePlanPrompt();
+      if (!prompt) return;
+      await this.finalizeCreatePlan(prompt.source, prompt.sourceUri, prompt.name, prompt.slotId);
+    },
+
+    async finalizeCreatePlan(source, sourceUri, planName, attachSlotId) {
+      const created = await this.cmd('CREATE_PLAN', {
+        sourceUri: sourceUri,
+        source: source,
+        name: planName
+      });
+      this.planFolderPickerOpen = false;
+      if (attachSlotId && created && created.planId) {
+        await this.attachPlanToSlot(attachSlotId, Number(created.planId));
+        return;
+      }
+      this.addStepForSlotId = 0;
+      this.focusPlanId = created && created.planId ? Number(created.planId) : null;
+      await this.loadScheduleState();
+      if (this.focusPlanId) {
+        const plan = this.planById(this.focusPlanId);
+        if (plan) this.openPlanEditor(plan);
+        this.toast('已创建计划「' + planName + '」，请设置播放模式');
+      }
+    },
+
     async createPlanFromPlanCloud() {
       const path = this.planCloudPath || '/';
       const name = path.trim().replace(/\/+$/, '').split('/').filter(Boolean).pop() || '网盘目录';
@@ -4077,25 +4189,23 @@ function xuntingApp() {
         return;
       }
       const planName = synced.folderName || name;
-      const created = await this.cmd('CREATE_PLAN', {
-        sourceUri: synced.folderPath,
-        source: 'NETDISK',
-        name: planName
-      });
-      this.planFolderPickerOpen = false;
       const attachSlotId = Number(this.addStepForSlotId) || 0;
-      if (attachSlotId && created && created.planId) {
-        await this.attachPlanToSlot(attachSlotId, Number(created.planId));
-        return;
+      if (attachSlotId) {
+        const existing = this.findExistingPlanByDir('NETDISK', synced.folderPath);
+        if (existing) {
+          this.planFolderPickerOpen = false;
+          this.duplicatePlanPrompt = {
+            slotId: attachSlotId,
+            existingPlan: existing,
+            source: 'NETDISK',
+            sourceUri: synced.folderPath,
+            name: planName
+          };
+          this.duplicatePlanPromptOpen = true;
+          return;
+        }
       }
-      this.addStepForSlotId = 0;
-      this.focusPlanId = created && created.planId ? Number(created.planId) : null;
-      await this.loadScheduleState();
-      if (this.focusPlanId) {
-        const plan = this.planById(this.focusPlanId);
-        if (plan) this.openPlanEditor(plan);
-        this.toast('已创建计划「' + planName + '」，请设置播放模式');
-      }
+      await this.finalizeCreatePlan('NETDISK', synced.folderPath, planName, attachSlotId);
     },
 
     planFolderChildren() {
@@ -4154,25 +4264,24 @@ function xuntingApp() {
         this.toast(stepId ? '已更换当前步骤目录，其他时间槽不受影响' : '已更换目录，进度与内容选择已重置');
         return;
       }
-      const res = await this.cmd('CREATE_PLAN', {
-        sourceUri: f.path,
-        source: f.source || 'LOCAL',
-        name: f.name
-      });
-      this.planFolderPickerOpen = false;
       const attachSlotId = Number(this.addStepForSlotId) || 0;
-      if (attachSlotId && res && res.planId) {
-        await this.attachPlanToSlot(attachSlotId, Number(res.planId));
-        return;
+      const folderSource = f.source || 'LOCAL';
+      if (attachSlotId) {
+        const existing = this.findExistingPlanByDir(folderSource, f.path);
+        if (existing) {
+          this.planFolderPickerOpen = false;
+          this.duplicatePlanPrompt = {
+            slotId: attachSlotId,
+            existingPlan: existing,
+            source: folderSource,
+            sourceUri: f.path,
+            name: f.name
+          };
+          this.duplicatePlanPromptOpen = true;
+          return;
+        }
       }
-      this.addStepForSlotId = 0;
-      this.focusPlanId = res && res.planId ? Number(res.planId) : null;
-      await this.loadScheduleState();
-      if (this.focusPlanId) {
-        const plan = this.planById(this.focusPlanId);
-        if (plan) this.openPlanEditor(plan);
-        this.toast('已创建计划「' + f.name + '」，请设置播放模式');
-      }
+      await this.finalizeCreatePlan(folderSource, f.path, f.name, attachSlotId);
     },
 
     formatDateTime(iso) {

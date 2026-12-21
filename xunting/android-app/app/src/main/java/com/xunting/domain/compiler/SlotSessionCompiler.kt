@@ -14,6 +14,7 @@ import com.xunting.domain.schedule.EbbinghausPlanner
 import com.xunting.domain.schedule.ManualReplayProgressPolicy
 import com.xunting.domain.schedule.SlidingRoundUnitMark
 import com.xunting.domain.schedule.SlidingRoundsEngine
+import com.xunting.domain.schedule.SlidingRoundsRuntime
 import com.xunting.domain.schedule.SlidingRoundsStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -31,6 +32,15 @@ data class CompiledSlotSession(
     val steps: List<CompiledSlotStep>
 )
 
+/** 滑窗 DAILY 延迟推进载荷：等播放器真正进入该步骤时再幂等落库（避免第 2 步未播先推） */
+data class PendingDailyAdvance(
+    val planId: Long,
+    val targetCursorIndex: Int,
+    val targetWindowPlayedDays: Int,
+    val targetLastPlayedDate: String,
+    val windowChanged: Boolean
+)
+
 /** 单个步骤的绑定信息：播放器据此在步骤结束时推进/保存进度 */
 data class CompiledSlotStep(
     val stepId: Long,
@@ -46,21 +56,25 @@ data class CompiledSlotStep(
     val trackCount: Int = 0,
     /** SEQ_RESUME 切片起播时的原始目录偏移量（保证写回 cursorIndex 不错位） */
     val trackIndexOffset: Int = 0,
-    /** 起播前原始断点（用于初始化高水位防倒退，覆盖 SEQ_RESUME / BY_ROUNDS / 当日接力） */
+    /** 起播前原始断点（用于初始化高水位防倒退，覆盖 SEQ_RESUME / 滑窗统一游标） */
     val initialHighWaterPositionMs: Long = 0L,
-    /** 滑窗 BY_ROUNDS 每个单元对应的进度锚点（与该步骤产出的 units 一一对应） */
+    /** 滑窗每个单元对应的进度锚点（与该步骤产出的 units 一一对应） */
     val slidingRoundMarks: List<SlidingRoundUnitMark> = emptyList(),
     /** 该步骤绑定的听众角色标签（JSON 数组，默认 "[]"） */
-    val roleIdsJson: String = "[]"
+    val roleIdsJson: String = "[]",
+    /** 滑窗 DAILY 待落盘的跨日推进（仅自动触发且跨日时非空） */
+    val pendingDailyAdvance: PendingDailyAdvance? = null,
+    /** 滑动窗口是否启用断点续播（缺省 true，兼容老计划） */
+    val slidingResumeEnabled: Boolean = true
 )
 
 /**
  * 时间槽会话编译器（SPEC 2.2 / 2.3 / 2.4）：
  * - 空目录/断网导致曲目为空时跳过该步且绝不修改进度
- * - DAILY / 艾宾浩斯按「当天首次实际播放」推进一次
- * - BY_ROUNDS 跨场跨天零点不清零，从 (cursorIndex, currentRound, trackIndexInWindow, rewound positionMs) 续播并无缝衔接下一窗口
- * - continueDaily 仅在 SLIDING_WINDOW + DAILY 生效，重映射晚场步骤参数并在尾巴后无缝追加晚场循环队列
- * - SEQ_RESUME 严格从 composed.startIndex 切片起播并挂接回退断点与高水位保护
+ * - 艾宾浩斯按「当天首次实际播放」推进一次（本轮保持原样不动）
+ * - 滑动窗口全部 4 种推进方式（DAILY / PER_TRIGGER / BY_ROUNDS / MANUAL）统一使用 SlidingRoundsRuntime v2 跨槽续播
+ * - SLIDING_WINDOW + DAILY 改为延迟落盘（挂载 pendingDailyAdvance，真正切入步骤时再写库）
+ * - SEQ_RESUME 支持全部 5 种停止条件与 loopAtEnd 折返循环，并挂接回退断点、高水位与真实下标 resumeTrackIndex
  */
 class SlotSessionCompiler(
     private val db: XuntingDatabase,
@@ -88,9 +102,7 @@ class SlotSessionCompiler(
 
         val units = mutableListOf<CompiledPlayUnit>()
         val bindings = mutableListOf<CompiledSlotStep>()
-        val continueStore = ContinueDailyStore(db)
         val slidingRoundsStore = SlidingRoundsStore(db)
-        val restoredPlanIds = mutableSetOf<Long>()
 
         for (step in steps) {
             val plan = db.listeningPlanDao().getById(step.planId) ?: continue
@@ -106,62 +118,46 @@ class SlotSessionCompiler(
             // 铁律：拉不到有效曲目时跳过本步，不改动任何进度字段
             if (tracks.isEmpty()) continue
 
+            // 计算本次生效的计划与滑窗 DAILY 待落盘推进（deferDailyAdvance 时绝不预演推进到新一天窗口）
+            var pendingDailyAdvance: PendingDailyAdvance? = null
             val effectivePlan = when {
                 dryRun -> previewAdvancedPlan(plan, step, tracks, today)
-                deferDailyAdvance -> ManualReplayProgressPolicy.previewForManual(
-                    plan = plan,
-                    playMode = plan.playMode,
-                    totalTracks = tracks.size,
-                    today = today
-                )
+                deferDailyAdvance -> plan
+                plan.playMode == PlaybackMode.SLIDING_WINDOW && plan.windowAdvance == WindowAdvance.DAILY -> {
+                    if (plan.lastPlayedDate == today) {
+                        plan
+                    } else {
+                        val advanced = com.xunting.domain.schedule.SlidingWindowCalculator.advanceOnPlayDay(
+                            totalTracks = tracks.size,
+                            windowSize = plan.windowSize,
+                            stepSize = plan.stepSize,
+                            cursorIndex = plan.cursorIndex,
+                            lastPlayedDate = plan.lastPlayedDate,
+                            today = today,
+                            windowPlayedDays = plan.windowPlayedDays,
+                            advanceEveryNDays = plan.advanceEveryNDays
+                        )
+                        val windowChanged = advanced.cursorIndex != plan.cursorIndex
+                        pendingDailyAdvance = PendingDailyAdvance(
+                            planId = plan.id,
+                            targetCursorIndex = advanced.cursorIndex,
+                            targetWindowPlayedDays = advanced.windowPlayedDays,
+                            targetLastPlayedDate = advanced.lastPlayedDate ?: today,
+                            windowChanged = windowChanged
+                        )
+                        plan.copy(
+                            cursorIndex = advanced.cursorIndex,
+                            windowPlayedDays = advanced.windowPlayedDays,
+                            lastPlayedDate = advanced.lastPlayedDate,
+                            // 若跨日触发窗口推进，内存中同步清零旧断点，避免误读旧窗 positionMs
+                            positionMs = if (windowChanged) 0L else plan.positionMs
+                        )
+                    }
+                }
                 else -> applyDailyAdvanceOnce(plan, today, tracks.size)
             }
 
-            // 当日接力：仅 SLIDING_WINDOW + DAILY 生效；重映射晚场步骤参数并接尾追加晚场循环队列
-            if (ContinueDailyPolicy.eligible(effectivePlan.continueDaily, effectivePlan.playMode, effectivePlan.windowAdvance) &&
-                effectivePlan.id !in restoredPlanIds
-            ) {
-                val restored = continueStore.load(effectivePlan.id, today)
-                if (!restored.isNullOrEmpty()) {
-                    val stepParams = stepModeParams(step)
-                    val tailComposed = PlanTrackComposer.compose(
-                        effectivePlan, step, tracks, seed,
-                        folderDefaultSpeed = folder.defaultSpeed ?: 1.0f
-                    )
-                    val tailUnits = buildStepUnits(
-                        tracks = tailComposed?.tracks.orEmpty(),
-                        folder = folder,
-                        step = step,
-                        stepParams = stepParams,
-                        firstStartPositionMs = 0L
-                    )
-                    val merged = ContinueDailyComposer.remapAndAppend(
-                        restoredUnits = restored,
-                        tailUnits = tailUnits,
-                        step = step,
-                        folderDefaultSpeed = folder.defaultSpeed,
-                        stepParams = stepParams,
-                        resumeRewindMs = PlanModeParams.resumeRewindMs(effectivePlan.modeParamsJson)
-                    )
-                    if (merged.units.isNotEmpty()) {
-                        val unitStart = units.size
-                        units += merged.units
-                        bindings += bindingOf(
-                            step = step,
-                            plan = effectivePlan,
-                            nextCursor = tailComposed?.nextCursorIndex ?: effectivePlan.cursorIndex,
-                            atEnd = tailComposed?.atEnd ?: false,
-                            unitStartIndex = unitStart,
-                            trackCount = tracks.size,
-                            initialHighWaterPositionMs = merged.originFirstPositionMs
-                        )
-                        restoredPlanIds += effectivePlan.id
-                        continue
-                    }
-                }
-            }
-
-            // 艾宾浩斯
+            // 艾宾浩斯（保持原样不动）
             if (effectivePlan.playMode == PlaybackMode.EBBINGHAUS) {
                 val (ordered, nextCursor, atEnd) = compileEbbinghaus(
                     step = step, plan = effectivePlan, folder = folder,
@@ -187,16 +183,24 @@ class SlotSessionCompiler(
                 continue
             }
 
-            // 滑动窗口「遍数（BY_ROUNDS）」：跨场跨天零点不清零，带单元进度锚点支持满遍后无缝续接下一窗口
-            if (effectivePlan.playMode == PlaybackMode.SLIDING_WINDOW &&
-                effectivePlan.windowAdvance == WindowAdvance.BY_ROUNDS
-            ) {
-                val runtime = slidingRoundsStore.load(effectivePlan.id)
+            // 滑动窗口（DAILY / PER_TRIGGER / BY_ROUNDS / MANUAL 全部统一接入 SlidingRoundsRuntime v2）
+            if (effectivePlan.playMode == PlaybackMode.SLIDING_WINDOW) {
+                val rawRuntime = slidingRoundsStore.load(effectivePlan.id)
+                val effectiveRuntime = if (pendingDailyAdvance?.windowChanged == true) {
+                    SlidingRoundsRuntime(
+                        v = 2,
+                        currentRound = 0,
+                        trackIndexInWindow = 0,
+                        windowCursorIndex = effectivePlan.cursorIndex
+                    )
+                } else {
+                    rawRuntime
+                }
                 val roundsComp = SlidingRoundsEngine.compose(
                     plan = effectivePlan,
                     step = step,
                     tracks = tracks,
-                    runtime = runtime,
+                    runtime = effectiveRuntime,
                     folderDefaultSpeed = folder.defaultSpeed ?: 1.0f
                 ) ?: continue
                 val unitStart = units.size
@@ -206,17 +210,63 @@ class SlotSessionCompiler(
                     folder = folder,
                     step = step,
                     stepParams = stepParams,
-                    firstStartPositionMs = roundsComp.startPositionMs
+                    firstStartPositionMs = roundsComp.startPositionMs,
+                    slidingRoundMarks = roundsComp.marks
                 )
+                val nextCursor = when (effectivePlan.windowAdvance) {
+                    WindowAdvance.BY_ROUNDS ->
+                        roundsComp.marks.lastOrNull()?.nextCursorIndex ?: effectivePlan.cursorIndex
+                    WindowAdvance.PER_TRIGGER ->
+                        com.xunting.domain.schedule.SlidingWindowCalculator.calculateWindow(
+                            totalTracks = tracks.size,
+                            windowSize = effectivePlan.windowSize,
+                            stepSize = effectivePlan.stepSize,
+                            cursorIndex = effectivePlan.cursorIndex
+                        )?.nextCursorIndex ?: effectivePlan.cursorIndex
+                    else -> effectivePlan.cursorIndex
+                }
                 bindings += bindingOf(
                     step = step,
                     plan = effectivePlan,
-                    nextCursor = roundsComp.marks.lastOrNull()?.nextCursorIndex ?: effectivePlan.cursorIndex,
+                    nextCursor = nextCursor,
                     atEnd = false,
                     unitStartIndex = unitStart,
                     trackCount = tracks.size,
                     initialHighWaterPositionMs = roundsComp.originPositionMs,
-                    slidingRoundMarks = roundsComp.marks
+                    slidingRoundMarks = roundsComp.marks,
+                    pendingDailyAdvance = pendingDailyAdvance,
+                    slidingResumeEnabled = PlanModeParams.isSlidingResumeEnabled(effectivePlan.modeParamsJson)
+                )
+                continue
+            }
+
+            // 顺序续播：支持全部 5 种停止条件与 loopAtEnd 折返循环，每单元自带真实 resumeTrackIndex
+            if (effectivePlan.playMode == PlaybackMode.SEQ_RESUME) {
+                val seqComp = PlanTrackComposer.composeSeqResume(
+                    plan = effectivePlan,
+                    step = step,
+                    tracks = tracks,
+                    folderDefaultSpeed = folder.defaultSpeed ?: 1.0f
+                ) ?: continue
+                val unitStart = units.size
+                val stepParams = stepModeParams(step)
+                units += buildStepUnits(
+                    tracks = seqComp.tracks,
+                    folder = folder,
+                    step = step,
+                    stepParams = stepParams,
+                    firstStartPositionMs = seqComp.startPositionMs,
+                    resumeTrackIndices = seqComp.trackIndices
+                )
+                bindings += bindingOf(
+                    step = step,
+                    plan = effectivePlan,
+                    nextCursor = seqComp.startIndex,
+                    atEnd = false,
+                    unitStartIndex = unitStart,
+                    trackCount = tracks.size,
+                    trackIndexOffset = seqComp.startIndex,
+                    initialHighWaterPositionMs = seqComp.originPositionMs
                 )
                 continue
             }
@@ -225,13 +275,7 @@ class SlotSessionCompiler(
                 effectivePlan, step, tracks, seed,
                 folderDefaultSpeed = folder.defaultSpeed ?: 1.0f
             ) ?: continue
-            // SEQ_RESUME 必须严格从 composed.startIndex 对应曲目切片起播，避免从第 0 首错播并挂错断点
-            val startOffset = if (effectivePlan.playMode == PlaybackMode.SEQ_RESUME) {
-                composed.startIndex.coerceIn(0, (composed.tracks.size - 1).coerceAtLeast(0))
-            } else {
-                0
-            }
-            val played = if (startOffset > 0) composed.tracks.drop(startOffset) else composed.tracks
+            val played = composed.tracks
             if (played.isEmpty()) continue
 
             val unitStart = units.size
@@ -250,7 +294,7 @@ class SlotSessionCompiler(
                 atEnd = composed.atEnd,
                 unitStartIndex = unitStart,
                 trackCount = tracks.size,
-                trackIndexOffset = startOffset,
+                trackIndexOffset = 0,
                 initialHighWaterPositionMs = composed.originPositionMs
             )
         }
@@ -288,7 +332,9 @@ class SlotSessionCompiler(
         folder: FolderEntity,
         step: ScheduleStepEntity,
         stepParams: ModeParams,
-        firstStartPositionMs: Long
+        firstStartPositionMs: Long,
+        resumeTrackIndices: List<Int> = emptyList(),
+        slidingRoundMarks: List<SlidingRoundUnitMark> = emptyList()
     ): List<CompiledPlayUnit> {
         val occurrence = mutableMapOf<Long, Int>()
         return tracks.mapIndexed { index, track ->
@@ -300,7 +346,9 @@ class SlotSessionCompiler(
                 step = step,
                 startPositionMs = if (index == 0) firstStartPositionMs else 0L,
                 speed = resolveStepSpeed(step, folder, stepParams, repeatIndex),
-                gapMs = StepAdvancedPolicy.gapMs(stepParams)
+                gapMs = StepAdvancedPolicy.gapMs(stepParams),
+                resumeTrackIndex = resumeTrackIndices.getOrNull(index),
+                slidingRoundMark = slidingRoundMarks.getOrNull(index)
             )
         }
     }
@@ -435,7 +483,9 @@ class SlotSessionCompiler(
         step: ScheduleStepEntity,
         startPositionMs: Long,
         speed: Float,
-        gapMs: Long
+        gapMs: Long,
+        resumeTrackIndex: Int? = null,
+        slidingRoundMark: SlidingRoundUnitMark? = null
     ) = CompiledPlayUnit(
         trackId = track.id,
         folderId = folder.id,
@@ -457,7 +507,9 @@ class SlotSessionCompiler(
         maxDurationMin = StepStopMapping.maxDurationMin(
             step.stopType, step.durationLimitMin, step.maxDurationMin
         ),
-        roleIdsJson = com.xunting.data.model.ChildRolePolicy.normalizeRoleIdsJson(step.roleIdsJson)
+        roleIdsJson = com.xunting.data.model.ChildRolePolicy.normalizeRoleIdsJson(step.roleIdsJson),
+        resumeTrackIndex = resumeTrackIndex,
+        slidingRoundMark = slidingRoundMark
     )
 
     private fun stepModeParams(step: ScheduleStepEntity): ModeParams =
@@ -484,7 +536,9 @@ class SlotSessionCompiler(
         trackCount: Int,
         trackIndexOffset: Int = 0,
         initialHighWaterPositionMs: Long = 0L,
-        slidingRoundMarks: List<SlidingRoundUnitMark> = emptyList()
+        slidingRoundMarks: List<SlidingRoundUnitMark> = emptyList(),
+        pendingDailyAdvance: PendingDailyAdvance? = null,
+        slidingResumeEnabled: Boolean = true
     ) = CompiledSlotStep(
         stepId = step.id,
         planId = plan.id,
@@ -498,6 +552,8 @@ class SlotSessionCompiler(
         trackIndexOffset = trackIndexOffset,
         initialHighWaterPositionMs = initialHighWaterPositionMs,
         slidingRoundMarks = slidingRoundMarks,
-        roleIdsJson = com.xunting.data.model.ChildRolePolicy.normalizeRoleIdsJson(step.roleIdsJson)
+        roleIdsJson = com.xunting.data.model.ChildRolePolicy.normalizeRoleIdsJson(step.roleIdsJson),
+        pendingDailyAdvance = pendingDailyAdvance,
+        slidingResumeEnabled = slidingResumeEnabled
     )
 }

@@ -1945,6 +1945,43 @@ input[type="range"]::-webkit-slider-thumb {
 .segmented-3plus2 > button:disabled {
   opacity: .45;
 }
+.segmented-1x4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  padding: 0;
+  background: transparent;
+}
+.segmented-1x4 > button {
+  min-width: 0;
+  min-height: 34px;
+  background: #fff;
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  padding: 5px 2px;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.segmented-1x4 > button.active {
+  background: var(--primary);
+  color: #fff;
+  border-color: var(--primary);
+}
+.modal-actions-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+.modal-actions-stack > button {
+  width: 100%;
+  min-height: 40px;
+  white-space: nowrap;
+}
 
 .form-grid-2 {
   display: grid;

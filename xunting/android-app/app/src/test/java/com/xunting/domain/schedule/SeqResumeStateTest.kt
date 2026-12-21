@@ -77,4 +77,23 @@ class SeqResumeStateTest {
             )
         )
     }
+
+    @Test
+    fun `completed unit advances or wraps to zero even when duration is unknown`() {
+        // 模拟播放器返回 C.TIME_UNSET (durationMs = 0L)
+        assertEquals(
+            4 to 0L,
+            SeqResumeState.resolveResumeStateToSave(3, 55_000L, 0L, 6, completedUnit = true)
+        )
+        assertEquals(
+            0 to 0L,
+            SeqResumeState.resolveResumeStateToSave(5, 55_000L, 0L, 6, completedUnit = true)
+        )
+        assertEquals(
+            0 to 0L,
+            SeqResumeState.resolveForFlush(
+                SeqResumeFlushReason.HEARTBEAT, 5, 55_000L, 0L, 6, completedUnit = true
+            )
+        )
+    }
 }

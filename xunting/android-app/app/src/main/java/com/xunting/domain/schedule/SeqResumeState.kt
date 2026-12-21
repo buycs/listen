@@ -24,33 +24,35 @@ object SeqResumeState {
         return currentIndex.coerceIn(0, totalTracks - 1) to 0L
     }
 
-    /** 按刷盘原因选择断点算法：切歌强制新集开头，其余保留末尾 3 秒容错。 */
+    /** 按刷盘原因选择断点算法：切歌强制新集开头，其余保留末尾 3 秒容错（自然播完即使 durationMs<=0 也强制推进/归零）。 */
     fun resolveForFlush(
         reason: SeqResumeFlushReason,
         currentIndex: Int,
         currentPosMs: Long,
         durationMs: Long,
-        totalTracks: Int
+        totalTracks: Int,
+        completedUnit: Boolean = false
     ): Pair<Int, Long> = when (reason) {
         SeqResumeFlushReason.TRANSITION -> resolveTransitionState(currentIndex, totalTracks)
-        else -> resolveResumeStateToSave(currentIndex, currentPosMs, durationMs, totalTracks)
+        else -> resolveResumeStateToSave(currentIndex, currentPosMs, durationMs, totalTracks, completedUnit)
     }
 
     /**
      * 计算应落库的 (index, positionMs)。
-     * - 剩余 <= 3 秒：切到下一集开头；最后一集则归零到 (0, 0)
+     * - 自然播完（completedUnit = true）或剩余 <= 3 秒：切到下一集开头；最后一集则归零到 (0, 0)
      * - 其余情况：原样保存
      */
     fun resolveResumeStateToSave(
         currentIndex: Int,
         currentPosMs: Long,
         durationMs: Long,
-        totalTracks: Int
+        totalTracks: Int,
+        completedUnit: Boolean = false
     ): Pair<Int, Long> {
         if (totalTracks <= 0) return 0 to 0L
         val safeIndex = currentIndex.coerceIn(0, totalTracks - 1)
         val safePos = currentPosMs.coerceAtLeast(0L)
-        val isNearEnd = durationMs > 0L && (durationMs - safePos) <= TAIL_TOLERANCE_MS
+        val isNearEnd = completedUnit || (durationMs > 0L && (durationMs - safePos) <= TAIL_TOLERANCE_MS)
         return if (isNearEnd) {
             val nextIndex = if (safeIndex + 1 >= totalTracks) 0 else safeIndex + 1
             nextIndex to 0L

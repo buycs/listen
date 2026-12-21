@@ -110,4 +110,85 @@ class StepPreviewTest {
         assertEquals(0, plan.ebbinghausDayIndex)
         assertNull(plan.lastPlayedDate)
     }
+
+    @Test
+    fun `seq resume preview respects loopAtEnd and all stop types`() {
+        val loopingPlan = ListeningPlanEntity(
+            id = 3L,
+            name = "顺序续播循环",
+            sourceUri = "seq",
+            playMode = PlaybackMode.SEQ_RESUME,
+            cursorIndex = 8,
+            modeParamsJson = """{"loopAtEnd":true}"""
+        )
+        val totalStep = ScheduleStepEntity(
+            slotId = 1L,
+            orderIndex = 0,
+            planId = 3L,
+            stopType = StepStopType.BY_TOTAL_PLAYS,
+            repeatCount = 4
+        )
+        val loopingPreview = StepPreviewPlanner.build(
+            plan = loopingPlan,
+            step = totalStep,
+            tracks = tracks,
+            folderDefaultSpeed = 1.0f,
+            today = "2026-12-13"
+        )!!
+        assertEquals(listOf("曲目8", "曲目9", "曲目0", "曲目1"), loopingPreview.items.map { it.title })
+
+        val noLoopPreview = StepPreviewPlanner.build(
+            plan = loopingPlan.copy(modeParamsJson = """{"loopAtEnd":false}"""),
+            step = totalStep,
+            tracks = tracks,
+            folderDefaultSpeed = 1.0f,
+            today = "2026-12-13"
+        )!!
+        assertEquals(listOf("曲目8", "曲目9"), noLoopPreview.items.map { it.title })
+        assertTrue(noLoopPreview.note.orEmpty().contains("从第 9 集续播"))
+    }
+
+    @Test
+    fun `sliding daily preview reflects mid-window track cursor when same day`() {
+        val plan = slidingPlan(lastPlayedDate = "2026-12-13")
+        val preview = StepPreviewPlanner.build(
+            plan = plan,
+            step = step(plan.id),
+            tracks = tracks,
+            folderDefaultSpeed = 1.0f,
+            today = "2026-12-13",
+            slidingRoundsRuntime = com.xunting.domain.schedule.SlidingRoundsRuntime(
+                v = 2,
+                currentRound = 0,
+                trackIndexInWindow = 2,
+                windowCursorIndex = 0
+            )
+        )!!
+        assertFalse(preview.pendingCrossDay)
+        assertEquals("曲目2", preview.items.first().title)
+        assertTrue(preview.note.orEmpty().contains("窗内第 3 首续播"))
+    }
+
+    @Test
+    fun `sliding preview hides mid-window resume note and restarts from window head when resume disabled`() {
+        val plan = slidingPlan(lastPlayedDate = "2026-12-13").copy(
+            modeParamsJson = """{"resumeEnabled":false}"""
+        )
+        val preview = StepPreviewPlanner.build(
+            plan = plan,
+            step = step(plan.id),
+            tracks = tracks,
+            folderDefaultSpeed = 1.0f,
+            today = "2026-12-13",
+            slidingRoundsRuntime = com.xunting.domain.schedule.SlidingRoundsRuntime(
+                v = 2,
+                currentRound = 0,
+                trackIndexInWindow = 2,
+                windowCursorIndex = 0
+            )
+        )!!
+        assertFalse(preview.pendingCrossDay)
+        assertEquals("曲目0", preview.items.first().title)
+        assertFalse(preview.note.orEmpty().contains("窗内第"))
+    }
 }

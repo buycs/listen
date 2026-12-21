@@ -86,9 +86,9 @@ object PlanBinding {
 
     /**
      * 精准 Diff 落库：
-     * - 仅当 cursorIndex / ebbinghausDayIndex 实际变化时才清空 lastPlayedDate
-     * - 仅当 cursorIndex / playMode / sourceUri 实际变化时才归零 positionMs
-     * - 只改名称、窗口大小、步进、新旧曲遍数时不得误清进度与打卡日期
+     * - 仅当 cursorIndex / ebbinghausDayIndex / 内容选择 实际变化时才清空 lastPlayedDate
+     * - 仅当 cursorIndex / playMode / sourceUri / source / 内容选择 / 滑窗结构 实际变化时才归零 positionMs
+     * - 仅改名称、loopAtEnd、resumeRewindSec、targetRounds 时不得误清进度与打卡日期
      */
     fun applyPlanEdit(old: ListeningPlanEntity, edited: ListeningPlanEntity): ListeningPlanEntity {
         val selectionChanged = edited.targetType != old.targetType ||
@@ -97,19 +97,23 @@ object PlanBinding {
             edited.trackIdsJson != old.trackIdsJson
         val progressChanged = edited.cursorIndex != old.cursorIndex ||
             edited.ebbinghausDayIndex != old.ebbinghausDayIndex
-        val involvesByRounds = old.windowAdvance == com.xunting.data.db.WindowAdvance.BY_ROUNDS ||
-            edited.windowAdvance == com.xunting.data.db.WindowAdvance.BY_ROUNDS
+        val involvesSlidingWindow = old.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW ||
+            edited.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW
         val windowStructureChanged = edited.windowSize != old.windowSize ||
             edited.stepSize != old.stepSize ||
             edited.oldTrackRepeat != old.oldTrackRepeat ||
             edited.newTrackRepeat != old.newTrackRepeat ||
             edited.windowAdvance != old.windowAdvance
+        val slidingResumeTurnedOff = old.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW &&
+            edited.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW &&
+            com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(old.modeParamsJson) &&
+            !com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(edited.modeParamsJson)
         val positionShouldReset = edited.cursorIndex != old.cursorIndex ||
             edited.playMode != old.playMode ||
             edited.sourceUri != old.sourceUri ||
             edited.source != old.source ||
             selectionChanged ||
-            (involvesByRounds && windowStructureChanged)
+            (involvesSlidingWindow && windowStructureChanged)
         val resetWindowDays = positionShouldReset || edited.cursorIndex != old.cursorIndex
         return edited.copy(
             source = com.xunting.data.model.LibrarySource.normalize(edited.source),
@@ -117,7 +121,7 @@ object PlanBinding {
             ebbinghausDayIndex = if (selectionChanged) 0 else edited.ebbinghausDayIndex,
             windowPlayedDays = if (resetWindowDays) 0 else edited.windowPlayedDays,
             lastPlayedDate = if (progressChanged || selectionChanged) null else old.lastPlayedDate,
-            positionMs = if (positionShouldReset) 0L else old.positionMs,
+            positionMs = if (positionShouldReset || slidingResumeTurnedOff) 0L else old.positionMs,
             updatedAt = System.currentTimeMillis()
         )
     }

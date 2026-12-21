@@ -226,4 +226,158 @@ class ResumeAndSlidingRoundsTest {
         assertEquals(2, restoredParams.dailyNew)
         assertTrue(PlanBinding.applyPlanEdit(parsed.plans.single(), parsed.plans.single().copy(windowSize = 4)).positionMs == 0L)
     }
+
+    @Test
+    fun `unified sliding window runtime v2 resumes mid-window across all non-rounds modes and resets on window shift`() {
+        val eighteenTracks = (0 until 18).map { track(it.toLong(), durationMs = 60_000L) }
+        val step = ScheduleStepEntity(
+            id = 30,
+            slotId = 2,
+            orderIndex = 1,
+            planId = 9,
+            stopType = StepStopType.BY_TOTAL_PLAYS,
+            repeatCount = 4
+        )
+        listOf(WindowAdvance.DAILY, WindowAdvance.PER_TRIGGER, WindowAdvance.MANUAL).forEach { adv ->
+            val plan = ListeningPlanEntity(
+                id = 9,
+                name = "18首大窗",
+                sourceUri = "big",
+                playMode = PlaybackMode.SLIDING_WINDOW,
+                windowSize = 18,
+                stepSize = 1,
+                windowAdvance = adv,
+                cursorIndex = 0,
+                positionMs = 45_000L,
+                modeParamsJson = PlanModeParams.encode(ModeParams(resumeRewindSec = 10))
+            )
+            // 早场播完 15 首停在第 16 首（下标 15）45s -> 下午从第 16 首回退 10s（35s）续播，播完 17 后同窗折返 0、1
+            val rt = SlidingRoundsRuntime(v = 2, currentRound = 0, trackIndexInWindow = 15, windowCursorIndex = 0)
+            val comp = SlidingRoundsEngine.compose(plan, step, eighteenTracks, rt)!!
+            assertEquals(listOf(15L, 16L, 17L, 0L), comp.tracks.map { it.id })
+            assertEquals(35_000L, comp.startPositionMs)
+            assertEquals(45_000L, comp.originPositionMs)
+            // 同窗循环，不提前推进 cursorIndex
+            assertTrue(comp.marks.all { it.cursorIndex == 0 && it.nextCursorIndex == 0 })
+
+            // 当窗口推进到 cursorIndex = 1，windowCursorIndex = 0 与之不匹配 -> 自动归零从新窗第 0 首 00:00 开播
+            val shifted = SlidingRoundsEngine.compose(plan.copy(cursorIndex = 1), step, eighteenTracks, rt)!!
+            assertEquals(1L, shifted.tracks.first().id)
+            assertEquals(0L, shifted.startPositionMs)
+            assertEquals(0L, shifted.originPositionMs)
+        }
+    }
+
+    @Test
+    fun `sliding rounds v1 legacy json decodes cleanly and BY_PER_TRACK repeats each track consecutively`() {
+        val legacyV1 = SlidingRoundsCodec.decode("""{"v":1,"currentRound":1,"trackIndexInWindow":2}""")
+        assertEquals(1, legacyV1.currentRound)
+        assertEquals(2, legacyV1.trackIndexInWindow)
+        assertNull(legacyV1.windowCursorIndex)
+
+        val plan = ListeningPlanEntity(
+            id = 12,
+            name = "每首连播",
+            sourceUri = "per",
+            playMode = PlaybackMode.SLIDING_WINDOW,
+            windowSize = 2,
+            stepSize = 1,
+            windowAdvance = WindowAdvance.DAILY,
+            cursorIndex = 0
+        )
+        val step = ScheduleStepEntity(
+            id = 40,
+            slotId = 1,
+            orderIndex = 0,
+            planId = 12,
+            stopType = StepStopType.BY_PER_TRACK,
+            repeatCount = 2
+        )
+        val comp = SlidingRoundsEngine.compose(plan, step, tracks, SlidingRoundsRuntime())!!
+        assertEquals(listOf(0L, 0L, 1L, 1L), comp.tracks.map { it.id })
+        // 第 0 首的第 1 遍播完仍停留在下标 0，第 2 遍播完才推进到下标 1
+        assertEquals(0, comp.marks[0].nextTrackIndexInWindow)
+        assertEquals(1, comp.marks[1].nextTrackIndexInWindow)
+    }
+
+    @Test
+    fun `sliding window resumeEnabled false starts from window head while preserving BY_ROUNDS full-round counting`() {
+        val plan = ListeningPlanEntity(
+            id = 15,
+            name = "滑窗关续播",
+            sourceUri = "no-resume",
+            playMode = PlaybackMode.SLIDING_WINDOW,
+            windowSize = 2,
+            stepSize = 1,
+            windowAdvance = WindowAdvance.BY_ROUNDS,
+            cursorIndex = 0,
+            positionMs = 90_000L,
+            modeParamsJson = PlanModeParams.encode(
+                ModeParams(targetRounds = 2, resumeRewindSec = 30, resumeEnabled = false)
+            )
+        )
+        // 已有第 1 遍完成（currentRound = 1），并残留窗内第 2 首（trackIndexInWindow = 1）与 90s 断点
+        val runtime = SlidingRoundsRuntime(v = 2, currentRound = 1, trackIndexInWindow = 1, windowCursorIndex = 0)
+        val step = ScheduleStepEntity(
+            id = 50,
+            slotId = 1,
+            orderIndex = 0,
+            planId = 15,
+            stopType = StepStopType.BY_TOTAL_PLAYS,
+            repeatCount = 2
+        )
+
+        val comp = SlidingRoundsEngine.compose(plan, step, tracks, runtime)!!
+        // 关闭续播：忽略 trackIndexInWindow=1 与 positionMs=90s，固定从窗首 t0 的 00:00 起播，且保留 currentRound=1
+        assertEquals(0L, comp.startPositionMs)
+        assertEquals(0L, comp.originPositionMs)
+        assertEquals(listOf(0L, 1L), comp.tracks.map { it.id })
+        assertEquals(1, comp.marks[0].currentRound)
+        assertEquals(0, comp.marks[0].trackIndexInWindow)
+
+        // 中途停在半遍（第 0 首播完但未满整遍） -> 不结算、不记断点
+        assertEquals(false, SlidingRoundsEngine.isFullRoundCompletion(comp.marks[0]))
+        assertNull(
+            ManualReplayProgressPolicy.settleSlidingByRounds(
+                activeSlotId = 1L,
+                isManualSession = true,
+                effective = true,
+                mark = comp.marks[0],
+                positionMs = 45_000L,
+                durationMs = 180_000L,
+                completedUnit = false,
+                resumeEnabled = false
+            )
+        )
+        assertNull(
+            ManualReplayProgressPolicy.settleSlidingByRounds(
+                activeSlotId = 1L,
+                isManualSession = true,
+                effective = true,
+                mark = comp.marks[0],
+                positionMs = 180_000L,
+                durationMs = 180_000L,
+                completedUnit = true,
+                resumeEnabled = false
+            )
+        )
+
+        // 完整播完第 2 遍末曲（t1） -> 满足 isFullRoundCompletion，推进到下一窗口 cursor=1 并归零窗内进度
+        assertTrue(SlidingRoundsEngine.isFullRoundCompletion(comp.marks[1]))
+        val settled = ManualReplayProgressPolicy.settleSlidingByRounds(
+            activeSlotId = 1L,
+            isManualSession = true,
+            effective = true,
+            mark = comp.marks[1],
+            positionMs = 180_000L,
+            durationMs = 180_000L,
+            completedUnit = true,
+            resumeEnabled = false
+        )!!
+        assertEquals(1, settled.cursorIndex)
+        assertEquals(0L, settled.positionMs)
+        assertEquals(0, settled.runtime.currentRound)
+        assertEquals(0, settled.runtime.trackIndexInWindow)
+        assertEquals(1, settled.runtime.windowCursorIndex)
+    }
 }

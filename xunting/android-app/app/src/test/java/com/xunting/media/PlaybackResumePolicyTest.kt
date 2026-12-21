@@ -223,4 +223,37 @@ class PlaybackResumePolicyTest {
         assertTrue(coordinator.finish(gen3))
         assertFalse(coordinator.isRestoring)
     }
+
+    @Test
+    fun unitStartPositionIsConsumedOnlyOnceForFirstAndMiddleSteps() {
+        val consumed = mutableSetOf<Int>()
+
+        // 队列首项 index = 0 首次起播消费 120_000ms，二次回到 0 归 0L
+        assertEquals(
+            120_000L,
+            UnitStartPositionPolicy.resolveAutoAdvanceStartPositionMs(120_000L, 0, consumed)
+        )
+        consumed += 0
+        assertEquals(
+            0L,
+            UnitStartPositionPolicy.resolveAutoAdvanceStartPositionMs(120_000L, 0, consumed)
+        )
+
+        // 串播第 2 步 index = 5 首次切入消费 873_000ms（19:33 回退 300s 后 14:33）
+        assertEquals(
+            873_000L,
+            UnitStartPositionPolicy.resolveAutoAdvanceStartPositionMs(873_000L, 5, consumed)
+        )
+        consumed += 5
+        // 同场循环再次回到 index = 5 必须归 0L
+        assertEquals(
+            0L,
+            UnitStartPositionPolicy.resolveAutoAdvanceStartPositionMs(873_000L, 5, consumed)
+        )
+        // 无续播偏移单元安全返回 0L
+        assertEquals(
+            0L,
+            UnitStartPositionPolicy.resolveAutoAdvanceStartPositionMs(0L, 6, consumed)
+        )
+    }
 }

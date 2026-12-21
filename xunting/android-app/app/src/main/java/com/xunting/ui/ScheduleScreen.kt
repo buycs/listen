@@ -169,6 +169,7 @@ fun ScheduleScreen(
     var resettingEbbinghausPlanId by remember { mutableStateOf<Long?>(null) }
     var pendingGlobalSourcePlanId by remember { mutableStateOf<Long?>(null) }
     var editingStep by remember { mutableStateOf<ScheduleStepEntity?>(null) }
+    var duplicatePlanCandidate by remember { mutableStateOf<DuplicatePlanCandidate?>(null) }
 
     LaunchedEffect(Unit) { viewModel.refreshScheduleUi() }
     // 远程删除正在编辑的对象时安全关闭弹窗，避免持有已删除实体导致异常
@@ -610,7 +611,23 @@ fun ScheduleScreen(
                 changeSourceStepId = null
                 newPlanSlotId = null
                 when {
-                    planSlotId != null -> viewModel.createPlanForSlot(planSlotId, folder)
+                    planSlotId != null -> {
+                        val folderSource = com.xunting.data.model.LibrarySource.normalize(folder.source)
+                        val normalizedUri = folder.relativePath.trim('/')
+                        val existing = ui.plans.firstOrNull {
+                            com.xunting.data.model.LibrarySource.normalize(it.source) == folderSource &&
+                                it.sourceUri.trim('/') == normalizedUri
+                        }
+                        if (existing != null) {
+                            duplicatePlanCandidate = DuplicatePlanCandidate(
+                                slotId = planSlotId,
+                                existingPlan = existing,
+                                localFolder = folder
+                            )
+                        } else {
+                            viewModel.createPlanForSlot(planSlotId, folder)
+                        }
+                    }
                     stepId != null -> viewModel.changeStepSource(stepId, folder.relativePath)
                     changeId != null -> {
                         viewModel.changePlanSource(changeId, folder.relativePath)
@@ -640,13 +657,82 @@ fun ScheduleScreen(
                 changeSourceStepId = null
                 newPlanSlotId = null
                 when {
-                    planSlotId != null -> viewModel.createPlanForSlotFromCloud(planSlotId, path, name)
+                    planSlotId != null -> {
+                        val normalizedUri = path.trim('/')
+                        val existing = ui.plans.firstOrNull {
+                            com.xunting.data.model.LibrarySource.normalize(it.source) == com.xunting.data.model.LibrarySource.NETDISK &&
+                                it.sourceUri.trim('/') == normalizedUri
+                        }
+                        if (existing != null) {
+                            duplicatePlanCandidate = DuplicatePlanCandidate(
+                                slotId = planSlotId,
+                                existingPlan = existing,
+                                cloudPath = path,
+                                cloudName = name
+                            )
+                        } else {
+                            viewModel.createPlanForSlotFromCloud(planSlotId, path, name)
+                        }
+                    }
                     stepId != null -> viewModel.changeStepSourceFromCloud(stepId, path)
                     changeId != null -> {
                         viewModel.changePlanSourceFromCloud(changeId, path)
                         editingPlanId = changeId
                     }
                     else -> viewModel.createPlanFromCloudFolder(path, name)
+                }
+            }
+        )
+    }
+    duplicatePlanCandidate?.let { candidate ->
+        AlertDialog(
+            onDismissRequest = { duplicatePlanCandidate = null },
+            title = { Text("已有同目录计划") },
+            text = {
+                Text(
+                    "已存在指向同一目录的计划「${candidate.existingPlan.name}」。\n" +
+                        "直接复用可跨时间槽共享播放进度与断点；若需各自独立进度，可新建计划。"
+                )
+            },
+            confirmButton = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            duplicatePlanCandidate = null
+                            viewModel.addStepFromPlan(candidate.slotId, candidate.existingPlan.id)
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("直接复用共享进度（推荐）", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            duplicatePlanCandidate = null
+                            val localFolder = candidate.localFolder
+                            val cloudPath = candidate.cloudPath
+                            if (localFolder != null) {
+                                viewModel.createPlanForSlot(candidate.slotId, localFolder)
+                            } else if (cloudPath != null) {
+                                viewModel.createPlanForSlotFromCloud(
+                                    candidate.slotId,
+                                    cloudPath,
+                                    candidate.cloudName.orEmpty()
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("仍新建独立计划", maxLines = 1)
+                    }
+                    TextButton(
+                        onClick = { duplicatePlanCandidate = null },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("取消", maxLines = 1)
+                    }
                 }
             }
         )
@@ -2374,15 +2460,12 @@ private fun StepParamsDialog(
     onDismiss: () -> Unit,
     onSave: (ScheduleStepEntity) -> Unit
 ) {
-    val seqResume = playMode == PlaybackMode.SEQ_RESUME
     val initialParams = remember(step.id) {
         step.modeParamsJson
             ?.let { runCatching { Json.decodeFromString<ModeParams>(it) }.getOrNull() }
             ?: ModeParams()
     }
-    var stopType by remember {
-        mutableStateOf(if (seqResume) StepStopType.BY_DURATION else step.stopType)
-    }
+    var stopType by remember { mutableStateOf(step.stopType) }
     // 用字符串保存输入，允许清空后重新输入
     var rounds by remember {
         mutableStateOf(
@@ -2459,7 +2542,7 @@ private fun StepParamsDialog(
 
     // 当前草稿参数 -> 实时预览
     val draftStep = step.copy(
-        stopType = if (seqResume) StepStopType.BY_DURATION else stopType,
+        stopType = stopType,
         repeatCount = when (stopType) {
             StepStopType.BY_ROUNDS -> rounds.toIntOrNull()?.coerceAtLeast(1) ?: 1
             StepStopType.BY_PER_TRACK -> perTrack.toIntOrNull()?.coerceAtLeast(1) ?: 1
@@ -2491,7 +2574,8 @@ private fun StepParamsDialog(
             it.plan, draftStep, it.tracks,
             folderDefaultSpeed = it.folderDefaultSpeed,
             ebbinghausTracks = it.ebbinghausTracks,
-            pendingCrossDay = it.pendingCrossDay
+            pendingCrossDay = it.pendingCrossDay,
+            slidingRoundsRuntime = it.slidingRoundsRuntime
         )
     }
     val previewHint = when {
@@ -2519,19 +2603,19 @@ private fun StepParamsDialog(
                     StopTypeChip(
                         label = "整体轮数",
                         selected = stopType == StepStopType.BY_ROUNDS,
-                        enabled = !seqResume,
+                        enabled = true,
                         modifier = Modifier.weight(1f)
                     ) { stopType = StepStopType.BY_ROUNDS }
                     StopTypeChip(
                         label = "每首遍数",
                         selected = stopType == StepStopType.BY_PER_TRACK,
-                        enabled = !seqResume,
+                        enabled = true,
                         modifier = Modifier.weight(1f)
                     ) { stopType = StepStopType.BY_PER_TRACK }
                     StopTypeChip(
                         label = "累计首数",
                         selected = stopType == StepStopType.BY_TOTAL_PLAYS,
-                        enabled = !seqResume,
+                        enabled = true,
                         modifier = Modifier.weight(1f)
                     ) { stopType = StepStopType.BY_TOTAL_PLAYS }
                 }
@@ -2687,11 +2771,7 @@ private fun StepParamsDialog(
                     )
                 }
                 Text(
-                    if (seqResume) {
-                        "顺序续播按断点逐首推进，只支持按时长结束。"
-                    } else {
-                        "结束条件互斥：整体轮数、每首遍数、累计首数按次数停止；到点播完会播完当前这首，到点即停会立即停止。"
-                    },
+                    "结束条件互斥：整体轮数、每首遍数、累计首数按次数停止；到点播完会播完当前这首，到点即停会立即停止。",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -2884,7 +2964,25 @@ private fun PlanEditorDialog(
             rangeEnd = tracks.size.toString()
         }
     }
-    var mode by remember(versionKey) { mutableStateOf(plan.playMode) }
+    // UI 合并为 4 模式：ALL / SEQ_RESUME 统一归入「顺序播放」分组（内部用 PlaybackMode.ALL 表示）
+    var mode by remember(versionKey) {
+        mutableStateOf(if (plan.playMode == PlaybackMode.SEQ_RESUME) PlaybackMode.ALL else plan.playMode)
+    }
+    var resumeEnabled by remember(versionKey) {
+        mutableStateOf(plan.playMode == PlaybackMode.SEQ_RESUME)
+    }
+    val initialPlanParams = remember(versionKey) {
+        com.xunting.domain.compiler.PlanModeParams.parse(plan.modeParamsJson)
+    }
+    var slidingResumeEnabled by remember(versionKey) {
+        mutableStateOf(
+            if (plan.playMode == PlaybackMode.SLIDING_WINDOW) {
+                com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(plan.modeParamsJson)
+            } else {
+                true
+            }
+        )
+    }
     var windowSize by remember(versionKey) { mutableStateOf(plan.windowSize.toString()) }
     var stepSize by remember(versionKey) { mutableStateOf(plan.stepSize.toString()) }
     var advance by remember(versionKey) { mutableStateOf(plan.windowAdvance) }
@@ -2894,15 +2992,11 @@ private fun PlanEditorDialog(
     var advanceEveryDays by remember(versionKey) {
         mutableStateOf(plan.advanceEveryNDays.coerceAtLeast(1).toString())
     }
-    var continueDaily by remember(versionKey) { mutableStateOf(plan.continueDaily) }
     var oldTrackRepeat by remember(versionKey) {
         mutableStateOf(plan.oldTrackRepeat.coerceIn(1, 10).toString())
     }
     var newTrackRepeat by remember(versionKey) {
         mutableStateOf(plan.newTrackRepeat.coerceIn(1, 10).toString())
-    }
-    val initialPlanParams = remember(versionKey) {
-        com.xunting.domain.compiler.PlanModeParams.parse(plan.modeParamsJson)
     }
     var targetRounds by remember(versionKey) {
         val initVal = if (plan.windowAdvance == WindowAdvance.BY_ROUNDS) {
@@ -3086,7 +3180,20 @@ private fun PlanEditorDialog(
                     )
                 }
                 Text("播放模式", style = MaterialTheme.typography.labelMedium)
+                val isSequentialGroup = mode == PlaybackMode.ALL
                 ModeChoiceRow(selected = mode, onSelect = { mode = it })
+                if (isSequentialGroup) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = resumeEnabled, onCheckedChange = { resumeEnabled = it })
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "断点续播（跨时间槽共享进度）",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
                 if (mode == PlaybackMode.SLIDING_WINDOW) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(
@@ -3176,16 +3283,6 @@ private fun PlanEditorDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Switch(checked = continueDaily, onCheckedChange = { continueDaily = it })
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                "当日未播完下次接力",
-                                style = MaterialTheme.typography.bodySmall,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
                     }
                     if (advance == WindowAdvance.BY_ROUNDS) {
                         val currentRoundsInt = (targetRounds.toIntOrNull() ?: 3).coerceIn(1, 99)
@@ -3245,10 +3342,19 @@ private fun PlanEditorDialog(
                             )
                         }
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = slidingResumeEnabled, onCheckedChange = { slidingResumeEnabled = it })
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            "断点续播（跨时间槽共享进度）",
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
-                val showRewindConfig = mode == PlaybackMode.SEQ_RESUME ||
-                    (mode == PlaybackMode.SLIDING_WINDOW &&
-                        (advance == WindowAdvance.BY_ROUNDS || (advance == WindowAdvance.DAILY && continueDaily)))
+                val showRewindConfig = (isSequentialGroup && resumeEnabled) ||
+                    (mode == PlaybackMode.SLIDING_WINDOW && slidingResumeEnabled)
                 if (showRewindConfig) {
                     val rewindSecInt = (resumeRewindSec.toIntOrNull() ?: 3).coerceIn(3, 600)
                     Text("续播衔接回退", style = MaterialTheme.typography.labelMedium)
@@ -3295,7 +3401,7 @@ private fun PlanEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                if (mode == PlaybackMode.SEQ_RESUME || mode == PlaybackMode.SLIDING_WINDOW) {
+                if ((isSequentialGroup && resumeEnabled) || mode == PlaybackMode.SLIDING_WINDOW) {
                     OutlinedTextField(
                         value = cursor,
                         onValueChange = { cursor = it.filter { c -> c.isDigit() }.take(4) },
@@ -3362,9 +3468,11 @@ private fun PlanEditorDialog(
         },
         confirmButton = {
             TextButton(onClick = {
-                val effectiveContinueDaily = mode == PlaybackMode.SLIDING_WINDOW &&
-                    advance == WindowAdvance.DAILY &&
-                    continueDaily
+                val effectivePlayMode = if (mode == PlaybackMode.ALL) {
+                    if (resumeEnabled) PlaybackMode.SEQ_RESUME else PlaybackMode.ALL
+                } else {
+                    mode
+                }
                 val mergedParams = com.xunting.domain.compiler.PlanModeParams.normalize(
                     initialPlanParams.copy(
                         targetRounds = if (mode == PlaybackMode.SLIDING_WINDOW && advance == WindowAdvance.BY_ROUNDS) {
@@ -3378,6 +3486,12 @@ private fun PlanEditorDialog(
                                 com.xunting.domain.compiler.PlanModeParams.MIN_RESUME_REWIND_SEC,
                                 com.xunting.domain.compiler.PlanModeParams.MAX_RESUME_REWIND_SEC
                             ),
+                        loopAtEnd = true,
+                        resumeEnabled = when (mode) {
+                            PlaybackMode.ALL -> resumeEnabled
+                            PlaybackMode.SLIDING_WINDOW -> slidingResumeEnabled
+                            else -> initialPlanParams.resumeEnabled
+                        },
                         dailyNew = if (mode == PlaybackMode.EBBINGHAUS) {
                             ebbinghausDailyNew.toIntOrNull()?.coerceAtLeast(1) ?: 1
                         } else {
@@ -3413,11 +3527,11 @@ private fun PlanEditorDialog(
                         trackIdsJson = if (targetType == com.xunting.data.db.TargetType.SPECIFIC_TRACKS) {
                             PlanTrackSelection.encodeIds(tracks.filter { it.id in selectedIds }.map { it.id })
                         } else null,
-                        playMode = mode,
+                        playMode = effectivePlayMode,
                         windowSize = windowSize.toIntOrNull()?.coerceAtLeast(1) ?: plan.windowSize,
                         stepSize = stepSize.toIntOrNull()?.coerceAtLeast(1) ?: plan.stepSize,
                         windowAdvance = advance,
-                        continueDaily = effectiveContinueDaily,
+                        continueDaily = false,
                         advanceEveryNDays = advanceEveryDays.toIntOrNull()?.coerceAtLeast(1)
                             ?: plan.advanceEveryNDays,
                         oldTrackRepeat = oldTrackRepeat.toIntOrNull()?.coerceIn(1, 10) ?: 1,
@@ -3447,34 +3561,36 @@ private fun PlanEditorDialog(
 @Composable
 private fun ModeChoiceRow(selected: String, onSelect: (String) -> Unit) {
     val options = listOf(
-        PlaybackMode.ALL to "顺序全播",
-        PlaybackMode.SEQ_RESUME to "顺序续播",
-        PlaybackMode.SHUFFLE to "随机抽取",
+        PlaybackMode.ALL to "顺序播放",
         PlaybackMode.SLIDING_WINDOW to "滑动窗口",
+        PlaybackMode.SHUFFLE to "随机抽取",
         PlaybackMode.EBBINGHAUS to "艾宾浩斯"
     )
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        options.chunked(3).forEach { row ->
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                row.forEach { (value, label) ->
-                    val active = selected == value
-                    Text(
-                        text = label,
-                        modifier = Modifier
-                            .weight(1f)
-                            .background(
-                                if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent,
-                                RoundedCornerShape(9.dp)
-                            )
-                            .clickable { onSelect(value) }
-                            .padding(vertical = 8.dp),
-                        color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
+    val effectiveSelected = if (selected == PlaybackMode.SEQ_RESUME) PlaybackMode.ALL else selected
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        options.forEach { (value, label) ->
+            val active = effectiveSelected == value
+            Text(
+                text = label,
+                modifier = Modifier
+                    .weight(1f)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(
+                        if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+                        RoundedCornerShape(9.dp)
                     )
-                }
-                if (row.size < 3) Spacer(modifier = Modifier.weight((3 - row.size).toFloat()))
-            }
+                    .clickable { onSelect(value) }
+                    .padding(vertical = 8.dp, horizontal = 2.dp),
+                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
@@ -3490,20 +3606,27 @@ private fun planSummary(
     roundsRuntime: com.xunting.domain.schedule.SlidingRoundsRuntime? = null
 ): String {
     val mode = when (plan.playMode) {
-        PlaybackMode.ALL -> "顺序全播"
-        PlaybackMode.SEQ_RESUME -> "顺序续播"
+        PlaybackMode.ALL -> "顺序播放"
+        PlaybackMode.SEQ_RESUME -> "顺序播放 · 续播"
         PlaybackMode.SHUFFLE -> "随机抽取"
         PlaybackMode.SLIDING_WINDOW -> "滑动窗口"
         PlaybackMode.EBBINGHAUS -> "艾宾浩斯"
         else -> plan.playMode
     }
+    val slidingResumeEnabled = plan.playMode == PlaybackMode.SLIDING_WINDOW &&
+        com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(plan.modeParamsJson)
+    val runtimeMatchesWindow = roundsRuntime != null &&
+        (roundsRuntime.windowCursorIndex == null || roundsRuntime.windowCursorIndex == plan.cursorIndex)
+    val inWindowIdx = if (slidingResumeEnabled && runtimeMatchesWindow) roundsRuntime?.trackIndexInWindow ?: 0 else 0
     val progress = when (plan.playMode) {
         PlaybackMode.SEQ_RESUME -> "第 ${plan.cursorIndex + 1} 集"
         PlaybackMode.SLIDING_WINDOW -> {
             if (plan.windowAdvance == WindowAdvance.BY_ROUNDS) {
                 val target = com.xunting.domain.compiler.PlanModeParams.targetRounds(plan.modeParamsJson)
-                val cur = (roundsRuntime?.currentRound ?: 0).coerceIn(0, (target - 1).coerceAtLeast(0)) + 1
-                "起始第 ${plan.cursorIndex + 1} 集 · 第 $cur/$target 遍"
+                val cur = (if (runtimeMatchesWindow) roundsRuntime?.currentRound ?: 0 else 0)
+                    .coerceIn(0, (target - 1).coerceAtLeast(0)) + 1
+                val winSuffix = if (slidingResumeEnabled && inWindowIdx > 0) " · 窗内第 ${inWindowIdx + 1} 首" else ""
+                "起始第 ${plan.cursorIndex + 1} 集 · 第 $cur/$target 遍$winSuffix"
             } else {
                 val today = LocalDate.now().toString()
                 val pending = plan.windowAdvance == WindowAdvance.DAILY &&
@@ -3511,7 +3634,8 @@ private fun planSummary(
                     plan.lastPlayedDate < today &&
                     plan.windowPlayedDays.coerceAtLeast(1) >= plan.advanceEveryNDays.coerceAtLeast(1)
                 val start = plan.cursorIndex + if (pending) plan.stepSize.coerceAtLeast(1) else 0
-                "起始第 ${start + 1} 集" + if (pending) " · 跨日待推进" else ""
+                val winSuffix = if (slidingResumeEnabled && !pending && inWindowIdx > 0) " · 窗内第 ${inWindowIdx + 1} 首" else ""
+                "起始第 ${start + 1} 集$winSuffix" + if (pending) " · 跨日待推进" else ""
             }
         }
         PlaybackMode.EBBINGHAUS -> {
@@ -3526,6 +3650,8 @@ private fun planSummary(
         when (it.stopType) {
             StepStopType.BY_ROUNDS -> "整体 ${it.repeatCount.coerceAtLeast(1)} 轮"
             StepStopType.BY_PER_TRACK -> "每首 ${it.repeatCount.coerceAtLeast(1)} 遍"
+            StepStopType.BY_TOTAL_PLAYS -> "累计 ${it.repeatCount.coerceAtLeast(1)} 首"
+            StepStopType.BY_DURATION_HARD -> "到点即停 ${it.durationLimitMin.coerceAtLeast(1)} 分钟"
             else -> "限 ${it.durationLimitMin.coerceAtLeast(1)} 分钟"
         }
     } ?: ""
@@ -3554,18 +3680,33 @@ private fun planProgressText(
 ): String = when (plan.playMode) {
     PlaybackMode.SEQ_RESUME -> "第 ${plan.cursorIndex + 1} 集 ${formatMs(plan.positionMs)}"
     PlaybackMode.SLIDING_WINDOW -> {
+        val slidingResumeEnabled = com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(plan.modeParamsJson)
+        val runtimeMatchesWindow = roundsRuntime != null &&
+            (roundsRuntime.windowCursorIndex == null || roundsRuntime.windowCursorIndex == plan.cursorIndex)
+        val inWindowIdx = if (slidingResumeEnabled && runtimeMatchesWindow) roundsRuntime?.trackIndexInWindow ?: 0 else 0
+        val winText = if (slidingResumeEnabled && inWindowIdx > 0) " · 窗内第 ${inWindowIdx + 1} 首" else ""
+        val posText = if (slidingResumeEnabled && plan.positionMs > 0L) " · ${formatMs(plan.positionMs)}" else ""
         if (plan.windowAdvance == WindowAdvance.BY_ROUNDS) {
             val target = com.xunting.domain.compiler.PlanModeParams.targetRounds(plan.modeParamsJson)
-            val cur = (roundsRuntime?.currentRound ?: 0).coerceIn(0, (target - 1).coerceAtLeast(0)) + 1
-            val posText = if (plan.positionMs > 0L) " · ${formatMs(plan.positionMs)}" else ""
-            "起始第 ${plan.cursorIndex + 1} 集 · 第 $cur/$target 遍$posText"
+            val cur = (if (runtimeMatchesWindow) roundsRuntime?.currentRound ?: 0 else 0)
+                .coerceIn(0, (target - 1).coerceAtLeast(0)) + 1
+            "起始第 ${plan.cursorIndex + 1} 集 · 第 $cur/$target 遍$winText$posText"
         } else {
-            "起始第 ${plan.cursorIndex + 1} 集"
+            "起始第 ${plan.cursorIndex + 1} 集$winText$posText"
         }
     }
     PlaybackMode.EBBINGHAUS -> "学习日 ${plan.ebbinghausDayIndex + 1}"
     else -> "从头播放"
 }
+
+/** 从时间槽新建计划时命中同目录已有计划的三选一弹窗候选信息 */
+private data class DuplicatePlanCandidate(
+    val slotId: Long,
+    val existingPlan: ListeningPlanEntity,
+    val localFolder: FolderEntity? = null,
+    val cloudPath: String? = null,
+    val cloudName: String? = null
+)
 
 /** 滑动窗口本次预览：旧曲/新曲首数与展开后的总首数 */
 private data class WindowPreview(

@@ -171,22 +171,49 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
             old.rangeStart != applied.rangeStart ||
             old.rangeEnd != applied.rangeEnd ||
             old.trackIdsJson != applied.trackIdsJson
-        val slidingRoundsResetNeeded = contentChanged ||
-            old.windowAdvance != applied.windowAdvance ||
-            old.windowSize != applied.windowSize ||
-            old.stepSize != applied.stepSize ||
-            old.oldTrackRepeat != applied.oldTrackRepeat ||
-            old.newTrackRepeat != applied.newTrackRepeat
-        val continueDailyEligible = com.xunting.domain.compiler.ContinueDailyPolicy.eligible(
-            applied.continueDaily, applied.playMode, applied.windowAdvance
-        )
-        if (!continueDailyEligible || contentChanged) {
+        val involvesSlidingWindow = old.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW ||
+            applied.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW
+        val slidingStateResetNeeded = contentChanged ||
+            (involvesSlidingWindow && (
+                old.windowAdvance != applied.windowAdvance ||
+                    old.windowSize != applied.windowSize ||
+                    old.stepSize != applied.stepSize ||
+                    old.oldTrackRepeat != applied.oldTrackRepeat ||
+                    old.newTrackRepeat != applied.newTrackRepeat
+                ))
+        // 已下线 continueDaily 快照，内容变更或模式变更时顺手清理旧表残留
+        if (contentChanged || !applied.continueDaily) {
             db.continueDailySnapshotDao().deleteByPlan(applied.id)
         }
-        // 修改学习日、窗口结构、推进方式、游标或内容范围时，清空策略运行态（含艾宾浩斯历史与 BY_ROUNDS 遍数状态）
-        if (old.ebbinghausDayIndex != applied.ebbinghausDayIndex || slidingRoundsResetNeeded) {
+        // 修改学习日、内容范围、模式/游标或滑窗结构时，清空策略运行态（仅改 loopAtEnd / resumeRewindSec / targetRounds 保留进度）
+        val slidingResumeTurnedOff = old.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW &&
+            applied.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW &&
+            com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(old.modeParamsJson) &&
+            !com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(applied.modeParamsJson)
+        if (old.ebbinghausDayIndex != applied.ebbinghausDayIndex || slidingStateResetNeeded) {
             db.strategyStateDao().deleteByItemId(applied.id)
             db.continueDailySnapshotDao().deleteByPlan(applied.id)
+        } else if (slidingResumeTurnedOff) {
+            // 滑窗断点续播从开切关：保留 BY_ROUNDS 的 currentRound，仅将窗内曲目游标归零
+            val existingState = db.strategyStateDao().getByItemId(applied.id)
+            val existingRuntime = SlidingRoundsCodec.decode(existingState?.dailyQueueSnapshotJson)
+            val safeCursor = applied.cursorIndex.coerceAtLeast(0)
+            db.strategyStateDao().upsert(
+                com.xunting.data.db.StrategyStateEntity(
+                    scheduleItemId = applied.id,
+                    cursorIndex = safeCursor,
+                    lastAdvanceDate = existingState?.lastAdvanceDate,
+                    ebbinghausHistoryJson = existingState?.ebbinghausHistoryJson,
+                    dailyQueueSnapshotJson = SlidingRoundsCodec.encode(
+                        existingRuntime.copy(
+                            v = 2,
+                            trackIndexInWindow = 0,
+                            windowCursorIndex = safeCursor
+                        )
+                    ),
+                    dailySnapshotDate = null
+                )
+            )
         }
         applied
     }

@@ -227,4 +227,66 @@ class PlanTrackComposerTest {
         )!!
         assertEquals(70, composed.tracks.size)
     }
+
+    @Test
+    fun `seq resume supports looping ring with accurate trackIndices and all stop types`() {
+        val p = plan(mode = PlaybackMode.SEQ_RESUME, cursor = 3, positionMs = 20_000L)
+            .copy(modeParamsJson = """{"loopAtEnd":true,"resumeRewindSec":5}""")
+        val subset = tracks.take(5)
+
+        // 按总首数 7 首：从下标 3 起环形折返 -> [3, 4, 0, 1, 2, 3, 4]
+        val byTotal = PlanTrackComposer.composeSeqResume(
+            p, step(repeatCount = 7, stopType = StepStopType.BY_TOTAL_PLAYS), subset
+        )!!
+        assertEquals(listOf(3, 4, 0, 1, 2, 3, 4), byTotal.trackIndices)
+        assertEquals(15_000L, byTotal.startPositionMs)
+        assertEquals(20_000L, byTotal.originPositionMs)
+
+        // 整体轮数 2 轮
+        val byRounds = PlanTrackComposer.composeSeqResume(
+            p, step(repeatCount = 2, stopType = StepStopType.BY_ROUNDS), subset
+        )!!
+        assertEquals(listOf(3, 4, 0, 1, 2, 3, 4, 0, 1, 2), byRounds.trackIndices)
+
+        // 每首连播 2 遍
+        val byPerTrack = PlanTrackComposer.composeSeqResume(
+            p, step(repeatCount = 2, stopType = StepStopType.BY_PER_TRACK), subset
+        )!!
+        assertEquals(listOf(3, 3, 4, 4, 0, 0, 1, 1, 2, 2), byPerTrack.trackIndices)
+    }
+
+    @Test
+    fun `seq resume and all respect loopAtEnd false without wrapping`() {
+        val subset = tracks.take(5)
+        val seqNoLoop = plan(mode = PlaybackMode.SEQ_RESUME, cursor = 3, positionMs = 0L)
+            .copy(modeParamsJson = """{"loopAtEnd":false}""")
+        val seqDur = PlanTrackComposer.composeSeqResume(
+            seqNoLoop, step(durationMin = 30, stopType = StepStopType.BY_DURATION), subset
+        )!!
+        assertEquals(listOf(3, 4), seqDur.trackIndices)
+
+        val seqTotal = PlanTrackComposer.composeSeqResume(
+            seqNoLoop, step(repeatCount = 10, stopType = StepStopType.BY_TOTAL_PLAYS), subset
+        )!!
+        assertEquals(listOf(3, 4), seqTotal.trackIndices)
+
+        val allNoLoop = plan(mode = PlaybackMode.ALL)
+            .copy(modeParamsJson = """{"loopAtEnd":false}""")
+        val allDur = PlanTrackComposer.compose(
+            allNoLoop, step(durationMin = 30, stopType = StepStopType.BY_DURATION), subset
+        )!!
+        assertEquals(5, allDur.tracks.size)
+    }
+
+    @Test
+    fun `short single track duration expansion is not truncated at 50 rounds`() {
+        val shortTrack = listOf(track(0L).copy(durationMs = 10_000L))
+        // 30 + 15 分钟 = 2700 秒 / 10 秒 = 270 轮（远超旧 50 轮硬上限）
+        val composed = PlanTrackComposer.compose(
+            plan(mode = PlaybackMode.ALL),
+            step(durationMin = 30, stopType = StepStopType.BY_DURATION),
+            shortTrack
+        )!!
+        assertEquals(270, composed.tracks.size)
+    }
 }

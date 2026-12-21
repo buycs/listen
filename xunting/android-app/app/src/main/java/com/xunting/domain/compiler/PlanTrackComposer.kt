@@ -27,10 +27,64 @@ data class ComposedTracks(
     val atEnd: Boolean = false
 )
 
+/**
+ * 顺序续播完整展开结果：同时携带每一项对应的原目录 0-based 真实下标，
+ * 保证折返循环与冷启动恢复时落库 cursorIndex 绝不错位。
+ */
+data class SeqResumeComposition(
+    val tracks: List<TrackEntity>,
+    val trackIndices: List<Int>,
+    val startIndex: Int,
+    val startPositionMs: Long,
+    val originPositionMs: Long
+)
+
 object PlanTrackComposer {
 
     /** 单步展开上限，防止「超长目录 + 多轮循环」把队列撑爆 */
     const val MAX_UNITS = 400
+
+    /**
+     * 顺序续播完整展开：支持全部 5 种 StepStopType 与 loopAtEnd（播完到尾是否折返循环）。
+     */
+    fun composeSeqResume(
+        plan: ListeningPlanEntity,
+        step: ScheduleStepEntity,
+        tracks: List<TrackEntity>,
+        folderDefaultSpeed: Float = 1.0f
+    ): SeqResumeComposition? {
+        if (tracks.isEmpty()) return null
+        val rewindMs = PlanModeParams.resumeRewindMs(plan.modeParamsJson)
+        val loopAtEnd = PlanModeParams.loopAtEnd(plan.modeParamsJson)
+        val (startIndex, startPosMs) = SeqResumeState.resolveStartState(
+            cursorIndex = plan.cursorIndex,
+            positionMs = plan.positionMs,
+            totalTracks = tracks.size,
+            rewindMs = rewindMs
+        )
+        val originPosMs = plan.positionMs.coerceAtLeast(0L)
+        val indexed = tracks.mapIndexed { idx, track -> idx to track }
+        val baseSequence = if (loopAtEnd) {
+            indexed.drop(startIndex) + indexed.take(startIndex)
+        } else {
+            indexed.drop(startIndex)
+        }
+        val expanded = applyStepStopTypeIndexed(
+            list = baseSequence,
+            step = step,
+            folderDefaultSpeed = folderDefaultSpeed,
+            allowLoop = loopAtEnd,
+            firstStartOffsetMs = startPosMs
+        )
+        if (expanded.isEmpty()) return null
+        return SeqResumeComposition(
+            tracks = expanded.map { it.second },
+            trackIndices = expanded.map { it.first },
+            startIndex = startIndex,
+            startPositionMs = startPosMs,
+            originPositionMs = originPosMs
+        )
+    }
 
     fun compose(
         plan: ListeningPlanEntity,
@@ -88,11 +142,20 @@ object PlanTrackComposer {
 
             PlaybackMode.EBBINGHAUS -> null // 由 SlotSessionCompiler 适配旧艾宾浩斯算法
 
-            // ALL 与历史 FIXED_LOOP 等价：顺序全播
-            else -> ComposedTracks(
-                tracks = applyStepStopType(tracks, step, folderDefaultSpeed),
-                nextCursorIndex = plan.cursorIndex
-            )
+            // ALL 与历史 FIXED_LOOP 等价：顺序全播（支持 loopAtEnd 控制到尾是否折返循环）
+            else -> {
+                val loopAtEnd = PlanModeParams.loopAtEnd(plan.modeParamsJson)
+                val expanded = applyStepStopTypeIndexed(
+                    list = tracks.mapIndexed { idx, t -> idx to t },
+                    step = step,
+                    folderDefaultSpeed = folderDefaultSpeed,
+                    allowLoop = loopAtEnd
+                )
+                ComposedTracks(
+                    tracks = expanded.map { it.second },
+                    nextCursorIndex = plan.cursorIndex
+                )
+            }
         }
     }
 
@@ -102,29 +165,63 @@ object PlanTrackComposer {
         step: ScheduleStepEntity,
         folderDefaultSpeed: Float
     ): List<TrackEntity> =
-        when (step.stopType) {
-            StepStopType.BY_ROUNDS -> repeatList(list, step.repeatCount.coerceAtLeast(1))
-            StepStopType.BY_PER_TRACK -> perTrackRepeat(list, step.repeatCount.coerceAtLeast(1))
-            StepStopType.BY_TOTAL_PLAYS -> takePlays(list, step.repeatCount.coerceAtLeast(1))
-            else -> expandToCoverDuration(list, step, folderDefaultSpeed)
-        }
+        applyStepStopTypeIndexed(
+            list = list.mapIndexed { idx, t -> idx to t },
+            step = step,
+            folderDefaultSpeed = folderDefaultSpeed,
+            allowLoop = true
+        ).map { it.second }
 
-    private fun repeatList(list: List<TrackEntity>, repeatCount: Int): List<TrackEntity> {
+    private fun applyStepStopTypeIndexed(
+        list: List<Pair<Int, TrackEntity>>,
+        step: ScheduleStepEntity,
+        folderDefaultSpeed: Float,
+        allowLoop: Boolean,
+        firstStartOffsetMs: Long = 0L
+    ): List<Pair<Int, TrackEntity>> {
+        if (list.isEmpty()) return emptyList()
+        return when (step.stopType) {
+            StepStopType.BY_ROUNDS -> {
+                val rounds = if (allowLoop) step.repeatCount.coerceAtLeast(1) else 1
+                repeatListIndexed(list, rounds)
+            }
+            StepStopType.BY_PER_TRACK -> perTrackRepeatIndexed(list, step.repeatCount.coerceAtLeast(1))
+            StepStopType.BY_TOTAL_PLAYS -> {
+                val count = step.repeatCount.coerceAtLeast(1)
+                if (allowLoop) takePlaysIndexed(list, count) else list.take(count.coerceAtMost(MAX_UNITS))
+            }
+            else -> {
+                if (allowLoop) {
+                    expandToCoverDurationIndexed(list, step, folderDefaultSpeed, firstStartOffsetMs)
+                } else {
+                    list.take(MAX_UNITS)
+                }
+            }
+        }
+    }
+
+    private fun repeatListIndexed(
+        list: List<Pair<Int, TrackEntity>>,
+        repeatCount: Int
+    ): List<Pair<Int, TrackEntity>> {
         val times = repeatCount.coerceAtLeast(1).coerceAtMost(20)
-        val result = ArrayList<TrackEntity>(minOf(list.size * times, MAX_UNITS))
+        val result = ArrayList<Pair<Int, TrackEntity>>(minOf(list.size * times, MAX_UNITS))
         repeat(times) {
-            for (track in list) {
+            for (item in list) {
                 if (result.size >= MAX_UNITS) return result
-                result.add(track)
+                result.add(item)
             }
         }
         return result
     }
 
     /** 按总播放首数：循环列表直到累计 N 首（上限 MAX_UNITS） */
-    private fun takePlays(list: List<TrackEntity>, plays: Int): List<TrackEntity> {
+    private fun takePlaysIndexed(
+        list: List<Pair<Int, TrackEntity>>,
+        plays: Int
+    ): List<Pair<Int, TrackEntity>> {
         val target = plays.coerceAtLeast(1).coerceAtMost(MAX_UNITS)
-        val result = ArrayList<TrackEntity>(target)
+        val result = ArrayList<Pair<Int, TrackEntity>>(target)
         var index = 0
         while (result.size < target) {
             result.add(list[index % list.size])
@@ -134,38 +231,48 @@ object PlanTrackComposer {
     }
 
     /** 单曲循环：每首连续播 N 遍，列表只过一遍 */
-    private fun perTrackRepeat(list: List<TrackEntity>, times: Int): List<TrackEntity> {
+    private fun perTrackRepeatIndexed(
+        list: List<Pair<Int, TrackEntity>>,
+        times: Int
+    ): List<Pair<Int, TrackEntity>> {
         val count = times.coerceAtLeast(1).coerceAtMost(20)
-        val result = ArrayList<TrackEntity>(minOf(list.size * count, MAX_UNITS))
-        for (track in list) {
+        val result = ArrayList<Pair<Int, TrackEntity>>(minOf(list.size * count, MAX_UNITS))
+        for (item in list) {
             repeat(count) {
                 if (result.size >= MAX_UNITS) return result
-                result.add(track)
+                result.add(item)
             }
         }
         return result
     }
 
-    /** 按时长结束：按倍速折算，循环补齐到「目标时长 + 15 分钟余量」，避免队列提前播完 */
-    private fun expandToCoverDuration(
-        list: List<TrackEntity>,
+    /** 按时长结束：按倍速折算，循环补齐到「目标时长 + 15 分钟余量」，仅以 MAX_UNITS 兜底避免极短单曲提前结束 */
+    private fun expandToCoverDurationIndexed(
+        list: List<Pair<Int, TrackEntity>>,
         step: ScheduleStepEntity,
-        folderDefaultSpeed: Float
-    ): List<TrackEntity> {
+        folderDefaultSpeed: Float,
+        firstStartOffsetMs: Long = 0L
+    ): List<Pair<Int, TrackEntity>> {
+        if (list.isEmpty()) return emptyList()
         val minutes = step.durationLimitMin.coerceAtLeast(1)
         val targetMs = (minutes + 15).toLong() * 60_000L
         val speed = StepAdvancedPolicy.baseSpeed(step.speed, folderDefaultSpeed)
-        val result = ArrayList<TrackEntity>(minOf(list.size * 2, MAX_UNITS))
+        val result = ArrayList<Pair<Int, TrackEntity>>(minOf(list.size * 2, MAX_UNITS))
         var accMs = 0L
-        var rounds = 0
-        while (result.size < MAX_UNITS && accMs < targetMs && rounds < 50) {
-            for (track in list) {
+        var first = true
+        while (result.size < MAX_UNITS && accMs < targetMs) {
+            for (item in list) {
                 if (result.size >= MAX_UNITS) break
-                result.add(track)
-                val durationMs = if (track.durationMs > 0L) track.durationMs else 180_000L
-                accMs += (durationMs / speed).toLong()
+                result.add(item)
+                val durationMs = if (item.second.durationMs > 0L) item.second.durationMs else 180_000L
+                val effectiveMs = if (first && firstStartOffsetMs > 0L && firstStartOffsetMs < durationMs) {
+                    durationMs - firstStartOffsetMs
+                } else {
+                    durationMs
+                }
+                first = false
+                accMs += (effectiveMs / speed).toLong().coerceAtLeast(1L)
             }
-            rounds++
         }
         return result
     }

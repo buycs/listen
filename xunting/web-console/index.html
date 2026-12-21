@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=222" />
+  <link rel="stylesheet" href="css/style.css?v=223" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=222"></script>
-  <script src="js/transport.js?v=222"></script>
-  <script src="js/qr-decoder.js?v=222"></script>
-  <script src="js/app.js?v=222"></script>
+  <script src="js/crypto.js?v=223"></script>
+  <script src="js/transport.js?v=223"></script>
+  <script src="js/qr-decoder.js?v=223"></script>
+  <script src="js/app.js?v=223"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -598,6 +598,24 @@
       </template>
     </div>
 
+    <div class="modal-backdrop" x-show="duplicatePlanPromptOpen" :hidden="!duplicatePlanPromptOpen" hidden @click.self="closeDuplicatePlanPrompt()" style="z-index:70;" x-cloak>
+      <div class="modal-sheet">
+        <div class="modal-header row between">
+          <span class="modal-title">已有同目录计划</span>
+          <button type="button" class="sm outline" @click="closeDuplicatePlanPrompt()">关闭</button>
+        </div>
+        <div class="modal-body">
+          <div class="small muted" style="line-height:1.55;"
+               x-text="duplicatePlanPrompt ? ('已存在指向同一目录的计划「' + duplicatePlanPrompt.existingPlan.name + '」。直接复用可跨时间槽共享播放进度与断点；若需各自独立进度，可新建独立计划。') : ''"></div>
+          <div class="modal-actions-stack">
+            <button type="button" @click="confirmReuseExistingPlan()">直接复用共享进度（推荐）</button>
+            <button type="button" class="outline" @click="confirmCreateSeparatePlan()">仍新建独立计划</button>
+            <button type="button" class="outline" @click="closeDuplicatePlanPrompt()">取消</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div class="modal-backdrop" x-show="planFolderPickerOpen" :hidden="!planFolderPickerOpen" hidden @click.self="closePlanFolderPicker()" style="z-index:65;" x-cloak>
       <div class="modal-sheet">
         <div class="row between">
@@ -725,13 +743,23 @@
                  x-text="'整个目录：共 ' + (planEditDraft.trackCount || 0) + ' 首'"></div>
 
             <div class="section-title">播放模式</div>
-            <div class="segmented-3plus2">
-              <template x-for="m in ['ALL', 'SEQ_RESUME', 'SHUFFLE', 'SLIDING_WINDOW', 'EBBINGHAUS']" :key="'pm_' + m">
-                <button :class="planEditDraft.playMode === m ? 'active' : ''" @click="planEditDraft.playMode = m" x-text="planModeLabel(m)"></button>
+            <div class="segmented-1x4">
+              <template x-for="m in ['SEQUENTIAL', 'SLIDING_WINDOW', 'SHUFFLE', 'EBBINGHAUS']" :key="'pm_' + m">
+                <button type="button"
+                        :class="planEditDraft.uiMode === m ? 'active' : ''"
+                        @click="selectPlanEditorMode(m)"
+                        x-text="planEditorModeLabel(m)"></button>
               </template>
             </div>
 
-            <template x-if="planEditDraft.playMode === 'SLIDING_WINDOW'">
+            <div class="col" style="gap:8px;" x-show="planEditDraft.uiMode === 'SEQUENTIAL'">
+              <label class="small row" style="gap:6px;cursor:pointer;">
+                <input type="checkbox" x-model="planEditDraft.resumeEnabled" />
+                <span>断点续播（跨时间槽共享进度）</span>
+              </label>
+            </div>
+
+            <template x-if="planEditDraft.uiMode === 'SLIDING_WINDOW'">
               <div class="col" style="gap:8px;">
                 <div class="form-grid-2">
                   <div class="field">
@@ -768,12 +796,6 @@
                     </div>
                   </div>
                 </div>
-                <div class="row" x-show="planEditDraft.windowAdvance === 'DAILY'">
-                  <label class="small muted row" style="gap:6px;">
-                    <input type="checkbox" x-model="planEditDraft.continueDaily" />
-                    当日未播完下次接力
-                  </label>
-                </div>
                 <div class="small muted" x-text="slidingWindowPreview(planEditDraft)"></div>
                 <details class="col" style="gap:6px;">
                   <summary class="small bold" style="cursor:pointer;"
@@ -789,10 +811,14 @@
                     </div>
                   </div>
                 </details>
+                <label class="small row" style="gap:6px;cursor:pointer;">
+                  <input type="checkbox" x-model="planEditDraft.slidingResumeEnabled" />
+                  <span>断点续播（跨时间槽共享进度）</span>
+                </label>
               </div>
             </template>
 
-            <template x-if="planEditDraft.playMode === 'EBBINGHAUS'">
+            <template x-if="planEditDraft.uiMode === 'EBBINGHAUS'">
               <div class="col" style="gap:8px;">
                 <div class="form-grid-2">
                   <div class="field">
@@ -820,7 +846,7 @@
               </div>
             </template>
 
-            <div class="form-grid-2" x-show="planEditDraft.playMode === 'SEQ_RESUME'">
+            <div class="form-grid-2" x-show="planEditDraft.uiMode === 'SEQUENTIAL' && planEditDraft.resumeEnabled">
               <div class="field">
                 <label>起始集数</label>
                 <input type="number" min="1" x-model.number="planEditDraft.cursorInput" />
@@ -828,7 +854,7 @@
             </div>
 
             <div class="col" style="gap:6px;"
-                 x-show="planEditDraft.playMode === 'SEQ_RESUME' || (planEditDraft.playMode === 'SLIDING_WINDOW' && (planEditDraft.windowAdvance === 'BY_ROUNDS' || (planEditDraft.windowAdvance === 'DAILY' && planEditDraft.continueDaily)))">
+                 x-show="(planEditDraft.uiMode === 'SEQUENTIAL' && planEditDraft.resumeEnabled) || (planEditDraft.uiMode === 'SLIDING_WINDOW' && planEditDraft.slidingResumeEnabled)">
               <div class="section-title">续播衔接回退</div>
               <div class="rewind-presets">
                 <template x-for="opt in [{s:3,l:'3秒'},{s:30,l:'30秒'},{s:60,l:'1分'},{s:180,l:'3分'},{s:300,l:'5分'},{s:600,l:'10分'}]" :key="'rw_' + opt.s">
@@ -845,7 +871,7 @@
             </div>
 
             <div class="small" style="color:#b26a00;"
-                 x-show="planEditDraft.playMode === 'SLIDING_WINDOW' && Number(planEditDraft.stepSize) > Number(planEditDraft.windowSize)">
+                 x-show="planEditDraft.uiMode === 'SLIDING_WINDOW' && Number(planEditDraft.stepSize) > Number(planEditDraft.windowSize)">
               提示：推进步进大于窗口大小，每次推进将跳过中间部分音频
             </div>
             <div class="small muted" x-text="planPreview(planEditDraft)"></div>
@@ -889,7 +915,6 @@
             <template x-for="opt in stopTypeOptions" :key="'st_' + opt.v">
               <button type="button"
                       :class="stepEditDraft.stopType === opt.v ? 'active' : ''"
-                      :disabled="stepEditIsSeq() && opt.v !== 'BY_DURATION'"
                       @click="stepEditDraft.stopType = opt.v; scheduleStepPreview()"
                       x-text="opt.l"></button>
             </template>

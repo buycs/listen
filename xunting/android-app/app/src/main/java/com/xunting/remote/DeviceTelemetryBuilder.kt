@@ -275,7 +275,13 @@ class DeviceTelemetryBuilder(
                 targetRounds = parsedParams.targetRounds,
                 currentRound = roundsRuntime.currentRound,
                 trackIndexInWindow = roundsRuntime.trackIndexInWindow,
-                resumeRewindSec = parsedParams.resumeRewindSec
+                resumeRewindSec = parsedParams.resumeRewindSec,
+                loopAtEnd = parsedParams.loopAtEnd,
+                resumeEnabled = when (plan.playMode) {
+                    com.xunting.data.db.PlaybackMode.SLIDING_WINDOW ->
+                        com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(plan.modeParamsJson)
+                    else -> plan.playMode == com.xunting.data.db.PlaybackMode.SEQ_RESUME
+                }
             )
         }
 

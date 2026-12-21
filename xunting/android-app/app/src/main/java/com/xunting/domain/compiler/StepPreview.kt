@@ -57,26 +57,33 @@ object StepPreviewCalculator {
 
         val ordered = when {
             plan.playMode == PlaybackMode.EBBINGHAUS -> ebbinghausTracks ?: return null
-            plan.playMode == PlaybackMode.SLIDING_WINDOW &&
-                plan.windowAdvance == WindowAdvance.BY_ROUNDS -> {
+            plan.playMode == PlaybackMode.SLIDING_WINDOW -> {
+                val effectiveRuntime = if (pendingCrossDay) {
+                    SlidingRoundsRuntime(v = 2, windowCursorIndex = plan.cursorIndex)
+                } else {
+                    slidingRoundsRuntime ?: SlidingRoundsRuntime()
+                }
                 SlidingRoundsEngine.compose(
                     plan = plan,
                     step = step,
                     tracks = tracks,
-                    runtime = slidingRoundsRuntime ?: SlidingRoundsRuntime(),
+                    runtime = effectiveRuntime,
+                    folderDefaultSpeed = folderDefaultSpeed
+                )?.tracks ?: return null
+            }
+            plan.playMode == PlaybackMode.SEQ_RESUME -> {
+                PlanTrackComposer.composeSeqResume(
+                    plan = plan,
+                    step = step,
+                    tracks = tracks,
                     folderDefaultSpeed = folderDefaultSpeed
                 )?.tracks ?: return null
             }
             else -> {
-                val composed = PlanTrackComposer.compose(
+                PlanTrackComposer.compose(
                     plan, step, tracks,
                     folderDefaultSpeed = folderDefaultSpeed
-                ) ?: return null
-                if (plan.playMode == PlaybackMode.SEQ_RESUME) {
-                    composed.tracks.drop(composed.startIndex)
-                } else {
-                    composed.tracks
-                }
+                )?.tracks ?: return null
             }
         }
         if (ordered.isEmpty()) return null
@@ -87,12 +94,19 @@ object StepPreviewCalculator {
         if (plan.playMode == PlaybackMode.SEQ_RESUME) {
             notes += "从第 ${plan.cursorIndex + 1} 集续播"
         }
-        if (plan.playMode == PlaybackMode.SLIDING_WINDOW &&
-            plan.windowAdvance == WindowAdvance.BY_ROUNDS
-        ) {
-            val targetRounds = PlanModeParams.targetRounds(plan.modeParamsJson)
-            val currentRound = (slidingRoundsRuntime?.currentRound ?: 0).coerceIn(0, (targetRounds - 1).coerceAtLeast(0))
-            notes += "满遍推进：当前第 ${currentRound + 1}/$targetRounds 遍"
+        if (plan.playMode == PlaybackMode.SLIDING_WINDOW) {
+            val slidingResumeEnabled = PlanModeParams.isSlidingResumeEnabled(plan.modeParamsJson)
+            if (plan.windowAdvance == WindowAdvance.BY_ROUNDS) {
+                val targetRounds = PlanModeParams.targetRounds(plan.modeParamsJson)
+                val currentRound = if (pendingCrossDay) {
+                    0
+                } else {
+                    (slidingRoundsRuntime?.currentRound ?: 0).coerceIn(0, (targetRounds - 1).coerceAtLeast(0))
+                }
+                notes += "满遍推进：当前第 ${currentRound + 1}/$targetRounds 遍"
+            } else if (slidingResumeEnabled && !pendingCrossDay && (slidingRoundsRuntime?.trackIndexInWindow ?: 0) > 0) {
+                notes += "窗内第 ${(slidingRoundsRuntime?.trackIndexInWindow ?: 0) + 1} 首续播"
+            }
         }
         if (plan.playMode == PlaybackMode.EBBINGHAUS) notes += "按今日复习队列"
 
