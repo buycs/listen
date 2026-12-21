@@ -13,9 +13,19 @@ data class CrossDayPlanPreview(
 /**
  * 跨日虚拟预览（SPEC 7.3）：
  * - SLIDING_WINDOW(DAILY)：按 advanceEveryNDays / windowPlayedDays 判断今天是否会推进
- * - EBBINGHAUS：strategy_states.lastAdvanceDate 早于今天时，虚拟学习日 +1
+ * - EBBINGHAUS：统一取 plan.lastPlayedDate 与 strategy_states.lastAdvanceDate 中较新的有效 ISO 日期，
+ *   严格按 LocalDate 判定跨日（时钟回拨或全新计划均为 false）
  */
 object CrossDayPreview {
+
+    /** 统一解析艾宾浩斯最近一次有效学习日期（两源取较新者，防单源缺失或时钟回拨误判） */
+    fun resolveEbbinghausLastDate(lastPlayedDate: String?, lastAdvanceDate: String?): String? {
+        val candidates = listOfNotNull(
+            EbbinghausProgress.parseIsoDateOrNull(lastPlayedDate),
+            EbbinghausProgress.parseIsoDateOrNull(lastAdvanceDate)
+        )
+        return candidates.maxOrNull()?.toString()
+    }
 
     fun sliding(
         plan: ListeningPlanEntity,
@@ -50,8 +60,9 @@ object CrossDayPreview {
         if (plan.playMode != PlaybackMode.EBBINGHAUS) {
             return CrossDayPlanPreview(plan, false)
         }
-        val pending = !lastAdvanceDate.isNullOrBlank() && lastAdvanceDate < today
-        val nextDay = if (pending) plan.ebbinghausDayIndex.coerceAtLeast(0) + 1 else plan.ebbinghausDayIndex
+        val effectiveLast = resolveEbbinghausLastDate(plan.lastPlayedDate, lastAdvanceDate)
+        val pending = EbbinghausProgress.isNewDay(effectiveLast, today)
+        val nextDay = if (pending) plan.ebbinghausDayIndex.coerceAtLeast(0) + 1 else plan.ebbinghausDayIndex.coerceAtLeast(0)
         return CrossDayPlanPreview(
             plan = if (pending) plan.copy(ebbinghausDayIndex = nextDay) else plan,
             pending = pending
@@ -67,7 +78,10 @@ object CrossDayPreview {
                     plan.lastPlayedDate < today &&
                     plan.windowPlayedDays.coerceAtLeast(1) >= plan.advanceEveryNDays.coerceAtLeast(1)
             }
-            PlaybackMode.EBBINGHAUS -> !lastAdvanceDate.isNullOrBlank() && lastAdvanceDate < today
+            PlaybackMode.EBBINGHAUS -> {
+                val effectiveLast = resolveEbbinghausLastDate(plan.lastPlayedDate, lastAdvanceDate)
+                EbbinghausProgress.isNewDay(effectiveLast, today)
+            }
             else -> false
         }
 }

@@ -170,6 +170,61 @@ class StepPreviewTest {
     }
 
     @Test
+    fun `ebbinghaus preview supports all five step stop types`() {
+        val plan = ebbinghausPlan()
+        val ctx = StepPreviewPlanner.context(
+            plan = plan,
+            tracks = tracks,
+            today = "2026-12-13",
+            ebbinghausHistoryJson = """{"0":"0"}""",
+            ebbinghausCursorIndex = 1,
+            ebbinghausLastAdvanceDate = "2026-12-12"
+        )
+        // 当日池子 = 曲目0(复习) + 曲目1, 曲目2(新学) = 3 首
+        assertEquals(3, ctx.ebbinghausTracks!!.size)
+
+        val byRounds = StepPreviewCalculator.calculate(
+            plan = ctx.plan,
+            step = step(2L).copy(stopType = StepStopType.BY_ROUNDS, repeatCount = 2),
+            tracks = tracks,
+            ebbinghausTracks = ctx.ebbinghausTracks
+        )!!
+        assertEquals(6, byRounds.totalCount)
+
+        val byPerTrack = StepPreviewCalculator.calculate(
+            plan = ctx.plan,
+            step = step(2L).copy(stopType = StepStopType.BY_PER_TRACK, repeatCount = 2),
+            tracks = tracks,
+            ebbinghausTracks = ctx.ebbinghausTracks
+        )!!
+        assertEquals(listOf("曲目0", "曲目0", "曲目1", "曲目1", "曲目2", "曲目2"), byPerTrack.items.map { it.title })
+
+        val byTotal = StepPreviewCalculator.calculate(
+            plan = ctx.plan,
+            step = step(2L).copy(stopType = StepStopType.BY_TOTAL_PLAYS, repeatCount = 5),
+            tracks = tracks,
+            ebbinghausTracks = ctx.ebbinghausTracks
+        )!!
+        assertEquals(5, byTotal.totalCount)
+
+        val bySoft = StepPreviewCalculator.calculate(
+            plan = ctx.plan,
+            step = step(2L).copy(stopType = StepStopType.BY_DURATION, durationLimitMin = 10),
+            tracks = tracks,
+            ebbinghausTracks = ctx.ebbinghausTracks
+        )!!
+        assertEquals(10, bySoft.totalCount)
+
+        val byHard = StepPreviewCalculator.calculate(
+            plan = ctx.plan,
+            step = step(2L).copy(stopType = StepStopType.BY_DURATION_HARD, durationLimitMin = 10),
+            tracks = tracks,
+            ebbinghausTracks = ctx.ebbinghausTracks
+        )!!
+        assertEquals(10, byHard.totalCount)
+    }
+
+    @Test
     fun `sliding preview hides mid-window resume note and restarts from window head when resume disabled`() {
         val plan = slidingPlan(lastPlayedDate = "2026-12-13").copy(
             modeParamsJson = """{"resumeEnabled":false}"""

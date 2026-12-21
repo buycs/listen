@@ -136,7 +136,7 @@ object PlanTrackComposer {
             }
 
             PlaybackMode.SHUFFLE -> ComposedTracks(
-                tracks = applyStepStopType(tracks.shuffled(Random(seed)), step, folderDefaultSpeed),
+                tracks = composeShuffle(tracks, step, seed, folderDefaultSpeed),
                 nextCursorIndex = plan.cursorIndex
             )
 
@@ -159,8 +159,109 @@ object PlanTrackComposer {
         }
     }
 
+    /**
+     * 随机抽取展开：
+     * - BY_PER_TRACK：洗牌一次后每首连播 N 遍
+     * - BY_ROUNDS / BY_TOTAL_PLAYS / BY_DURATION / BY_DURATION_HARD：每轮基于完整目录重新洗牌，
+     *   当曲目数 >= 2 时保证新一轮第 1 首与上一轮最后 1 首不同（防跨轮首尾连播重复）
+     * - 全部受 MAX_UNITS 上限兜底，不碰心跳与任何进度/断点落盘
+     */
+    private fun composeShuffle(
+        tracks: List<TrackEntity>,
+        step: ScheduleStepEntity,
+        seed: Long,
+        folderDefaultSpeed: Float
+    ): List<TrackEntity> {
+        if (tracks.isEmpty()) return emptyList()
+        val rng = Random(seed)
+        return when (step.stopType) {
+            StepStopType.BY_PER_TRACK -> {
+                val firstRound = shuffleRound(tracks, rng, null)
+                val count = step.repeatCount.coerceAtLeast(1).coerceAtMost(20)
+                val result = ArrayList<TrackEntity>(minOf(firstRound.size * count, MAX_UNITS))
+                for (track in firstRound) {
+                    repeat(count) {
+                        if (result.size >= MAX_UNITS) return result
+                        result.add(track)
+                    }
+                }
+                result
+            }
+            StepStopType.BY_ROUNDS -> {
+                val times = step.repeatCount.coerceAtLeast(1).coerceAtMost(20)
+                val result = ArrayList<TrackEntity>(minOf(tracks.size * times, MAX_UNITS))
+                var lastTrackId: Long? = null
+                repeat(times) {
+                    val round = shuffleRound(tracks, rng, lastTrackId)
+                    for (track in round) {
+                        if (result.size >= MAX_UNITS) return result
+                        result.add(track)
+                        lastTrackId = track.id
+                    }
+                }
+                result
+            }
+            StepStopType.BY_TOTAL_PLAYS -> {
+                val target = step.repeatCount.coerceAtLeast(1).coerceAtMost(MAX_UNITS)
+                val result = ArrayList<TrackEntity>(target)
+                var lastTrackId: Long? = null
+                while (result.size < target) {
+                    val round = shuffleRound(tracks, rng, lastTrackId)
+                    for (track in round) {
+                        if (result.size >= target) return result
+                        result.add(track)
+                        lastTrackId = track.id
+                    }
+                }
+                result
+            }
+            else -> {
+                val minutes = step.durationLimitMin.coerceAtLeast(1)
+                val targetMs = (minutes + 15).toLong() * 60_000L
+                val speed = StepAdvancedPolicy.baseSpeed(step.speed, folderDefaultSpeed)
+                val result = ArrayList<TrackEntity>(minOf(tracks.size * 2, MAX_UNITS))
+                var accMs = 0L
+                var lastTrackId: Long? = null
+                while (result.size < MAX_UNITS && accMs < targetMs) {
+                    val round = shuffleRound(tracks, rng, lastTrackId)
+                    for (track in round) {
+                        if (result.size >= MAX_UNITS) break
+                        result.add(track)
+                        lastTrackId = track.id
+                        val durationMs = if (track.durationMs > 0L) track.durationMs else 180_000L
+                        accMs += (durationMs / speed).toLong().coerceAtLeast(1L)
+                    }
+                }
+                result
+            }
+        }
+    }
+
+    /**
+     * 对完整候选目录执行一次洗牌，若指定了上一轮末曲 ID 且目录中存在其他不同 ID 曲目，
+     * 随机交换一个不同 ID 曲目到首位以消除跨轮首尾连播重复。
+     */
+    private fun shuffleRound(
+        tracks: List<TrackEntity>,
+        rng: Random,
+        avoidFirstTrackId: Long?
+    ): List<TrackEntity> {
+        if (tracks.size <= 1) return tracks.toList()
+        val round = tracks.shuffled(rng).toMutableList()
+        if (avoidFirstTrackId != null && round.first().id == avoidFirstTrackId) {
+            val candidates = (1 until round.size).filter { round[it].id != avoidFirstTrackId }
+            if (candidates.isNotEmpty()) {
+                val swapIdx = candidates[rng.nextInt(candidates.size)]
+                val tmp = round[0]
+                round[0] = round[swapIdx]
+                round[swapIdx] = tmp
+            }
+        }
+        return round
+    }
+
     /** 五种结束条件互斥：轮数 / 每首遍数 / 总首数 / 软时长 / 硬时长 */
-    private fun applyStepStopType(
+    internal fun applyStepStopType(
         list: List<TrackEntity>,
         step: ScheduleStepEntity,
         folderDefaultSpeed: Float

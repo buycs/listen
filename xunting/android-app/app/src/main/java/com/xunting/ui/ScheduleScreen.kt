@@ -407,6 +407,7 @@ fun ScheduleScreen(
                 steps = ui.stepsBySlot[slot.id].orEmpty().sortedBy { it.orderIndex },
                 plans = ui.plans,
                 slidingRoundsByPlan = ui.slidingRoundsByPlan,
+                ebbinghausLastAdvanceDateByPlan = ui.ebbinghausLastAdvanceDateByPlan,
                 roles = settings.childRoles,
                 multiRoleEnabled = settings.isMultiRoleEnabled,
                 selectionMode = isSelectionMode,
@@ -453,6 +454,7 @@ fun ScheduleScreen(
             PlanListCard(
                 plans = ui.plans,
                 slidingRoundsByPlan = ui.slidingRoundsByPlan,
+                ebbinghausLastAdvanceDateByPlan = ui.ebbinghausLastAdvanceDateByPlan,
                 onCreate = { showFolderPicker = true },
                 onEdit = {
                     editingPlanId = it.id
@@ -1403,6 +1405,7 @@ private fun SlotCard(
     steps: List<ScheduleStepEntity>,
     plans: List<ListeningPlanEntity>,
     slidingRoundsByPlan: Map<Long, com.xunting.domain.schedule.SlidingRoundsRuntime> = emptyMap(),
+    ebbinghausLastAdvanceDateByPlan: Map<Long, String> = emptyMap(),
     roles: List<ChildRole> = emptyList(),
     multiRoleEnabled: Boolean = false,
     selectionMode: Boolean = false,
@@ -1681,7 +1684,9 @@ private fun SlotCard(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = plan?.let { planSummary(it, step, slidingRoundsByPlan[it.id]) } ?: "",
+                                    text = plan?.let {
+                                        planSummary(it, step, slidingRoundsByPlan[it.id], ebbinghausLastAdvanceDateByPlan[it.id])
+                                    } ?: "",
                                     modifier = Modifier.weight(1f, fill = false),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1746,6 +1751,7 @@ private fun SlotCard(
 private fun PlanListCard(
     plans: List<ListeningPlanEntity>,
     slidingRoundsByPlan: Map<Long, com.xunting.domain.schedule.SlidingRoundsRuntime> = emptyMap(),
+    ebbinghausLastAdvanceDateByPlan: Map<Long, String> = emptyMap(),
     onCreate: () -> Unit,
     onEdit: (ListeningPlanEntity) -> Unit,
     onDelete: (ListeningPlanEntity) -> Unit,
@@ -1777,7 +1783,7 @@ private fun PlanListCard(
                     ) {
                         Text(plan.name, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.Medium)
                         Text(
-                            planSummary(plan, null, slidingRoundsByPlan[plan.id]),
+                            planSummary(plan, null, slidingRoundsByPlan[plan.id], ebbinghausLastAdvanceDateByPlan[plan.id]),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -3603,7 +3609,8 @@ private fun modeLabel(mode: ScheduleMode, customModeName: String = "自定义"):
 private fun planSummary(
     plan: ListeningPlanEntity,
     step: ScheduleStepEntity?,
-    roundsRuntime: com.xunting.domain.schedule.SlidingRoundsRuntime? = null
+    roundsRuntime: com.xunting.domain.schedule.SlidingRoundsRuntime? = null,
+    ebbinghausLastAdvanceDate: String? = null
 ): String {
     val mode = when (plan.playMode) {
         PlaybackMode.ALL -> "顺序播放"
@@ -3640,8 +3647,12 @@ private fun planSummary(
         }
         PlaybackMode.EBBINGHAUS -> {
             val today = LocalDate.now().toString()
-            val pending = !plan.lastPlayedDate.isNullOrBlank() && plan.lastPlayedDate < today
-            val day = plan.ebbinghausDayIndex + if (pending) 1 else 0
+            val pending = com.xunting.domain.schedule.CrossDayPreview.pendingForPlan(
+                plan = plan,
+                lastAdvanceDate = ebbinghausLastAdvanceDate,
+                today = today
+            )
+            val day = plan.ebbinghausDayIndex.coerceAtLeast(0) + if (pending) 1 else 0
             "学习日 ${day + 1}" + if (pending) " · 跨日待推进" else ""
         }
         else -> ""
@@ -3695,7 +3706,7 @@ private fun planProgressText(
             "起始第 ${plan.cursorIndex + 1} 集$winText$posText"
         }
     }
-    PlaybackMode.EBBINGHAUS -> "学习日 ${plan.ebbinghausDayIndex + 1}"
+    PlaybackMode.EBBINGHAUS -> "学习日 ${plan.ebbinghausDayIndex.coerceAtLeast(0) + 1}"
     else -> "从头播放"
 }
 

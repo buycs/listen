@@ -39,4 +39,13 @@ class EbbinghausProgressTest {
         assertEquals(6, day)
         assertNull(stamp)
     }
+
+    @Test
+    fun `clock rollback does not advance day or overwrite newer stamp`() {
+        assertEquals(3, EbbinghausProgress.advanceIfNewDay(3, "2026-12-20", "2026-12-12"))
+        assertFalse(EbbinghausProgress.shouldStampToday("2026-12-20", "2026-12-12"))
+        assertFalse(EbbinghausProgress.isNewDay("2026-12-20", "2026-12-12"))
+        assertEquals("2026-12-20", EbbinghausProgress.effectiveStampDate("2026-12-20", "2026-12-12"))
+        assertEquals("2026-12-22", EbbinghausProgress.effectiveStampDate("2026-12-20", "2026-12-22"))
+    }
 }

@@ -56,7 +56,10 @@ object StepPreviewCalculator {
         if (tracks.isEmpty() && ebbinghausTracks.isNullOrEmpty()) return null
 
         val ordered = when {
-            plan.playMode == PlaybackMode.EBBINGHAUS -> ebbinghausTracks ?: return null
+            plan.playMode == PlaybackMode.EBBINGHAUS -> {
+                val pool = ebbinghausTracks ?: return null
+                PlanTrackComposer.applyStepStopType(pool, step, folderDefaultSpeed)
+            }
             plan.playMode == PlaybackMode.SLIDING_WINDOW -> {
                 val effectiveRuntime = if (pendingCrossDay) {
                     SlidingRoundsRuntime(v = 2, windowCursorIndex = plan.cursorIndex)
@@ -170,6 +173,10 @@ object StepPreviewPlanner {
             }
 
             PlaybackMode.EBBINGHAUS -> {
+                val effectiveLast = CrossDayPreview.resolveEbbinghausLastDate(
+                    plan.lastPlayedDate,
+                    ebbinghausLastAdvanceDate
+                )
                 val cross = CrossDayPreview.ebbinghaus(
                     plan, ebbinghausLastAdvanceDate, today
                 )
@@ -180,9 +187,8 @@ object StepPreviewPlanner {
                     tracks = tracks,
                     historyJson = ebbinghausHistoryJson,
                     cursorIndex = ebbinghausCursorIndex ?: plan.cursorIndex,
-                    lastAdvanceDate = ebbinghausLastAdvanceDate,
+                    lastAdvanceDate = effectiveLast,
                     params = params,
-                    windowAdvance = plan.windowAdvance,
                     todayIso = today,
                     dayIndex = plan.ebbinghausDayIndex
                 )

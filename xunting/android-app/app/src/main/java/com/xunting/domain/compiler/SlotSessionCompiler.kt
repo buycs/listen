@@ -10,7 +10,9 @@ import com.xunting.data.db.StrategyStateEntity
 import com.xunting.data.db.TrackEntity
 import com.xunting.data.db.WindowAdvance
 import com.xunting.data.db.XuntingDatabase
+import com.xunting.domain.schedule.CrossDayPreview
 import com.xunting.domain.schedule.EbbinghausPlanner
+import com.xunting.domain.schedule.EbbinghausProgress
 import com.xunting.domain.schedule.ManualReplayProgressPolicy
 import com.xunting.domain.schedule.SlidingRoundUnitMark
 import com.xunting.domain.schedule.SlidingRoundsEngine
@@ -41,6 +43,81 @@ data class PendingDailyAdvance(
     val windowChanged: Boolean
 )
 
+/** 艾宾浩斯延迟推进载荷：等播放器真正切入该步骤（自动）或达到有效门槛（手动）后再幂等落盘 */
+data class PendingEbbinghausAdvance(
+    val planId: Long,
+    val targetCursorIndex: Int,
+    val targetDayIndex: Int,
+    val targetLastAdvanceDate: String,
+    val targetHistoryJson: String,
+    val compiledTodayIso: String
+)
+
+/**
+ * 艾宾浩斯延迟推进事务落盘器：
+ * - 在 Room 事务内二次校验数据库最新状态，防止多场并发、同日早槽已写或陈旧快照导致重复推进/倒写。
+ */
+object EbbinghausAdvanceCommitter {
+
+    /** 纯判定逻辑（可纯 JVM 单测）：是否应把 pending 写入当前数据库状态 */
+    fun shouldCommit(
+        dbPlanLastPlayedDate: String?,
+        dbStateLastAdvanceDate: String?,
+        dbDayIndex: Int,
+        dbHasHistory: Boolean,
+        pending: PendingEbbinghausAdvance
+    ): Boolean {
+        val dbLastDate = CrossDayPreview.resolveEbbinghausLastDate(dbPlanLastPlayedDate, dbStateLastAdvanceDate)
+        if (dbHasHistory && dbLastDate != null) {
+            val advancesToNewDay = EbbinghausProgress.isNewDay(dbLastDate, pending.targetLastAdvanceDate)
+            if (!advancesToNewDay && dbDayIndex >= pending.targetDayIndex) {
+                return false
+            }
+        }
+        return true
+    }
+
+    suspend fun commitIfNeeded(db: XuntingDatabase, pending: PendingEbbinghausAdvance): Boolean =
+        db.withTransaction {
+            val planDao = db.listeningPlanDao()
+            val stateDao = db.strategyStateDao()
+            val plan = planDao.getById(pending.planId) ?: return@withTransaction false
+            val state = stateDao.getByItemId(pending.planId)
+            val shouldWrite = shouldCommit(
+                dbPlanLastPlayedDate = plan.lastPlayedDate,
+                dbStateLastAdvanceDate = state?.lastAdvanceDate,
+                dbDayIndex = plan.ebbinghausDayIndex,
+                dbHasHistory = !state?.ebbinghausHistoryJson.isNullOrBlank(),
+                pending = pending
+            )
+            if (!shouldWrite) return@withTransaction false
+
+            val mergedLastDate = EbbinghausProgress.effectiveStampDate(
+                CrossDayPreview.resolveEbbinghausLastDate(plan.lastPlayedDate, state?.lastAdvanceDate),
+                pending.targetLastAdvanceDate
+            )
+            stateDao.upsert(
+                StrategyStateEntity(
+                    scheduleItemId = pending.planId,
+                    cursorIndex = pending.targetCursorIndex,
+                    lastAdvanceDate = mergedLastDate,
+                    ebbinghausHistoryJson = pending.targetHistoryJson,
+                    dailyQueueSnapshotJson = state?.dailyQueueSnapshotJson,
+                    dailySnapshotDate = state?.dailySnapshotDate
+                )
+            )
+            planDao.update(
+                plan.copy(
+                    cursorIndex = pending.targetCursorIndex,
+                    ebbinghausDayIndex = pending.targetDayIndex,
+                    lastPlayedDate = mergedLastDate,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            true
+        }
+}
+
 /** 单个步骤的绑定信息：播放器据此在步骤结束时推进/保存进度 */
 data class CompiledSlotStep(
     val stepId: Long,
@@ -64,6 +141,8 @@ data class CompiledSlotStep(
     val roleIdsJson: String = "[]",
     /** 滑窗 DAILY 待落盘的跨日推进（仅自动触发且跨日时非空） */
     val pendingDailyAdvance: PendingDailyAdvance? = null,
+    /** 艾宾浩斯待落盘的学习日与历史推进（非 dryRun 时挂载，编译期零写库） */
+    val pendingEbbinghausAdvance: PendingEbbinghausAdvance? = null,
     /** 滑动窗口是否启用断点续播（缺省 true，兼容老计划） */
     val slidingResumeEnabled: Boolean = true
 )
@@ -71,7 +150,7 @@ data class CompiledSlotStep(
 /**
  * 时间槽会话编译器（SPEC 2.2 / 2.3 / 2.4）：
  * - 空目录/断网导致曲目为空时跳过该步且绝不修改进度
- * - 艾宾浩斯按「当天首次实际播放」推进一次（本轮保持原样不动）
+ * - 艾宾浩斯：纯只读编译并挂载 pendingEbbinghausAdvance（零编译期写库），完整接入全部 5 种停止条件
  * - 滑动窗口全部 4 种推进方式（DAILY / PER_TRIGGER / BY_ROUNDS / MANUAL）统一使用 SlidingRoundsRuntime v2 跨槽续播
  * - SLIDING_WINDOW + DAILY 改为延迟落盘（挂载 pendingDailyAdvance，真正切入步骤时再写库）
  * - SEQ_RESUME 支持全部 5 种停止条件与 loopAtEnd 折返循环，并挂接回退断点、高水位与真实下标 resumeTrackIndex
@@ -157,16 +236,16 @@ class SlotSessionCompiler(
                 else -> applyDailyAdvanceOnce(plan, today, tracks.size)
             }
 
-            // 艾宾浩斯（保持原样不动）
+            // 艾宾浩斯（编译期纯只读，挂接 pendingEbbinghausAdvance 由播放器按自动/手动规则延迟落盘，完整支持 5 种停止条件）
             if (effectivePlan.playMode == PlaybackMode.EBBINGHAUS) {
-                val (ordered, nextCursor, atEnd) = compileEbbinghaus(
+                val ebbComp = compileEbbinghaus(
                     step = step, plan = effectivePlan, folder = folder,
                     tracks = tracks, today = today, dryRun = dryRun
                 ) ?: continue
                 val unitStart = units.size
                 val ebbParams = stepModeParams(step)
                 units += buildStepUnits(
-                    tracks = ordered,
+                    tracks = ebbComp.tracks,
                     folder = folder,
                     step = step,
                     stepParams = ebbParams,
@@ -175,10 +254,11 @@ class SlotSessionCompiler(
                 bindings += bindingOf(
                     step = step,
                     plan = effectivePlan,
-                    nextCursor = nextCursor,
-                    atEnd = atEnd,
+                    nextCursor = ebbComp.nextCursorIndex,
+                    atEnd = false,
                     unitStartIndex = unitStart,
-                    trackCount = tracks.size
+                    trackCount = tracks.size,
+                    pendingEbbinghausAdvance = ebbComp.pendingAdvance
                 )
                 continue
             }
@@ -366,9 +446,8 @@ class SlotSessionCompiler(
         if (plan.lastPlayedDate == today) return plan
         return when (plan.playMode) {
             PlaybackMode.EBBINGHAUS -> {
-                val updated = plan.copy(lastPlayedDate = today)
-                db.listeningPlanDao().update(updated)
-                updated
+                // 艾宾浩斯改为延迟落盘（pendingEbbinghausAdvance），编译期绝不写库
+                plan
             }
 
             PlaybackMode.SLIDING_WINDOW -> {
@@ -428,8 +507,18 @@ class SlotSessionCompiler(
         else -> plan
     }
 
+    private data class EbbinghausCompilation(
+        val tracks: List<TrackEntity>,
+        val nextCursorIndex: Int,
+        val pendingAdvance: PendingEbbinghausAdvance?
+    )
+
     /**
-     * 艾宾浩斯：复用迁移后的 EbbinghausPlanner，运行历史以 planId 为键写入 strategy_states。
+     * 艾宾浩斯纯只读编译：
+     * - 使用 CrossDayPreview.resolveEbbinghausLastDate 统一权威日期（防单源缺失与时钟回拨）
+     * - 彻底隔离 windowAdvance / advanceEveryNDays
+     * - 生成当日池子（到期复习 + 今日新学）后，接入 PlanTrackComposer.applyStepStopType 支持全部 5 种停止条件
+     * - 编译期绝不写库，仅在 !dryRun 时挂载 PendingEbbinghausAdvance 交由播放服务延迟幂等落盘
      */
     private suspend fun compileEbbinghaus(
         step: ScheduleStepEntity,
@@ -438,43 +527,47 @@ class SlotSessionCompiler(
         tracks: List<TrackEntity>,
         today: String,
         dryRun: Boolean
-    ): Triple<List<TrackEntity>, Int, Boolean>? {
+    ): EbbinghausCompilation? {
         val params = plan.modeParamsJson
             ?.let { runCatching { json.decodeFromString<ModeParams>(it) }.getOrNull() }
             ?: ModeParams()
         val state = db.strategyStateDao().getByItemId(plan.id)
+        val effectiveLastDate = CrossDayPreview.resolveEbbinghausLastDate(
+            plan.lastPlayedDate,
+            state?.lastAdvanceDate
+        )
         val result = EbbinghausPlanner.plan(
             tracks = tracks,
             historyJson = state?.ebbinghausHistoryJson,
             cursorIndex = state?.cursorIndex ?: plan.cursorIndex,
-            lastAdvanceDate = state?.lastAdvanceDate,
+            lastAdvanceDate = effectiveLastDate,
             params = params,
-            windowAdvance = plan.windowAdvance,
             todayIso = today,
             dayIndex = plan.ebbinghausDayIndex
         ) ?: return null
-        if (!dryRun) {
-            db.withTransaction {
-                db.strategyStateDao().upsert(
-                    StrategyStateEntity(
-                        scheduleItemId = plan.id,
-                        cursorIndex = result.nextCursorIndex,
-                        lastAdvanceDate = result.lastAdvanceDate,
-                        ebbinghausHistoryJson = result.historyJson,
-                        dailyQueueSnapshotJson = state?.dailyQueueSnapshotJson,
-                        dailySnapshotDate = state?.dailySnapshotDate
-                    )
-                )
-                db.listeningPlanDao().update(
-                    plan.copy(
-                        ebbinghausDayIndex = result.nextDayIndex,
-                        lastPlayedDate = today,
-                        updatedAt = System.currentTimeMillis()
-                    )
-                )
-            }
+        val expanded = PlanTrackComposer.applyStepStopType(
+            list = result.tracks,
+            step = step,
+            folderDefaultSpeed = folder.defaultSpeed ?: 1.0f
+        )
+        if (expanded.isEmpty()) return null
+        val pending = if (dryRun) {
+            null
+        } else {
+            PendingEbbinghausAdvance(
+                planId = plan.id,
+                targetCursorIndex = result.nextCursorIndex,
+                targetDayIndex = result.nextDayIndex,
+                targetLastAdvanceDate = result.lastAdvanceDate,
+                targetHistoryJson = result.historyJson,
+                compiledTodayIso = today
+            )
         }
-        return Triple(result.tracks, result.nextCursorIndex, false)
+        return EbbinghausCompilation(
+            tracks = expanded,
+            nextCursorIndex = result.nextCursorIndex,
+            pendingAdvance = pending
+        )
     }
 
     private fun unitOf(
@@ -538,6 +631,7 @@ class SlotSessionCompiler(
         initialHighWaterPositionMs: Long = 0L,
         slidingRoundMarks: List<SlidingRoundUnitMark> = emptyList(),
         pendingDailyAdvance: PendingDailyAdvance? = null,
+        pendingEbbinghausAdvance: PendingEbbinghausAdvance? = null,
         slidingResumeEnabled: Boolean = true
     ) = CompiledSlotStep(
         stepId = step.id,
@@ -554,6 +648,7 @@ class SlotSessionCompiler(
         slidingRoundMarks = slidingRoundMarks,
         roleIdsJson = com.xunting.data.model.ChildRolePolicy.normalizeRoleIdsJson(step.roleIdsJson),
         pendingDailyAdvance = pendingDailyAdvance,
+        pendingEbbinghausAdvance = pendingEbbinghausAdvance,
         slidingResumeEnabled = slidingResumeEnabled
     )
 }

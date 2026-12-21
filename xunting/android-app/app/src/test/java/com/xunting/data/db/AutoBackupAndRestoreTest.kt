@@ -416,4 +416,35 @@ class AutoBackupAndRestoreTest {
         // 场景 5：验证 _backup 目录被扫描器忽略，避免被当成音频目录
         assertTrue(MediaFilter.isIgnoredDirectory(AutoBackupManager.BACKUP_SUBDIR))
     }
+
+    @Test
+    fun `remapEbbinghausHistoryJson remaps trackIds drops orphans and preserves non-standard json`() {
+        val idMap = mapOf(10L to 800L, 11L to 801L)
+        // 新学习日序号格式：有效键映射，孤儿键 999 丢弃
+        val remappedNew = BackupMergePlanner.remapEbbinghausHistoryJson(
+            rawJson = """{"10":"0","11":"1","999":"2"}""",
+            trackIdMap = idMap
+        )
+        assertEquals(
+            mapOf("800" to "0", "801" to "1"),
+            json.decodeFromString<Map<String, String>>(remappedNew!!)
+        )
+
+        // 老 ISO 日期格式：值原样保留，有效键映射，孤儿键 888 丢弃
+        val remappedLegacy = BackupMergePlanner.remapEbbinghausHistoryJson(
+            rawJson = """{"10":"2026-12-10","888":"2026-12-11","11":"2026-12-12"}""",
+            trackIdMap = idMap
+        )
+        assertEquals(
+            mapOf("800" to "2026-12-10", "801" to "2026-12-12"),
+            json.decodeFromString<Map<String, String>>(remappedLegacy!!)
+        )
+
+        // 非标准占位 JSON：原样透传
+        val passthrough = BackupMergePlanner.remapEbbinghausHistoryJson(
+            rawJson = """{"done":[1,2]}""",
+            trackIdMap = idMap
+        )
+        assertEquals("""{"done":[1,2]}""", passthrough)
+    }
 }

@@ -281,7 +281,8 @@ class DeviceTelemetryBuilder(
                     com.xunting.data.db.PlaybackMode.SLIDING_WINDOW ->
                         com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(plan.modeParamsJson)
                     else -> plan.playMode == com.xunting.data.db.PlaybackMode.SEQ_RESUME
-                }
+                },
+                ebbinghausLastAdvanceDate = strategyStatesByPlan[plan.id]?.lastAdvanceDate
             )
         }
 

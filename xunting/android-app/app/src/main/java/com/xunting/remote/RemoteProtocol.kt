@@ -290,7 +290,9 @@ data class ListeningPlanDto(
     /** 顺序播放到尾是否折返循环（默认 true，旧 Web 自动忽略） */
     val loopAtEnd: Boolean = true,
     /** 顺序播放是否启用断点续播（方案 B 下等价于 playMode == SEQ_RESUME） */
-    val resumeEnabled: Boolean = false
+    val resumeEnabled: Boolean = false,
+    /** 艾宾浩斯 strategy_states.lastAdvanceDate（用于 Web 与 App 跨日预览完全同源） */
+    val ebbinghausLastAdvanceDate: String? = null
 )
 
 @Serializable

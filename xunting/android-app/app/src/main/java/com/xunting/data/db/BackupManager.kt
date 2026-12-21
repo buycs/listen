@@ -363,9 +363,12 @@ object BackupMergePlanner {
             )
         }
 
-        // 6. 重映射策略状态表（按 planId 映射）
+        // 6. 重映射策略状态表（按 planId 映射，并同步重映射 ebbinghausHistoryJson 内的 trackId 键、丢弃已删除孤儿键）
         val restoredStrategyStates = backup.strategyStates.map { st ->
-            st.copy(scheduleItemId = planIdMap[st.scheduleItemId] ?: st.scheduleItemId)
+            st.copy(
+                scheduleItemId = planIdMap[st.scheduleItemId] ?: st.scheduleItemId,
+                ebbinghausHistoryJson = remapEbbinghausHistoryJson(st.ebbinghausHistoryJson, trackIdMap)
+            )
         }
 
         // 7. 重映射当日接力快照（按 planId 映射，并更新 unitsJson 内的 trackId / folderId / localPath / sourceStepId）
@@ -450,6 +453,30 @@ object BackupMergePlanner {
         if (rawJson.isNullOrBlank()) return rawJson
         val oldIds = runCatching { json.decodeFromString<List<Long>>(rawJson) }.getOrNull() ?: return rawJson
         val mapped = oldIds.map { trackIdMap[it] ?: it }
+        return json.encodeToString(mapped)
+    }
+
+    /**
+     * 重映射艾宾浩斯历史记录 JSON（Map<trackId, 学习日序号或老 ISO 日期>）：
+     * - 可解析为 Long 的旧 trackId：存在于 trackIdMap 则重映射为新自增 ID；不存在（已删除孤儿音频）直接丢弃，
+     *   防止重装扫盘后与新曲目自增 ID 撞车；
+     * - 非数字保留键原样保留，值（新序号或老 ISO 日期）原样保留；
+     * - 非标准占位 JSON（无法解码为 Map<String, String>）原样透传，保证兼容性。
+     */
+    internal fun remapEbbinghausHistoryJson(rawJson: String?, trackIdMap: Map<Long, Long>): String? {
+        if (rawJson.isNullOrBlank()) return rawJson
+        val oldHistory = runCatching { json.decodeFromString<Map<String, String>>(rawJson) }.getOrNull()
+            ?: return rawJson
+        val mapped = LinkedHashMap<String, String>(oldHistory.size)
+        for ((key, value) in oldHistory) {
+            val oldTrackId = key.trim().toLongOrNull()
+            if (oldTrackId != null) {
+                val newTrackId = trackIdMap[oldTrackId] ?: continue
+                mapped[newTrackId.toString()] = value
+            } else {
+                mapped[key] = value
+            }
+        }
         return json.encodeToString(mapped)
     }
 

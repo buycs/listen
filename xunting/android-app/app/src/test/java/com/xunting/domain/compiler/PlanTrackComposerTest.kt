@@ -171,6 +171,119 @@ class PlanTrackComposerTest {
     }
 
     @Test
+    fun `shuffle reshuffles every round without repeating boundary track across all looping stop types`() {
+        val pool = tracks.take(5)
+        // BY_ROUNDS：每轮都是完整目录排列，跨轮首尾不同，且至少有两轮顺序不同
+        val byRounds = PlanTrackComposer.compose(
+            plan(mode = PlaybackMode.SHUFFLE),
+            step(repeatCount = 6, stopType = StepStopType.BY_ROUNDS),
+            pool,
+            seed = 2026L
+        )!!
+        assertEquals(30, byRounds.tracks.size)
+        val roundChunks = byRounds.tracks.chunked(5)
+        roundChunks.forEach { chunk ->
+            assertEquals(pool.map { it.id }.toSet(), chunk.map { it.id }.toSet())
+        }
+        for (i in 0 until roundChunks.lastIndex) {
+            assertTrue(
+                "第 ${i + 1} 轮末曲与第 ${i + 2} 轮首曲不应重复",
+                roundChunks[i].last().id != roundChunks[i + 1].first().id
+            )
+        }
+        assertTrue(roundChunks.map { chunk -> chunk.map { it.id } }.toSet().size > 1)
+
+        // BY_TOTAL_PLAYS
+        val byTotal = PlanTrackComposer.compose(
+            plan(mode = PlaybackMode.SHUFFLE),
+            step(repeatCount = 25, stopType = StepStopType.BY_TOTAL_PLAYS),
+            pool,
+            seed = 2026L
+        )!!
+        assertEquals(25, byTotal.tracks.size)
+        val totalChunks = byTotal.tracks.chunked(5)
+        for (i in 0 until totalChunks.lastIndex) {
+            assertTrue(totalChunks[i].last().id != totalChunks[i + 1].first().id)
+        }
+        assertTrue(totalChunks.map { chunk -> chunk.map { it.id } }.toSet().size > 1)
+
+        // BY_DURATION & BY_DURATION_HARD
+        val bySoft = PlanTrackComposer.compose(
+            plan(mode = PlaybackMode.SHUFFLE),
+            step(durationMin = 20, stopType = StepStopType.BY_DURATION),
+            pool,
+            seed = 99L
+        )!!
+        val byHard = PlanTrackComposer.compose(
+            plan(mode = PlaybackMode.SHUFFLE),
+            step(durationMin = 20, stopType = StepStopType.BY_DURATION_HARD),
+            pool,
+            seed = 99L
+        )!!
+        assertEquals(bySoft.tracks.map { it.id }, byHard.tracks.map { it.id })
+        val durChunks = bySoft.tracks.chunked(5)
+        assertTrue(durChunks.size >= 4)
+        for (i in 0 until durChunks.lastIndex) {
+            assertTrue(durChunks[i].last().id != durChunks[i + 1].first().id)
+        }
+        assertTrue(durChunks.map { chunk -> chunk.map { it.id } }.toSet().size > 1)
+    }
+
+    @Test
+    fun `shuffle boundary guard works with two tracks and single track does not loop forever`() {
+        val twoTracks = tracks.take(2)
+        val composedTwo = PlanTrackComposer.compose(
+            plan(mode = PlaybackMode.SHUFFLE),
+            step(repeatCount = 10, stopType = StepStopType.BY_ROUNDS),
+            twoTracks,
+            seed = 7L
+        )!!
+        val twoRounds = composedTwo.tracks.chunked(2)
+        for (i in 0 until twoRounds.lastIndex) {
+            assertTrue(twoRounds[i].last().id != twoRounds[i + 1].first().id)
+        }
+
+        val single = tracks.take(1)
+        val composedOne = PlanTrackComposer.compose(
+            plan(mode = PlaybackMode.SHUFFLE),
+            step(repeatCount = 5, stopType = StepStopType.BY_ROUNDS),
+            single,
+            seed = 7L
+        )!!
+        assertEquals(5, composedOne.tracks.size)
+        assertTrue(composedOne.tracks.all { it.id == 0L })
+    }
+
+    @Test
+    fun `shuffle per track keeps one shuffle and repeats each track consecutively`() {
+        val pool = tracks.take(4)
+        val composed = PlanTrackComposer.compose(
+            plan(mode = PlaybackMode.SHUFFLE),
+            step(repeatCount = 3, stopType = StepStopType.BY_PER_TRACK),
+            pool,
+            seed = 123L
+        )!!
+        assertEquals(12, composed.tracks.size)
+        val groups = composed.tracks.chunked(3)
+        groups.forEach { g ->
+            assertEquals(1, g.map { it.id }.toSet().size)
+        }
+        assertEquals(pool.map { it.id }.toSet(), groups.map { it.first().id }.toSet())
+    }
+
+    @Test
+    fun `shuffle respects MAX_UNITS cap`() {
+        val shortTrack = listOf(track(0L).copy(durationMs = 5_000L))
+        val composed = PlanTrackComposer.compose(
+            plan(mode = PlaybackMode.SHUFFLE),
+            step(durationMin = 120, stopType = StepStopType.BY_DURATION),
+            shortTrack,
+            seed = 1L
+        )!!
+        assertEquals(PlanTrackComposer.MAX_UNITS, composed.tracks.size)
+    }
+
+    @Test
     fun `empty folder yields no composition`() {
         assertNull(PlanTrackComposer.compose(plan(), step(), emptyList()))
     }

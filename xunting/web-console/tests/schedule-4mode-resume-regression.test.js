@@ -1,5 +1,5 @@
 /**
- * Wave 2 回归：4 模式收口、全停止条件放开、同目录三选一页内弹窗与 v223 资产同步断言
+ * Wave 2 回归：4 模式收口、全停止条件放开、同目录三选一页内弹窗与 v224 资产同步断言
  */
 const assert = require('assert/strict');
 const fs = require('fs');
@@ -13,15 +13,15 @@ const js = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 const css = fs.readFileSync(path.join(webRoot, 'css/style.css'), 'utf8');
 const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 
-// 1. 三处版本号必须同步递增为 v223
-assert.ok(html.includes('css/style.css?v=223'), 'index.html style.css 版本未更新至 v223');
-assert.ok(html.includes('js/crypto.js?v=223'), 'index.html crypto.js 版本未更新至 v223');
-assert.ok(html.includes('js/transport.js?v=223'), 'index.html transport.js 版本未更新至 v223');
-assert.ok(html.includes('js/qr-decoder.js?v=223'), 'index.html qr-decoder.js 版本未更新至 v223');
-assert.ok(html.includes('js/app.js?v=223'), 'index.html app.js 版本未更新至 v223');
-assert.ok(js.includes("webShellVersion: 'v223'"), 'app.js webShellVersion 未更新至 v223');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v223';"), 'sw.js CACHE_NAME 未更新至 v223');
-assert.ok(sw.includes('./js/app.js?v=223'), 'sw.js SHELL_ASSETS 未更新至 v223');
+// 1. 三处版本号必须同步递增为 v224
+assert.ok(html.includes('css/style.css?v=224'), 'index.html style.css 版本未更新至 v224');
+assert.ok(html.includes('js/crypto.js?v=224'), 'index.html crypto.js 版本未更新至 v224');
+assert.ok(html.includes('js/transport.js?v=224'), 'index.html transport.js 版本未更新至 v224');
+assert.ok(html.includes('js/qr-decoder.js?v=224'), 'index.html qr-decoder.js 版本未更新至 v224');
+assert.ok(html.includes('js/app.js?v=224'), 'index.html app.js 版本未更新至 v224');
+assert.ok(js.includes("webShellVersion: 'v224'"), 'app.js webShellVersion 未更新至 v224');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v224';"), 'sw.js CACHE_NAME 未更新至 v224');
+assert.ok(sw.includes('./js/app.js?v=224'), 'sw.js SHELL_ASSETS 未更新至 v224');
 
 // 2. 计划编辑弹窗已收口为 1x4 单行 4 模式且下线 continueDaily / 播完到尾循环 开关
 assert.ok(html.includes("['SEQUENTIAL', 'SLIDING_WINDOW', 'SHUFFLE', 'EBBINGHAUS']"), '计划编辑弹窗应为 4 模式');

@@ -465,6 +465,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val roundsByPlan = strategyStates.associate { st ->
                     st.scheduleItemId to com.xunting.domain.schedule.SlidingRoundsCodec.decode(st.dailyQueueSnapshotJson)
                 }
+                val ebbDatesByPlan = strategyStates.mapNotNull { st ->
+                    st.lastAdvanceDate?.takeIf { it.isNotBlank() }?.let { st.scheduleItemId to it }
+                }.toMap()
                 ScheduleUiState(
                     control = snapshot.control,
                     configs = snapshot.configs,
@@ -472,6 +475,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     stepsBySlot = snapshot.stepsBySlot,
                     plans = snapshot.plans,
                     slidingRoundsByPlan = roundsByPlan,
+                    ebbinghausLastAdvanceDateByPlan = ebbDatesByPlan,
                     nextTriggerAt = snapshot.nextTriggerAt,
                     nextSlotId = snapshot.nextSlotId,
                     nextSlotCachedReady = nextSlotCachedReady,
@@ -490,7 +494,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val map = list.associate { st ->
                     st.scheduleItemId to com.xunting.domain.schedule.SlidingRoundsCodec.decode(st.dailyQueueSnapshotJson)
                 }
-                _scheduleUi.value = _scheduleUi.value.copy(slidingRoundsByPlan = map)
+                val ebbDatesByPlan = list.mapNotNull { st ->
+                    st.lastAdvanceDate?.takeIf { it.isNotBlank() }?.let { st.scheduleItemId to it }
+                }.toMap()
+                _scheduleUi.value = _scheduleUi.value.copy(
+                    slidingRoundsByPlan = map,
+                    ebbinghausLastAdvanceDateByPlan = ebbDatesByPlan
+                )
             }
         }
         // 下载任务状态变化时：同步本地任务快照；终态变化且网盘页已加载时刷新目录 isCached 状态
@@ -3087,6 +3097,7 @@ data class ScheduleUiState(
     val stepsBySlot: Map<Long, List<ScheduleStepEntity>> = emptyMap(),
     val plans: List<ListeningPlanEntity> = emptyList(),
     val slidingRoundsByPlan: Map<Long, com.xunting.domain.schedule.SlidingRoundsRuntime> = emptyMap(),
+    val ebbinghausLastAdvanceDateByPlan: Map<Long, String> = emptyMap(),
     val nextTriggerAt: LocalDateTime? = null,
     val nextSlotId: Long? = null,
     val nextSlotCachedReady: String? = null,

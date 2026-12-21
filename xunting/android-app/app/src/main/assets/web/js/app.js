@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v223',
+    webShellVersion: 'v224',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -2569,10 +2569,18 @@ function xuntingApp() {
           return { pending: true, cursor: cursor, day: 0 };
         }
       }
-      if (p.playMode === 'EBBINGHAUS' && last && last < today) {
-        return { pending: true, cursor: Math.max(0, Number(p.cursorIndex) || 0), day: (Number(p.ebbinghausDayIndex) || 0) + 1 };
+      if (p.playMode === 'EBBINGHAUS') {
+        const ebbLast = [p.ebbinghausLastAdvanceDate, p.lastPlayedDate]
+          .filter((s) => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s))
+          .sort()
+          .pop() || '';
+        const baseDay = Math.max(0, Number(p.ebbinghausDayIndex) || 0);
+        if (ebbLast && ebbLast < today) {
+          return { pending: true, cursor: Math.max(0, Number(p.cursorIndex) || 0), day: baseDay + 1 };
+        }
+        return { pending: false, cursor: Math.max(0, Number(p.cursorIndex) || 0), day: baseDay };
       }
-      return { pending: false, cursor: Math.max(0, Number(p.cursorIndex) || 0), day: Number(p.ebbinghausDayIndex) || 0 };
+      return { pending: false, cursor: Math.max(0, Number(p.cursorIndex) || 0), day: Math.max(0, Number(p.ebbinghausDayIndex) || 0) };
     },
 
     slidingWindowPreview(p) {
@@ -2627,7 +2635,7 @@ function xuntingApp() {
           (cross.pending ? '｜跨日待推进' : '');
       }
       if (effectiveMode === 'EBBINGHAUS') {
-        const day = cross.pending ? cross.day + 1 : (Number(p.ebbinghausDayIndex) || 0) + 1;
+        const day = cross.pending ? cross.day + 1 : Math.max(0, Number(p.ebbinghausDayIndex) || 0) + 1;
         return '当前学习日：第 ' + day + ' 天' + (cross.pending ? '｜跨日待推进' : '');
       }
       if (effectiveMode === 'SEQ_RESUME') {
@@ -2652,7 +2660,11 @@ function xuntingApp() {
         const winIdx = Number(p.trackIndexInWindow) || 0;
         if (this.isSlidingResumeEnabled(p) && winIdx > 0) extra += ' · 窗内第 ' + (winIdx + 1) + ' 首';
       }
-      else if (p.playMode === 'EBBINGHAUS') extra = ' · 学习日 ' + ((Number(p.ebbinghausDayIndex) || 0) + 1);
+      else if (p.playMode === 'EBBINGHAUS') {
+        const cross = this.planCrossDay(p);
+        const day = cross.pending ? cross.day + 1 : Math.max(0, Number(p.ebbinghausDayIndex) || 0) + 1;
+        extra = ' · 学习日 ' + day + (cross.pending ? ' · 跨日待推进' : '');
+      }
       const refs = this.planUsageCount(p.id);
       return mode + ' · ' + count + ' 集' + extra + (refs ? ' · 引用 ' + refs + ' 处' : '');
     },
@@ -2687,7 +2699,7 @@ function xuntingApp() {
         windowSize: Math.max(1, Number(p.windowSize) || 3),
         stepSize: Math.max(1, Number(p.stepSize) || 1),
         cursorInput: (Number(p.cursorIndex) || 0) + 1,
-        dayInput: (Number(p.ebbinghausDayIndex) || 0) + 1,
+        dayInput: Math.max(0, Number(p.ebbinghausDayIndex) || 0) + 1,
         windowAdvance: savedAdvance,
         originalWindowAdvance: savedAdvance,
         advanceEveryNDays: Math.max(1, Number(p.advanceEveryNDays) || 1),
@@ -2705,8 +2717,9 @@ function xuntingApp() {
         ebNewRepeatInput: String(mp.newRepeat == null ? 1 : mp.newRepeat),
         // 供 planPreview / slidingWindowPreview 复用
         cursorIndex: Number(p.cursorIndex) || 0,
-        ebbinghausDayIndex: Number(p.ebbinghausDayIndex) || 0,
+        ebbinghausDayIndex: Math.max(0, Number(p.ebbinghausDayIndex) || 0),
         lastPlayedDate: p.lastPlayedDate || '',
+        ebbinghausLastAdvanceDate: p.ebbinghausLastAdvanceDate || '',
         windowPlayedDays: Number(p.windowPlayedDays) || 0,
         trackCount: Number(p.trackCount) || 0,
         totalTrackCount: Number(p.totalTrackCount) || Number(p.trackCount) || 0
