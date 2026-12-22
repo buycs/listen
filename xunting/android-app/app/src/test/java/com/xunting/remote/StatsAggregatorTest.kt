@@ -428,4 +428,74 @@ class StatsAggregatorTest {
             )
         )
     }
+
+    @Test
+    fun `scheduleHealth filters inactive modes disabled slots empty slots and computes exact expectedDays`() {
+        val slots = listOf(
+            ScheduleSlotEntity(id = 1L, mode = ScheduleMode.SCHOOL_DAY, startTime = "07:10", label = "早起", enabled = true),
+            ScheduleSlotEntity(id = 2L, mode = ScheduleMode.REST_DAY, startTime = "08:30", label = "早起", enabled = true),
+            ScheduleSlotEntity(id = 3L, mode = ScheduleMode.LONG_HOLIDAY, startTime = "08:00", label = "早起", enabled = true),
+            ScheduleSlotEntity(id = 4L, mode = ScheduleMode.CUSTOM, startTime = "07:30", label = "早起", enabled = true),
+            ScheduleSlotEntity(id = 5L, mode = ScheduleMode.SCHOOL_DAY, startTime = "17:00", label = "停用槽", enabled = false),
+            ScheduleSlotEntity(id = 6L, mode = ScheduleMode.SCHOOL_DAY, startTime = "18:00", label = "空步骤槽", enabled = true)
+        )
+        val activeStepSlotIds = setOf(1L, 2L, 3L, 4L, 5L)
+        val configs = mapOf(
+            ScheduleMode.SCHOOL_DAY to 0b0011111, // 周一~五
+            ScheduleMode.REST_DAY to 0b1100000,   // 周六~日
+            ScheduleMode.CUSTOM to 0,             // 未勾选
+            ScheduleMode.LONG_HOLIDAY to 0b1111111
+        )
+        val logs = listOf(
+            // 近 7 天内上学日命中 2 天
+            PlayLogEntity(id = 1, trackId = 1, rootFolderName = "baidu", scheduleId = 1L, playedAt = epoch(12, 10, 7, 15), effectiveDurationSec = 600),
+            PlayLogEntity(id = 2, trackId = 1, rootFolderName = "baidu", scheduleId = 1L, playedAt = epoch(12, 11, 7, 15), effectiveDurationSec = 600),
+            // 休息日命中 1 天
+            PlayLogEntity(id = 3, trackId = 1, rootFolderName = "baidu", scheduleId = 2L, playedAt = epoch(12, 12, 8, 35), effectiveDurationSec = 600)
+        )
+
+        // 普通周（长假期关闭）：仅返回上学日(5天)与休息日(2天)两个活跃且有启用步骤的槽位
+        val normalStats = StatsAggregator.compute(
+            logs = logs,
+            tracks = emptyList(),
+            folders = emptyList(),
+            now = now,
+            zone = zone,
+            slots = slots,
+            scheduleControl = com.xunting.domain.schedule.ScheduleControlState(isLongHoliday = false),
+            modeWeekdayConfigs = configs,
+            activeStepSlotIds = activeStepSlotIds
+        )
+        val normalHits = normalStats.scheduleHealth!!.slotHits
+        assertEquals(2, normalHits.size)
+        assertEquals(1L, normalHits[0].slotId)
+        assertEquals("07:10", normalHits[0].startTime)
+        assertEquals(2, normalHits[0].hitDays)
+        assertEquals(5, normalHits[0].expectedDays)
+        assertEquals("SCHOOL_DAY", normalHits[0].mode)
+        assertEquals(2L, normalHits[1].slotId)
+        assertEquals("08:30", normalHits[1].startTime)
+        assertEquals(1, normalHits[1].hitDays)
+        assertEquals(2, normalHits[1].expectedDays)
+        assertEquals("REST_DAY", normalHits[1].mode)
+
+        // 开启长假期接管：仅返回长假期槽位，分母为 7
+        val holidayStats = StatsAggregator.compute(
+            logs = logs,
+            tracks = emptyList(),
+            folders = emptyList(),
+            now = now,
+            zone = zone,
+            slots = slots,
+            scheduleControl = com.xunting.domain.schedule.ScheduleControlState(isLongHoliday = true),
+            modeWeekdayConfigs = configs,
+            activeStepSlotIds = activeStepSlotIds
+        )
+        val holidayHits = holidayStats.scheduleHealth!!.slotHits
+        assertEquals(1, holidayHits.size)
+        assertEquals(3L, holidayHits[0].slotId)
+        assertEquals("08:00", holidayHits[0].startTime)
+        assertEquals(7, holidayHits[0].expectedDays)
+        assertEquals("LONG_HOLIDAY", holidayHits[0].mode)
+    }
 }

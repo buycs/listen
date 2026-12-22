@@ -48,7 +48,10 @@ object StatsAggregator {
         slots: List<ScheduleSlotEntity> = emptyList(),
         dailyTargetMinutes: Int = com.xunting.data.prefs.XuntingPreferences.DEFAULT_DAILY_TARGET_MINUTES,
         roleFilter: String? = null,
-        roles: List<ChildRole> = emptyList()
+        roles: List<ChildRole> = emptyList(),
+        scheduleControl: com.xunting.domain.schedule.ScheduleControlState? = null,
+        modeWeekdayConfigs: Map<com.xunting.data.db.ScheduleMode, Int>? = null,
+        activeStepSlotIds: Set<Long>? = null
     ): StatsResponseDto {
         val today = now.toLocalDate()
         val todayStart = today.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -104,7 +107,10 @@ object StatsAggregator {
             trackById = trackById,
             folderById = folderById,
             slotById = slotById,
-            categoryOf = ::categoryOf
+            categoryOf = ::categoryOf,
+            scheduleControl = scheduleControl,
+            modeWeekdayConfigs = modeWeekdayConfigs,
+            activeStepSlotIds = activeStepSlotIds
         )
 
         // 多孩查询全部(ALL)时，单次遍历 logs 在内存按角色分桶，保证首次切孩子也能 0ms 秒切
@@ -148,7 +154,10 @@ object StatsAggregator {
                     trackById = trackById,
                     folderById = folderById,
                     slotById = slotById,
-                    categoryOf = ::categoryOf
+                    categoryOf = ::categoryOf,
+                    scheduleControl = scheduleControl,
+                    modeWeekdayConfigs = modeWeekdayConfigs,
+                    activeStepSlotIds = activeStepSlotIds
                 )
             }
             map
@@ -205,7 +214,10 @@ object StatsAggregator {
         trackById: Map<Long, TrackEntity>,
         folderById: Map<Long, FolderEntity>,
         slotById: Map<Long, ScheduleSlotEntity>,
-        categoryOf: (PlayLogEntity) -> String
+        categoryOf: (PlayLogEntity) -> String,
+        scheduleControl: com.xunting.domain.schedule.ScheduleControlState? = null,
+        modeWeekdayConfigs: Map<com.xunting.data.db.ScheduleMode, Int>? = null,
+        activeStepSlotIds: Set<Long>? = null
     ): RoleStatsBundleDto {
         fun legacySubjects(sinceMs: Long): List<SubjectStatDto> {
             val grouped = filteredLogs.asSequence()
@@ -238,7 +250,11 @@ object StatsAggregator {
         val scheduleHealth = buildScheduleHealth(
             logs = weekLogs,
             slots = slots,
-            zone = zone
+            today = today,
+            zone = zone,
+            scheduleControl = scheduleControl,
+            modeWeekdayConfigs = modeWeekdayConfigs,
+            activeStepSlotIds = activeStepSlotIds
         )
 
         return RoleStatsBundleDto(
@@ -490,7 +506,11 @@ object StatsAggregator {
     private fun buildScheduleHealth(
         logs: List<PlayLogEntity>,
         slots: List<ScheduleSlotEntity>,
-        zone: ZoneId
+        today: LocalDate,
+        zone: ZoneId,
+        scheduleControl: com.xunting.domain.schedule.ScheduleControlState? = null,
+        modeWeekdayConfigs: Map<com.xunting.data.db.ScheduleMode, Int>? = null,
+        activeStepSlotIds: Set<Long>? = null
     ): ScheduleHealthDto {
         var autoSec = 0
         var manualSec = 0
@@ -507,15 +527,55 @@ object StatsAggregator {
             }
         }
 
-        val targetSlots = slots.filter { it.enabled }.ifEmpty { slots }
-            .sortedWith(compareBy<ScheduleSlotEntity> { it.startTime }.thenBy { it.id })
-        val slotHits = targetSlots.map { slot ->
-            val label = slot.label.ifBlank { slot.startTime }
-            SlotHitDto(
-                slotId = slot.id,
-                slotName = label,
-                hitDays = (daysBySlotId[slot.id]?.size ?: 0).coerceIn(0, 7)
-            )
+        val slotHits = if (modeWeekdayConfigs != null) {
+            val effectiveControl = (scheduleControl ?: com.xunting.domain.schedule.ScheduleControlState())
+                .copy(isPaused = false, pausedUntilEpochSec = null)
+            val expectedDaysByMode = HashMap<com.xunting.data.db.ScheduleMode, Int>()
+            for (offset in 0..6) {
+                val date = today.minusDays(offset.toLong())
+                val mode = com.xunting.domain.schedule.ScheduleModeResolver.resolveModeForDay(
+                    control = effectiveControl,
+                    configs = modeWeekdayConfigs,
+                    dayOfWeekBit = com.xunting.domain.schedule.ScheduleModeResolver.dayOfWeekBit(date)
+                )
+                if (mode != null) {
+                    expectedDaysByMode[mode] = (expectedDaysByMode[mode] ?: 0) + 1
+                }
+            }
+            slots.asSequence()
+                .filter { slot ->
+                    slot.enabled &&
+                        (activeStepSlotIds == null || slot.id in activeStepSlotIds) &&
+                        (expectedDaysByMode[slot.mode] ?: 0) > 0
+                }
+                .sortedWith(compareBy<ScheduleSlotEntity> { it.startTime }.thenBy { it.mode.ordinal }.thenBy { it.id })
+                .map { slot ->
+                    val label = slot.label.ifBlank { slot.startTime }
+                    val expected = (expectedDaysByMode[slot.mode] ?: 7).coerceIn(1, 7)
+                    SlotHitDto(
+                        slotId = slot.id,
+                        slotName = label,
+                        hitDays = (daysBySlotId[slot.id]?.size ?: 0).coerceIn(0, expected),
+                        startTime = slot.startTime,
+                        expectedDays = expected,
+                        mode = slot.mode.name
+                    )
+                }
+                .toList()
+        } else {
+            val targetSlots = slots.filter { it.enabled }.ifEmpty { slots }
+                .sortedWith(compareBy<ScheduleSlotEntity> { it.startTime }.thenBy { it.id })
+            targetSlots.map { slot ->
+                val label = slot.label.ifBlank { slot.startTime }
+                SlotHitDto(
+                    slotId = slot.id,
+                    slotName = label,
+                    hitDays = (daysBySlotId[slot.id]?.size ?: 0).coerceIn(0, 7),
+                    startTime = slot.startTime,
+                    expectedDays = 7,
+                    mode = slot.mode.name
+                )
+            }
         }
         return ScheduleHealthDto(
             autoMinutes = autoSec / 60,

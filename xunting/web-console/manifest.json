@@ -1,11 +1,11 @@
 {
-  "name": "家庭熏听机",
-  "short_name": "家庭熏听机",
-  "description": "免 VPN 远程控制家庭熏听机、编排多时段课表与查看熏听账本",
+  "name": "拾级伴听",
+  "short_name": "拾级伴听",
+  "description": "免 VPN 远程控制拾级伴听播放端、编排多时段课表与查看熏听账本",
   "start_url": "./",
   "display": "standalone",
-  "background_color": "#f6f9f6",
-  "theme_color": "#2e7d32",
+  "background_color": "#F4F0E8",
+  "theme_color": "#265E4D",
   "orientation": "portrait",
   "icons": [
     {

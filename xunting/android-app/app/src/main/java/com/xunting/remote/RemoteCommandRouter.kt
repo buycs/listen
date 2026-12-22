@@ -174,7 +174,10 @@ data class PlayRecordDto(
 data class SlotHitDto(
     val slotId: Long,
     val slotName: String,
-    val hitDays: Int
+    val hitDays: Int,
+    val startTime: String = "",
+    val expectedDays: Int = 7,
+    val mode: String = ""
 )
 
 @Serializable
@@ -1897,6 +1900,15 @@ class RemoteCommandRouter(
 
     private suspend fun computeStats(roleFilter: String? = null): StatsResponseDto = withContext(Dispatchers.IO) {
         val settings = prefs.getSettings()
+        val control = com.xunting.domain.schedule.ScheduleControlRepository(prefs).read()
+        val planRepo = com.xunting.domain.schedule.ListeningPlanRepository(db)
+        planRepo.ensureDefaultConfigs()
+        val configs = planRepo.loadConfigs()
+        val activeStepSlotIds = db.scheduleStepDao().getAll()
+            .asSequence()
+            .filter { it.enabled }
+            .map { it.slotId }
+            .toSet()
         StatsAggregator.compute(
             logs = db.playLogDao().getAll(),
             tracks = db.trackDao().getAllTracks(),
@@ -1906,7 +1918,10 @@ class RemoteCommandRouter(
             zone = java.time.ZoneId.systemDefault(),
             dailyTargetMinutes = settings.dailyTargetMinutes,
             roleFilter = roleFilter,
-            roles = settings.childRoles
+            roles = settings.childRoles,
+            scheduleControl = control,
+            modeWeekdayConfigs = configs,
+            activeStepSlotIds = activeStepSlotIds
         )
     }
 

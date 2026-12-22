@@ -1,10 +1,18 @@
 /**
- * 家庭熏听机 4 大标签页 PWA 控制台主状态机（Alpine.js）
+ * 拾级伴听 4 大标签页 PWA 控制台主状态机（Alpine.js）
  */
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v225',
+    webShellVersion: 'v226',
+    theme: (() => {
+      try {
+        const saved = localStorage.getItem('xunting_theme_v1');
+        return (saved === 'dark' || saved === 'light') ? saved : 'light';
+      } catch (_) {
+        return 'light';
+      }
+    })(),
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -46,6 +54,18 @@ function xuntingApp() {
     modeSwitchingLeaving: false,
     modeSwitchingText: '',
     modeSwitchTarget: '', // remote | local（跨页切换目标模式，绝不按切换前 currentMode 反向推断）
+    // 炉边 Hearth 纯 UI 弹层/折叠态（不动任何协议与同步逻辑）
+    drawerOpen: false,
+    healthOpen: false,
+    titleExpanded: false,
+    soundSheetOpen: false,
+    planSeg: 'sched', // sched | lib
+    schedVolSheetOpen: false,
+    addSlotSheetOpen: false,
+    schedSlotMenuSlot: null,
+    libOpenKey: '',
+    libWriteSheetOpen: false,
+    libFolderMenuTarget: null,
     wheelHint: '',
 
     // 实时快照
@@ -162,12 +182,14 @@ function xuntingApp() {
     currentParentFolder: null,
     localBreadcrumbs: [],
     localAutoScanned: false,
+    localSyncing: false,
     dirFolders: [],
     dirTracks: [],
     cloudSource: null,
     cloudPath: '/',
     cloudEntries: [],
     cloudLoading: false,
+    cloudSyncing: false,
     cloudError: '',
     cloudLoadedOnce: false,
     cloudLargeConfirm: { open: false, entry: null },
@@ -238,12 +260,12 @@ function xuntingApp() {
     dayLogsLoading: false,
     dayLogsError: '',
     dayLogsRecords: [],
-    // 多孩角色管理与账本记录改标状态
-    rolePresetColors: ['#4E8A6E', '#5B7FA6', '#C2845A', '#8A6DA8', '#B86B77', '#6B8E9B'],
+    // 多孩角色管理与账本记录改标状态（炉边 Hearth 6 色系）
+    rolePresetColors: ['#B45F3E', '#3C779F', '#9A7A18', '#86619A', '#5D7F3B', '#C1544E'],
     roleManageOpen: false,
     roleFormOpen: false,
     roleFormError: '',
-    roleForm: { id: '', name: '', colorHex: '#4E8A6E', dailyTargetMinutes: 60 },
+    roleForm: { id: '', name: '', colorHex: '#B45F3E', dailyTargetMinutes: 60 },
     roleDeleteConfirmId: '',
     roleTagPickerOpen: false,
     roleTagTarget: null,
@@ -373,7 +395,9 @@ function xuntingApp() {
         !!(this.cacheConfirm && this.cacheConfirm.open) ||
         this.deletePlayLogOpen || this.statsGoalEditOpen || this.roleTagPickerOpen ||
         this.roleManageOpen || this.pairingOpen || !!(this.lanSwitchConfirm && this.lanSwitchConfirm.open) ||
-        !!(this.remotePinPrompt && this.remotePinPrompt.open)
+        !!(this.remotePinPrompt && this.remotePinPrompt.open) ||
+        this.soundSheetOpen || this.schedVolSheetOpen || this.addSlotSheetOpen ||
+        !!this.schedSlotMenuSlot || this.libWriteSheetOpen || !!this.libFolderMenuTarget
       );
     },
 
@@ -397,6 +421,12 @@ function xuntingApp() {
         { open: this.wheelOpen, close: () => { this.wheelOpen = false; } },
         { open: this.statsGoalEditOpen, close: () => this.closeStatsGoalEditor() },
         { open: this.sleepTimerOpen, close: () => { this.sleepTimerOpen = false; } },
+        { open: this.soundSheetOpen, close: () => { this.soundSheetOpen = false; } },
+        { open: this.schedVolSheetOpen, close: () => { this.schedVolSheetOpen = false; } },
+        { open: this.addSlotSheetOpen, close: () => { this.addSlotSheetOpen = false; } },
+        { open: !!this.schedSlotMenuSlot, close: () => { this.schedSlotMenuSlot = null; } },
+        { open: this.libWriteSheetOpen, close: () => { this.libWriteSheetOpen = false; } },
+        { open: !!this.libFolderMenuTarget, close: () => { this.libFolderMenuTarget = null; } },
         { open: this.playlistOpen, close: () => { this.playlistOpen = false; } },
         { open: this.roleTagPickerOpen, close: () => this.closeRecordRolePicker() },
         { open: this.actionMenuOpen, close: () => { this.actionMenuOpen = false; } },
@@ -1038,12 +1068,39 @@ function xuntingApp() {
       }, 4000);
     },
 
+    // ==================== 日夜护眼主题（zero-flash，同步写入 localStorage） ====================
+    applyTheme(mode) {
+      const next = (mode === 'dark' || mode === 'light') ? mode : 'light';
+      this.theme = next;
+      try {
+        if (typeof document !== 'undefined' && document.documentElement) {
+          if (document.documentElement.dataset) {
+            document.documentElement.dataset.theme = next;
+          } else if (typeof document.documentElement.setAttribute === 'function') {
+            document.documentElement.setAttribute('data-theme', next);
+          }
+          if (typeof document.querySelector === 'function') {
+            const meta = document.querySelector('meta[name="theme-color"]');
+            if (meta && typeof meta.setAttribute === 'function') {
+              meta.setAttribute('content', next === 'dark' ? '#14120E' : '#F4F0E8');
+            }
+          }
+        }
+      } catch (_) {}
+      try { localStorage.setItem('xunting_theme_v1', next); } catch (_) {}
+    },
+
+    toggleTheme() {
+      this.applyTheme(this.theme === 'dark' ? 'light' : 'dark');
+    },
+
     async init() {
       // 幂等防重入：避免 Alpine 自动 init() 与其他入口并发调用两次导致掐断首次 WSS 握手
       if (this._initialized) return;
       this._initialized = true;
 
-      // 同步恢复（任何 await 之前）：标签页、切换遮罩、首屏缓存、顶栏高度与启动兜底
+      // 同步恢复（任何 await 之前）：主题、标签页、切换遮罩、首屏缓存、顶栏高度与启动兜底
+      this.applyTheme(this.theme);
       this.restoreActiveTab();
       this.restoreModeSwitchHandshake();
       this.markLanFromRemoteFromLocation();
@@ -1330,6 +1387,7 @@ function xuntingApp() {
 
     switchTab(nextTab) {
       this.resetBatchSelectionState();
+      this.libOpenKey = '';
       const valid = ['player', 'schedules', 'library', 'stats'];
       this.tab = valid.includes(nextTab) ? nextTab : 'player';
       this.persistActiveTab();
@@ -1680,6 +1738,16 @@ function xuntingApp() {
         case 'PHONE_SPEAKER': return '手机外放';
         default: return '';
       }
+    },
+
+    /** 播控区下方音箱芯片短标签：蓝牙设备直接展示设备短名，去掉冗余通道前缀 */
+    audioOutputChipLabel() {
+      const type = String((this.status && this.status.audioOutputType) || '').trim().toUpperCase();
+      const rawName = String((this.status && this.status.audioOutputDeviceName) || '').trim();
+      if ((type === 'BLUETOOTH_SPEAKER' || type === 'BLUETOOTH_HEADPHONES') && rawName) {
+        return this._truncateDeviceName(rawName, 10);
+      }
+      return this.audioOutputShort() || '设备外放';
     },
 
     /** 当前公网 MQTT 模式（pool / private）：优先取传输层已规范化的配置 */
@@ -2527,6 +2595,82 @@ function xuntingApp() {
       return (((this.scheduleState.weekdays || {})[this.schedMode] || 0) & (1 << i)) !== 0;
     },
 
+    weekdayOwnerShort(i) {
+      const wd = this.scheduleState.weekdays || {};
+      const map = { SCHOOL_DAY: '学', REST_DAY: '休', CUSTOM: '自' };
+      const modes = ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM'];
+      for (const m of modes) {
+        if (m === this.schedMode) continue;
+        if (((wd[m] || 0) & (1 << i)) !== 0) return map[m] || '';
+      }
+      return '';
+    },
+
+    planCardModeIcon(plan) {
+      const m = String((plan && plan.playMode) || '').toUpperCase();
+      if (m === 'SLIDING_WINDOW') return '#i-window';
+      if (m === 'SHUFFLE' || m === 'RANDOM') return '#i-shuffle';
+      if (m === 'EBBINGHAUS') return '#i-curve';
+      return '#i-seq';
+    },
+
+    toggleLibRow(key) {
+      const k = String(key || '');
+      this.libOpenKey = this.libOpenKey === k ? '' : k;
+    },
+
+    openSchedSlotMenu(slot) {
+      this.schedSlotMenuSlot = slot || null;
+    },
+
+    closeSchedSlotMenu() {
+      this.schedSlotMenuSlot = null;
+    },
+
+    openLibFolderMenu(source, item) {
+      this.libFolderMenuTarget = item ? { source, item } : null;
+    },
+
+    closeLibFolderMenu() {
+      this.libFolderMenuTarget = null;
+    },
+
+    stepVolumeBy(delta) {
+      const cur = Number(this.volumeDraft != null ? this.volumeDraft : ((this.status && this.status.volume && this.status.volume.current) || 0));
+      const next = Math.min(100, Math.max(0, Math.round(cur + Number(delta || 0))));
+      this.volumeDraft = next;
+      return this.setVolume(next);
+    },
+
+    stepScheduleDefaultVol(kind, delta) {
+      const isHeadset = kind === 'headset';
+      const settings = (this.status && this.status.settings) || {};
+      const max = isHeadset ? Math.min(100, Math.max(10, Number(settings.headsetMaxVol) || 45)) : 100;
+      const cur = isHeadset
+        ? Number(settings.scheduleHeadsetVol == null ? 60 : settings.scheduleHeadsetVol)
+        : Number(settings.speakerDefaultVol == null ? 50 : settings.speakerDefaultVol);
+      const next = Math.min(max, Math.max(10, Math.round(cur + Number(delta || 0))));
+      if (isHeadset) return this.updateScheduleHeadsetVol(next);
+      return this.updateScheduleSpeakerVol(next);
+    },
+
+    sleepTimerRingOffset() {
+      const C = 251.327;
+      if (!this.sleepTimerActive()) return C;
+      if (this.status && this.status.sleepTimerStopAfterTrack) {
+        const t = this.status.track;
+        const dur = Number((t && t.durMs) || 0);
+        const pos = Number(this.seekDisplayPosMs() || 0);
+        const ratio = dur > 0 ? Math.min(1, Math.max(0, (dur - pos) / dur)) : 1;
+        return +(C * (1 - ratio)).toFixed(2);
+      }
+      const end = Number((this.status && this.status.sleepTimerEndAtMs) || 0);
+      const leftMs = Math.max(0, end - Number(this.nowMs || Date.now()));
+      const totalMs = Math.max(leftMs, Number(this.status && this.status.sleepTimerTotalMs) || (30 * 60 * 1000));
+      const ratio = totalMs > 0 ? Math.min(1, Math.max(0, leftMs / totalMs)) : 0;
+      return +(C * (1 - ratio)).toFixed(2);
+    },
+
     unassignedWeekdaysText() {
       const wd = this.scheduleState.weekdays || {};
       if (!('SCHOOL_DAY' in wd) && !('REST_DAY' in wd) && !('CUSTOM' in wd)) return '';
@@ -2859,6 +3003,20 @@ function xuntingApp() {
         return '当前进度：第 ' + (Math.max(1, Number(p.cursorInput) || 1)) + ' 集';
       }
       return '从头播放';
+    },
+
+    planTotalCount(p) {
+      return Math.max(0, Number(p && p.trackCount) || Number(p && p.totalTrackCount) || 0);
+    },
+
+    planStepperHasTotal(p) {
+      return this.planTotalCount(p) > 0;
+    },
+
+    planStepperValue(p) {
+      const cur = (Number(p && p.cursorIndex) || 0) + 1;
+      const total = this.planTotalCount(p);
+      return total > 0 ? (cur + '/' + total) : ('第' + cur + '集');
     },
 
     planCardMeta(p) {
@@ -4860,6 +5018,12 @@ function xuntingApp() {
       return t.posMs;
     },
 
+    seekRemainingMs() {
+      const t = this.status && this.status.track;
+      if (!t || !(Number(t.durMs) > 0)) return 0;
+      return Math.max(0, Number(t.durMs) - Number(this.seekDisplayPosMs() || 0));
+    },
+
     onSeekInput(val) {
       this.seekDragRatio = Number(val);
     },
@@ -5135,6 +5299,58 @@ function xuntingApp() {
       restart();
     },
 
+    /** 顶栏副标防硬切舒缓跑马灯：仅溢出时滚动，开头短暂停顿，兼容减弱动态效果 */
+    initSubMarquee(wrap) {
+      const inner = wrap.firstElementChild;
+      if (!inner || inner.children.length < 2) return;
+      const first = inner.children[0];
+      const second = inner.children[1];
+      let anim = null;
+      const reducedQuery = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+      const restart = () => {
+        if (anim) anim.cancel();
+        anim = null;
+        if (reducedQuery && reducedQuery.matches) {
+          wrap.classList.remove('is-looping');
+          return;
+        }
+        const wrapWidth = wrap.getBoundingClientRect().width;
+        const textWidth = first.getBoundingClientRect().width;
+        const overflow = wrapWidth > 0 && textWidth > wrapWidth + 2;
+        wrap.classList.toggle('is-looping', overflow);
+        if (!overflow || !inner.animate) return;
+        const segment = second.getBoundingClientRect().left - first.getBoundingClientRect().left;
+        if (!(segment > 0)) return;
+        const pauseMs = 1800;
+        const moveMs = Math.max(2600, segment * 45); // 约 22px/秒，比曲名更舒缓
+        const totalMs = pauseMs + moveMs;
+        const pauseRatio = Math.min(0.45, pauseMs / totalMs);
+        anim = inner.animate(
+          [
+            { transform: 'translateX(0)', offset: 0 },
+            { transform: 'translateX(0)', offset: pauseRatio },
+            { transform: `translateX(-${segment}px)`, offset: 1 }
+          ],
+          { duration: totalMs, iterations: Infinity }
+        );
+      };
+      if (window.ResizeObserver) {
+        const ro = new ResizeObserver(restart);
+        ro.observe(wrap);
+        ro.observe(inner);
+      } else {
+        window.addEventListener('resize', restart);
+      }
+      if (window.MutationObserver) {
+        const mo = new MutationObserver(restart);
+        mo.observe(first, { childList: true, characterData: true, subtree: true });
+      }
+      if (reducedQuery && reducedQuery.addEventListener) {
+        reducedQuery.addEventListener('change', restart);
+      }
+      requestAnimationFrame(restart);
+    },
+
     // ==================== Tab 2: 播放计划与同构预览 ====================
 
 // ==================== 步骤高级策略参数读写 (modeParamsJson) ====================
@@ -5208,6 +5424,7 @@ onWheelScroll(e) {
 // ==================== Tab 3: 资源库与网盘 ====================
 
     async loadLocalDir(parentId, crumbs, opts) {
+      this.libOpenKey = '';
       const options = opts || {};
       const cacheKey = String(parentId || 0);
       this.currentParentId = parentId || null;
@@ -5218,6 +5435,7 @@ onWheelScroll(e) {
       }
       const cached = this._localDirCache && this._localDirCache[cacheKey];
       const hasCached = !!cached;
+      const hasVisible = hasCached || this.dirFolders.length > 0 || this.dirTracks.length > 0;
       if (hasCached) {
         this.currentParentFolder = cached.parentFolder || null;
         this.dirFolders = cached.folders || [];
@@ -5226,7 +5444,13 @@ onWheelScroll(e) {
           return;
         }
       }
-      const data = await this.cmd('LIST_LOCAL_DIR', { parentId: parentId || 0 }, true);
+      if (hasVisible) this.localSyncing = true;
+      let data = null;
+      try {
+        data = await this.cmd('LIST_LOCAL_DIR', { parentId: parentId || 0 }, true);
+      } finally {
+        this.localSyncing = false;
+      }
       if (data) {
         const filteredTracks = (data.tracks || []).filter((t) => !t.remotePath && t.localPath);
         if (!this._localDirCache) this._localDirCache = {};
@@ -5725,6 +5949,7 @@ onWheelScroll(e) {
     },
 
     async switchLibrarySource(source) {
+      this.libOpenKey = '';
       const next = source === 'cloud' ? 'cloud' : 'local';
       this.libSource = next;
       if (next === 'local') {
@@ -5833,11 +6058,13 @@ onWheelScroll(e) {
     },
 
     async loadCloudDir(path, silent, forceRefresh = false, opts) {
+      this.libOpenKey = '';
       const options = opts || {};
       const targetPath = path || this.cloudPath || '/';
       this.cloudPath = targetPath;
       const cached = this._cloudDirCache && this._cloudDirCache[targetPath];
       const hasCached = !!cached;
+      const hasVisible = hasCached || this.cloudEntries.length > 0;
       if (hasCached && !forceRefresh) {
         this.cloudSource = cached.source || null;
         this.cloudEntries = cached.entries || [];
@@ -5847,8 +6074,15 @@ onWheelScroll(e) {
           if (!silent) this.refreshDownloads();
           return;
         }
-      } else if (!hasCached || forceRefresh) {
+        // SWR：已有缓存列表时不置 cloudLoading，仅显示顶部轻同步提示条
+        this.cloudSyncing = true;
+      } else if (hasCached && forceRefresh) {
+        // 手动刷新且已有列表时，保持列表可见并展示顶部轻同步提示
+        this.cloudSyncing = true;
+      } else if (!hasVisible) {
         this.cloudLoading = true;
+      } else {
+        this.cloudSyncing = true;
       }
       this.cloudError = '';
       try {
@@ -5880,6 +6114,7 @@ onWheelScroll(e) {
         }
       } finally {
         this.cloudLoading = false;
+        this.cloudSyncing = false;
       }
       if (!silent) this.refreshDownloads();
     },
@@ -6374,7 +6609,7 @@ onWheelScroll(e) {
       this.roleForm = {
         id: '',
         name: '',
-        colorHex: this.rolePresetColors[0] || '#4E8A6E',
+        colorHex: this.rolePresetColors[0] || '#B45F3E',
         dailyTargetMinutes: this.defaultRoleTargetMinutes()
       };
     },
@@ -6396,7 +6631,7 @@ onWheelScroll(e) {
 
     openRoleCreate() {
       const roles = this.childRoles();
-      const color = this.rolePresetColors[roles.length % this.rolePresetColors.length] || '#4E8A6E';
+      const color = this.rolePresetColors[roles.length % this.rolePresetColors.length] || '#B45F3E';
       this.roleForm = {
         id: '',
         name: '',
@@ -6413,7 +6648,7 @@ onWheelScroll(e) {
       this.roleForm = {
         id: String(role.id || ''),
         name: String(role.name || ''),
-        colorHex: role.colorHex || this.rolePresetColors[0] || '#4E8A6E',
+        colorHex: role.colorHex || this.rolePresetColors[0] || '#B45F3E',
         dailyTargetMinutes: Number(role.dailyTargetMinutes) || this.defaultRoleTargetMinutes()
       };
       this.roleFormError = '';
@@ -6471,7 +6706,7 @@ onWheelScroll(e) {
         const wasEditing = !!f.id;
         const payload = {
           name: name,
-          colorHex: f.colorHex || this.rolePresetColors[0] || '#4E8A6E',
+          colorHex: f.colorHex || this.rolePresetColors[0] || '#B45F3E',
           dailyTargetMinutes: target
         };
         if (f.id) payload.id = String(f.id);
@@ -6896,8 +7131,32 @@ onWheelScroll(e) {
       const total = autoMin + manualMin;
       const autoPct = total > 0 ? Math.round((autoMin / total) * 100) : 0;
       const manualPct = total > 0 ? Math.max(0, 100 - autoPct) : 0;
-      const slotHits = Array.isArray(h.slotHits) ? h.slotHits : [];
-      if (total === 0 && slotHits.length === 0) return null;
+      const rawHits = Array.isArray(h.slotHits) ? h.slotHits : [];
+      if (total === 0 && rawHits.length === 0) return null;
+      const modeShort = {
+        SCHOOL_DAY: '学',
+        REST_DAY: '休',
+        CUSTOM: '自',
+        LONG_HOLIDAY: '假'
+      };
+      const baseCounts = {};
+      const prepared = rawHits.map((hit) => {
+        const name = String(hit.slotName || '').trim();
+        const time = String(hit.startTime || '').trim();
+        const baseLabel = (time && name && name !== time) ? (time + ' ' + name) : (name || time || '时段');
+        baseCounts[baseLabel] = (baseCounts[baseLabel] || 0) + 1;
+        return { hit, baseLabel };
+      });
+      const slotHits = prepared.map(({ hit, baseLabel }) => {
+        const mTag = modeShort[String(hit.mode || '').toUpperCase()];
+        const displayLabel = (baseCounts[baseLabel] > 1 && mTag) ? (baseLabel + '(' + mTag + ')') : baseLabel;
+        const expectedDays = Number(hit.expectedDays) > 0 ? Number(hit.expectedDays) : 7;
+        return {
+          ...hit,
+          displayLabel,
+          expectedDays
+        };
+      });
       return { autoMinutes: autoMin, manualMinutes: manualMin, autoPct, manualPct, slotHits };
     },
 
@@ -7037,10 +7296,8 @@ onWheelScroll(e) {
 
     formatStatsCompactDuration(minutes) {
       const m = Math.max(0, Math.round(Number(minutes) || 0));
-      if (m < 60) return m + '分钟';
-      const h = Math.floor(m / 60);
-      const r = m % 60;
-      return r > 0 ? h + '时' + r + '分' : h + '小时';
+      if (m < 60) return m + '分';
+      return (m / 60).toFixed(1).replace(/\.0$/, '') + 'h';
     },
 
     statsPeriodTotalText() {
@@ -7051,38 +7308,48 @@ onWheelScroll(e) {
       return this.statsPeriod === 'all' ? '近90天日均' : '日均';
     },
 
-    statsPeriodAvgText() {
+    statsPeriodAvgParts() {
       if (this.statsPeriod === 'week') {
-        return Math.round((this.statsPeriodData().minutes || 0) / 7) + ' 分钟';
+        return { val: String(Math.round((this.statsPeriodData().minutes || 0) / 7)), unit: '分' };
       }
       if (this.statsPeriod === 'month') {
         const elapsed = new Date().getDate();
-        return Math.round((this.statsPeriodData().minutes || 0) / elapsed) + ' 分钟';
+        return { val: String(Math.round((this.statsPeriodData().minutes || 0) / elapsed)), unit: '分' };
       }
-      if (!this.statsHasDaily()) return '—';
+      if (!this.statsHasDaily()) return { val: '—', unit: '' };
       const total = this.stats.daily.reduce((sum, d) => sum + (Number(d.minutes) || 0), 0);
-      return Math.round(total / this.stats.daily.length) + ' 分钟';
+      return { val: String(Math.round(total / this.stats.daily.length)), unit: '分' };
+    },
+
+    statsPeriodAvgText() {
+      const parts = this.statsPeriodAvgParts();
+      return parts.unit ? (parts.val + ' ' + parts.unit) : parts.val;
     },
 
     statsPeriodExtraLabel() {
       return this.statsPeriod === 'all' ? '记录月份' : '达标天数';
     },
 
-    statsPeriodExtraText() {
+    statsPeriodExtraParts() {
       if (this.statsPeriod === 'all') {
-        return this.statsHasMonthly() ? this.stats.monthly.length + ' 个月' : '—';
+        return this.statsHasMonthly() ? { val: String(this.stats.monthly.length), unit: '个月' } : { val: '—', unit: '' };
       }
-      if (!this.statsHasDaily()) return '—';
+      if (!this.statsHasDaily()) return { val: '—', unit: '' };
       const goal = this.activeStatsDailyTarget();
       if (this.statsPeriod === 'week') {
         const hit = this.statsWeekDays().filter((d) => d.minutes >= goal).length;
-        return hit + '/7 天';
+        return { val: hit + '/7', unit: '天' };
       }
       const monthKey = this.statsDateKey(new Date()).slice(0, 7);
       const days = this.stats.daily.filter((d) => String(d.date).startsWith(monthKey));
       const elapsed = new Date().getDate();
       const hit = days.filter((d) => (Number(d.minutes) || 0) >= goal).length;
-      return hit + '/' + elapsed + ' 天';
+      return { val: hit + '/' + elapsed, unit: '天' };
+    },
+
+    statsPeriodExtraText() {
+      const parts = this.statsPeriodExtraParts();
+      return parts.unit ? (parts.val + ' ' + parts.unit) : parts.val;
     },
 
     statsWeekDeltaText() {
@@ -7139,16 +7406,16 @@ onWheelScroll(e) {
     statsWeeklySvg() {
       const days = this.statsWeekDays();
       const goal = this.activeStatsDailyTarget();
-      const sig = 'w|' + goal + '|' + days.map((d) => d.date + ':' + d.minutes).join(',');
+      const sig = 'w3|' + goal + '|' + days.map((d) => d.date + ':' + d.minutes).join(',');
       if (!this._svgCache) this._svgCache = {};
       if (this._svgCache.weeklySig === sig && this._svgCache.weeklyHtml) {
         return this._svgCache.weeklyHtml;
       }
-      const W = 306, H = 158, left = 12, right = 8, top = 14, bottom = 30;
+      const W = 316, H = 168, left = 10, right = 10, top = 30, bottom = 28;
       const chartW = W - left - right;
       const chartH = H - top - bottom;
-      const maxVal = Math.max(goal * 1.2, ...days.map((d) => d.minutes), 30);
-      const gap = 6;
+      const maxVal = Math.max(goal * 1.25, ...days.map((d) => d.minutes), 30);
+      const gap = 9;
       const barW = (chartW - gap * 6) / 7;
       const yOf = (v) => top + chartH - (Math.min(v, maxVal) / maxVal) * chartH;
       const baseline = top + chartH;
@@ -7156,22 +7423,36 @@ onWheelScroll(e) {
       days.forEach((d, i) => {
         const x = left + i * (barW + gap);
         const y = yOf(d.minutes);
-        const height = Math.max(2, baseline - y);
-        bars += '<rect data-stat-date="' + d.date + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
+        const height = Math.max(4, baseline - y);
+        const reached = d.minutes >= goal;
+        const labelY = Math.max(24, y - 5);
+        bars += '<g class="stats-bar-group">' +
+          '<rect data-stat-date="' + d.date + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
           '" width="' + barW.toFixed(1) + '" height="' + height.toFixed(1) +
-          '" rx="4" class="stats-bar ' + (d.minutes >= goal ? 'reached' : 'empty') + '"></rect>';
-        bars += '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (H - 10) +
-          '" text-anchor="middle" class="stats-axis-text">' + d.label + '</text>';
+          '" rx="7" fill="' + (reached ? 'url(#hearthBarG)' : 'var(--accent-soft)') + '" class="stats-bar ' + (reached ? 'reached' : 'empty') + '"></rect>' +
+          (d.minutes > 0 ? '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + labelY.toFixed(1) +
+            '" text-anchor="middle" font-size="9.5" font-weight="600" fill="var(--ink-2)" paint-order="stroke" stroke="var(--surface)" stroke-width="4" stroke-linejoin="round" style="paint-order:stroke">' + d.minutes + '</text>' : '') +
+          '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (H - 8) +
+          '" text-anchor="middle" class="stats-axis-text" fill="var(--ink-2)">' + d.label + '</text>' +
+          '</g>';
       });
       const targetY = yOf(goal).toFixed(1);
+      const defs = '<defs><linearGradient id="hearthBarG" x1="0" y1="0" x2="0" y2="1">' +
+        '<stop offset="0%" stop-color="var(--accent)"/>' +
+        '<stop offset="100%" stop-color="var(--accent)" stop-opacity="0.68"/>' +
+        '</linearGradient></defs>';
+      const legendTextX = W - right;
+      const legendLineX2 = legendTextX - 58;
+      const legendLineX1 = legendLineX2 - 14;
       const html = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="近7天每日熏听柱状图">' +
-        bars +
-        '<line x1="' + left + '" y1="' + targetY + '" x2="' + (W - right) + '" y2="' + targetY +
-        '" class="stats-target-line"></line>' +
-        '<text x="' + (W - right) + '" y="' + (Number(targetY) - 4).toFixed(1) +
-        '" text-anchor="end" class="stats-target-text">目标 ' + goal + ' 分钟</text>' +
+        defs +
+        '<line x1="' + legendLineX1 + '" y1="8.5" x2="' + legendLineX2 + '" y2="8.5" stroke="var(--amber)" stroke-width="1.4" stroke-dasharray="3 3"></line>' +
+        '<text x="' + legendTextX + '" y="12" text-anchor="end" class="stats-target-text" fill="var(--amber)">目标 ' + goal + ' 分</text>' +
         '<line x1="' + left + '" y1="' + baseline + '" x2="' + (W - right) + '" y2="' + baseline +
-        '" class="stats-axis-line"></line>' +
+        '" class="stats-axis-line" stroke="var(--line-strong)" stroke-width="1"></line>' +
+        '<line x1="' + left + '" y1="' + targetY + '" x2="' + (W - right) + '" y2="' + targetY +
+        '" class="stats-target-line" stroke="var(--amber)" stroke-width="1.2" stroke-dasharray="4 4"></line>' +
+        bars +
         '</svg>';
       this._svgCache.weeklySig = sig;
       this._svgCache.weeklyHtml = html;
@@ -7202,14 +7483,15 @@ onWheelScroll(e) {
     statsWeeklyTrendSvg() {
       const points = this.statsWeekTrend();
       if (!points.length) return '';
-      const sig = 't|' + points.map((p) => p.label + ':' + p.minutes).join(',');
+      const sig = 't2|' + points.map((p) => p.label + ':' + p.minutes).join(',');
       if (!this._svgCache) this._svgCache = {};
       if (this._svgCache.trendSig === sig && this._svgCache.trendHtml) {
         return this._svgCache.trendHtml;
       }
-      const W = 306, H = 92, left = 16, right = 8, top = 14, bottom = 24;
+      const W = 316, H = 108, left = 18, right = 18, top = 16, bottom = 24;
       const chartW = W - left - right;
       const chartH = H - top - bottom;
+      const baseline = top + chartH;
       const maxVal = Math.max(1, ...points.map((p) => p.minutes));
       const coords = points.map((p, i) => ({
         ...p,
@@ -7217,11 +7499,18 @@ onWheelScroll(e) {
         y: top + chartH - (p.minutes / maxVal) * chartH
       }));
       const polyline = coords.map((p) => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ');
-      let body = '<polyline points="' + polyline + '" class="stats-line"></polyline>';
+      const area = coords[0].x.toFixed(1) + ',' + baseline + ' ' + polyline + ' ' +
+        coords[coords.length - 1].x.toFixed(1) + ',' + baseline;
+      let body = '<defs><linearGradient id="hearthAreaG" x1="0" y1="0" x2="0" y2="1">' +
+        '<stop offset="0%" stop-color="var(--accent)" stop-opacity="0.28"/>' +
+        '<stop offset="100%" stop-color="var(--accent)" stop-opacity="0"/>' +
+        '</linearGradient></defs>';
+      body += '<polygon points="' + area + '" fill="url(#hearthAreaG)"></polygon>';
+      body += '<polyline points="' + polyline + '" class="stats-line" fill="none" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></polyline>';
       coords.forEach((p) => {
-        body += '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="3" class="stats-dot"></circle>';
-        body += '<text x="' + p.x.toFixed(1) + '" y="' + (H - 6) +
-          '" text-anchor="middle" class="stats-axis-text">' + p.label + '</text>';
+        body += '<circle cx="' + p.x.toFixed(1) + '" cy="' + p.y.toFixed(1) + '" r="4" class="stats-dot" fill="var(--surface)" stroke="var(--accent)" stroke-width="2"></circle>';
+        body += '<text x="' + p.x.toFixed(1) + '" y="' + (H - 5) +
+          '" text-anchor="middle" class="stats-axis-text" fill="var(--ink-3)">' + p.label + '</text>';
       });
       const html = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="近5周熏听趋势">' + body + '</svg>';
       this._svgCache.trendSig = sig;
@@ -7274,29 +7563,41 @@ onWheelScroll(e) {
     statsMonthlyBarsSvg() {
       const list = this.stats.monthly || [];
       if (!list.length) return '';
-      const sig = 'm|' + list.map((m) => (m.month || '') + ':' + (Number(m.minutes) || 0)).join(',');
+      const sig = 'm2|' + list.map((m) => (m.month || '') + ':' + (Number(m.minutes) || 0)).join(',');
       if (!this._svgCache) this._svgCache = {};
       if (this._svgCache.monthlySig === sig && this._svgCache.monthlyHtml) {
         return this._svgCache.monthlyHtml;
       }
-      const W = 306, H = 150, left = 14, right = 8, top = 22, bottom = 28;
+      const W = 316, H = 152, left = 10, right = 10, top = 22, bottom = 26;
       const chartW = W - left - right;
       const chartH = H - top - bottom;
+      const baseline = top + chartH;
       const slotW = chartW / list.length;
-      const barW = Math.min(56, Math.max(18, slotW * 0.62));
+      const barW = Math.min(54, Math.max(18, slotW * 0.62));
       const maxVal = Math.max(1, ...list.map((m) => Number(m.minutes) || 0));
-      let body = '';
+      let body = '<defs><linearGradient id="hearthMonthG" x1="0" y1="0" x2="0" y2="1">' +
+        '<stop offset="0%" stop-color="var(--accent)"/>' +
+        '<stop offset="100%" stop-color="var(--accent)" stop-opacity="0.58"/>' +
+        '</linearGradient></defs>';
+      body += '<line x1="' + left + '" y1="' + baseline + '" x2="' + (W - right) + '" y2="' + baseline +
+        '" class="stats-axis-line" stroke="var(--line-strong)" stroke-width="1"></line>';
       list.forEach((item, i) => {
         const minutes = Number(item.minutes) || 0;
-        const height = Math.max(2, (minutes / maxVal) * chartH);
+        const hoursText = (minutes / 60).toFixed(minutes >= 60 ? 0 : 1) + 'h';
+        const height = Math.max(4, (minutes / maxVal) * chartH);
         const x = left + i * slotW + (slotW - barW) / 2;
-        const y = top + chartH - height;
+        const y = baseline - height;
+        const opacity = (0.62 + (i / Math.max(1, list.length - 1)) * 0.38).toFixed(2);
         const monthLabel = String(item.month || '').slice(5) + '月';
         body += '<rect data-stat-month="' + item.month + '" x="' + x.toFixed(1) + '" y="' + y.toFixed(1) +
           '" width="' + barW.toFixed(1) + '" height="' + height.toFixed(1) +
-          '" rx="4" class="stats-bar reached"></rect>';
-        body += '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (H - 8) +
-          '" text-anchor="middle" class="stats-axis-text">' + monthLabel + '</text>';
+          '" rx="7" fill="url(#hearthMonthG)" opacity="' + opacity + '" class="stats-bar reached"></rect>';
+        if (minutes > 0) {
+          body += '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (y - 5).toFixed(1) +
+            '" text-anchor="middle" font-size="10" fill="var(--ink-2)">' + hoursText + '</text>';
+        }
+        body += '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (H - 6) +
+          '" text-anchor="middle" class="stats-axis-text" fill="var(--ink-3)">' + monthLabel + '</text>';
       });
       const html = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="近6个月熏听柱状图">' + body + '</svg>';
       this._svgCache.monthlySig = sig;
@@ -7343,17 +7644,23 @@ onWheelScroll(e) {
           achieved: true,
           progress: 100,
           label: '已达成 1000 小时',
-          caption: '累计 ' + totalH.toFixed(1) + ' 小时'
+          caption: '累计 ' + totalH.toFixed(1) + ' 小时',
+          scaleMarks: ['0h', '500h', '1000h'],
+          badges: tiers.map((t) => ({ target: t, label: t + 'h', state: 'done' }))
         };
       }
-      let prev = 0;
-      tiers.forEach((t) => { if (t < next) prev = t; });
-      const progress = Math.max(0, Math.min(100, Math.round(((totalH - prev) / (next - prev)) * 100)));
+      const progress = Math.max(0, Math.min(100, Math.round((totalH / next) * 100)));
       return {
         achieved: false,
         progress,
         label: '下一目标 ' + next + ' 小时',
-        caption: '累计 ' + totalH.toFixed(1) + ' 小时 · 还差 ' + (next - totalH).toFixed(1) + ' 小时'
+        caption: '累计 ' + totalH.toFixed(1) + ' 小时 · 还差 ' + (next - totalH).toFixed(1) + ' 小时',
+        scaleMarks: ['0h', (next / 2) + 'h', next + 'h'],
+        badges: tiers.map((t) => ({
+          target: t,
+          label: t + 'h',
+          state: totalH >= t ? 'done' : (t === next ? 'cur' : 'todo')
+        }))
       };
     },
 
@@ -7361,7 +7668,7 @@ onWheelScroll(e) {
       const list = (this.statsPeriodData().bySubject || []).filter((s) => Number(s.minutes) > 0);
       const total = list.reduce((sum, s) => sum + Number(s.minutes), 0);
       if (!total) return { total: 0, items: [] };
-      const colors = ['#2e7d32', '#66bb6a', '#a5d6a7', '#00695c', '#ffb74d', '#90a4ae'];
+      const colors = ['var(--accent)', 'var(--kid-2)', 'var(--kid-1)', 'var(--kid-3)', 'var(--kid-4)', 'var(--kid-5)'];
       let items = list.slice(0, 5).map((s) => ({ name: s.subject, minutes: Number(s.minutes) }));
       if (list.length > 5) {
         const rest = list.slice(5).reduce((sum, s) => sum + Number(s.minutes), 0);
