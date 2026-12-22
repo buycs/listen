@@ -184,6 +184,27 @@ data class ScheduleHealthDto(
     val slotHits: List<SlotHitDto> = emptyList()
 )
 
+/** 多孩场景下一次查库附带的单角色完整统计包（与 StatsResponseDto 单角色字段同构） */
+@Serializable
+data class RoleStatsBundleDto(
+    val todayMinutes: Int,
+    val weekMinutes: Int,
+    val totalMinutes: Int,
+    val todayBySubject: List<SubjectStatDto>,
+    val weekBySubject: List<SubjectStatDto>,
+    val daily: List<DailyStatDto> = emptyList(),
+    val monthly: List<MonthlyStatDto> = emptyList(),
+    val todayStats: PeriodStatsDto? = null,
+    val todayAlbums: List<TodayAlbumDto> = emptyList(),
+    val todayRecords: List<PlayRecordDto> = emptyList(),
+    val scheduleHealth: ScheduleHealthDto? = null,
+    val weekStats: PeriodStatsDto? = null,
+    val monthStats: PeriodStatsDto? = null,
+    val allStats: PeriodStatsDto? = null,
+    val albums: List<AlbumStatDto> = emptyList(),
+    val dailyTargetMinutes: Int = XuntingPreferences.DEFAULT_DAILY_TARGET_MINUTES
+)
+
 @Serializable
 data class StatsResponseDto(
     val todayMinutes: Int,
@@ -214,7 +235,9 @@ data class StatsResponseDto(
     /** 今日设备实际播放总秒数（每条记录只计 1 次，多角色共听不翻倍；不随角色筛选变化） */
     val todayTotalSeconds: Int = 0,
     /** 今日未归入任何有效角色的播放秒数（未绑定角色的步骤产生） */
-    val todayUnassignedSeconds: Int = 0
+    val todayUnassignedSeconds: Int = 0,
+    /** 多孩且查询全部(ALL)时，单次查库内存分组附带の各角色统计包，供 Web 端切孩子 0ms 秒切 */
+    val byRole: Map<String, RoleStatsBundleDto>? = null
 )
 
 @Serializable
@@ -546,7 +569,7 @@ class RemoteCommandRouter(
                         appCtx.slotScheduler.scheduleNext()
                     }
                     if (paused) withPlaybackService { it.pauseIfAutoSchedule() }
-                    onStateMutated(false)
+                    onStateMutated(true)
                     null
                 }
 
@@ -556,7 +579,7 @@ class RemoteCommandRouter(
                         ScheduleControlRepository(prefs).setLongHoliday(enabled)
                         (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
                     }
-                    onStateMutated(false)
+                    onStateMutated(true)
                     null
                 }
 
@@ -1164,6 +1187,7 @@ class RemoteCommandRouter(
                     val result = withContext(Dispatchers.IO) {
                         localMediaDeletionRepository.deleteTrack(trackId)
                     }
+                    cacheLruEvictor?.invalidateStatsCache()
                     onStateMutated(true)
                     json.encodeToJsonElement(result)
                 }
@@ -1179,6 +1203,7 @@ class RemoteCommandRouter(
                     val result = withContext(Dispatchers.IO) {
                         localMediaDeletionRepository.deleteFolder(folderId)
                     }
+                    cacheLruEvictor?.invalidateStatsCache()
                     onStateMutated(true)
                     json.encodeToJsonElement(result)
                 }
@@ -1199,6 +1224,7 @@ class RemoteCommandRouter(
                     if (!result.success && result.deletedFiles == 0) {
                         error(result.errors.firstOrNull() ?: "删除失败")
                     }
+                    cacheLruEvictor?.invalidateStatsCache()
                     onStateMutated(true)
                     json.encodeToJsonElement(result)
                 }
@@ -1580,6 +1606,7 @@ class RemoteCommandRouter(
                             }
                         }
                     }
+                    cacheLruEvictor?.invalidateStatsCache()
                     onStateMutated(true)
                     json.encodeToJsonElement(
                         mapOf(
@@ -1716,6 +1743,7 @@ class RemoteCommandRouter(
                 "EVICT_CACHE_LRU" -> {
                     val evictor = cacheLruEvictor ?: error("缓存清理器未初始化")
                     val result = evictor.evictIfNeeded()
+                    evictor.invalidateStatsCache()
                     onStateMutated(false)
                     json.encodeToJsonElement(result)
                 }

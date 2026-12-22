@@ -202,4 +202,63 @@ class DeviceTelemetryProtocolCompatTest {
         assertEquals("", legacy.health.remoteUrl)
         assertEquals("", base.health.remoteUrl)
     }
+
+    @Test
+    fun `status and schedule snapshots serialize v225 versioning and queue fields with legacy defaults`() {
+        val status = baseSnapshot().copy(
+            tsMs = 1765900000123L,
+            rev = 42L,
+            bootId = "boot1234abcd",
+            queueHash = "deadbeef01234567",
+            queueUnchanged = true
+        )
+        val encodedStatus = json.encodeToString(status)
+        val decodedStatus = json.decodeFromString<StatusSnapshot>(encodedStatus)
+        assertEquals(1765900000123L, decodedStatus.tsMs)
+        assertEquals(42L, decodedStatus.rev)
+        assertEquals("boot1234abcd", decodedStatus.bootId)
+        assertEquals("deadbeef01234567", decodedStatus.queueHash)
+        assertTrue(decodedStatus.queueUnchanged)
+
+        val legacyStatus = json.decodeFromString<StatusSnapshot>(
+            json.encodeToString(baseSnapshot())
+                .replace(",\"tsMs\":0", "")
+                .replace(",\"rev\":0", "")
+                .replace(",\"bootId\":\"\"", "")
+                .replace(",\"queueHash\":\"\"", "")
+                .replace(",\"queueUnchanged\":false", "")
+        )
+        assertEquals(0L, legacyStatus.tsMs)
+        assertEquals(0L, legacyStatus.rev)
+        assertEquals("", legacyStatus.bootId)
+        assertEquals("", legacyStatus.queueHash)
+        assertFalse(legacyStatus.queueUnchanged)
+
+        val sch = ScheduleStateDto(tsMs = 1765900000456L, rev = 7L, bootId = "boot1234abcd")
+        val decodedSch = json.decodeFromString<ScheduleStateDto>(json.encodeToString(sch))
+        assertEquals(1765900000456L, decodedSch.tsMs)
+        assertEquals(7L, decodedSch.rev)
+        assertEquals("boot1234abcd", decodedSch.bootId)
+        val legacySch = json.decodeFromString<ScheduleStateDto>("{}")
+        assertEquals(0L, legacySch.tsMs)
+        assertEquals(0L, legacySch.rev)
+        assertEquals("", legacySch.bootId)
+    }
+
+    @Test
+    fun `queue hash stays stable and changes on track or order change`() {
+        val q1 = listOf(
+            QueueItemDto(trackId = 1, title = "A", speed = 1.0f, stepOrder = 1, durationMs = 1000),
+            QueueItemDto(trackId = 2, title = "B", speed = 1.0f, stepOrder = 2, durationMs = 2000)
+        )
+        val q1Same = listOf(
+            QueueItemDto(trackId = 1, title = "A", speed = 1.25f, stepOrder = 1, durationMs = 1000),
+            QueueItemDto(trackId = 2, title = "B", speed = 1.0f, stepOrder = 2, durationMs = 2000)
+        )
+        val q2Reordered = listOf(q1[1], q1[0])
+        assertEquals("", DeviceTelemetryBuilder.computeQueueHash(emptyList()))
+        assertEquals(16, DeviceTelemetryBuilder.computeQueueHash(q1).length)
+        assertEquals(DeviceTelemetryBuilder.computeQueueHash(q1), DeviceTelemetryBuilder.computeQueueHash(q1Same))
+        assertTrue(DeviceTelemetryBuilder.computeQueueHash(q1) != DeviceTelemetryBuilder.computeQueueHash(q2Reordered))
+    }
 }

@@ -60,12 +60,13 @@ object StatsAggregator {
         val todayRoleMinutes = computeTodayRoleMinutes(logs, roles, todayStart, tomorrowStart)
         // 今日总计与未分配秒数同样基于今日全量账本，不随角色筛选变化
         val todaySummary = computeTodayListeningSummary(logs, roles, todayStart, tomorrowStart)
+        val normalizedFilter = normalizeRoleFilter(roleFilter)
         // 筛选「全部」按设备实际播放时长计一次（一条多角色记录绝不翻倍）；具体角色/未指定按标签匹配
         val filteredLogs = filterLogsByRole(logs, roleFilter, roles)
         val globalDailyTargetMinutes = com.xunting.data.prefs.XuntingPreferences
             .sanitizeDailyTargetMinutes(dailyTargetMinutes)
         val resolvedDailyTargetMinutes = resolveDailyTargetMinutes(
-            roleFilter = normalizeRoleFilter(roleFilter),
+            roleFilter = normalizedFilter,
             roles = roles,
             globalTargetMinutes = globalDailyTargetMinutes
         )
@@ -89,6 +90,123 @@ object StatsAggregator {
             return log.rootFolderName.ifBlank { "未分类" }
         }
 
+        val primaryBundle = computeFilteredBundle(
+            filteredLogs = filteredLogs,
+            tracks = tracks,
+            slots = slots,
+            today = today,
+            zone = zone,
+            todayStart = todayStart,
+            tomorrowStart = tomorrowStart,
+            weekStart = weekStart,
+            monthStart = monthStart,
+            dailyTargetMinutes = resolvedDailyTargetMinutes,
+            trackById = trackById,
+            folderById = folderById,
+            slotById = slotById,
+            categoryOf = ::categoryOf
+        )
+
+        // 多孩查询全部(ALL)时，单次遍历 logs 在内存按角色分桶，保证首次切孩子也能 0ms 秒切
+        val byRole: Map<String, RoleStatsBundleDto>? = if (normalizedFilter == null && roles.size >= 2) {
+            val logsByRole = LinkedHashMap<String, MutableList<PlayLogEntity>>(roles.size)
+            roles.forEach { role -> logsByRole[role.id] = ArrayList() }
+            for (log in logs) {
+                val ids = ChildRolePolicy.parseRoleIds(log.roleIdsJson)
+                if (ids.isEmpty()) continue
+                var visitedSingle: String? = null
+                var visitedSet: HashSet<String>? = null
+                for (id in ids) {
+                    val bucket = logsByRole[id] ?: continue
+                    if (visitedSingle == null) {
+                        visitedSingle = id
+                        bucket.add(log)
+                    } else if (visitedSingle != id) {
+                        if (visitedSet == null) {
+                            visitedSet = HashSet(4)
+                            visitedSet.add(visitedSingle)
+                        }
+                        if (visitedSet.add(id)) {
+                            bucket.add(log)
+                        }
+                    }
+                }
+            }
+            val map = LinkedHashMap<String, RoleStatsBundleDto>(roles.size)
+            for (role in roles) {
+                map[role.id] = computeFilteredBundle(
+                    filteredLogs = logsByRole[role.id].orEmpty(),
+                    tracks = tracks,
+                    slots = slots,
+                    today = today,
+                    zone = zone,
+                    todayStart = todayStart,
+                    tomorrowStart = tomorrowStart,
+                    weekStart = weekStart,
+                    monthStart = monthStart,
+                    dailyTargetMinutes = ChildRolePolicy.sanitizeDailyTargetMinutes(role.dailyTargetMinutes),
+                    trackById = trackById,
+                    folderById = folderById,
+                    slotById = slotById,
+                    categoryOf = ::categoryOf
+                )
+            }
+            map
+        } else {
+            null
+        }
+
+        val topTracks = tracks.asSequence()
+            .filter { it.playCount > 0 }
+            .sortedByDescending { it.playCount }
+            .take(TOP_TRACK_LIMIT)
+            .map { TopTrackDto(it.id, it.title, it.playCount) }
+            .toList()
+
+        return StatsResponseDto(
+            todayMinutes = primaryBundle.todayMinutes,
+            weekMinutes = primaryBundle.weekMinutes,
+            totalMinutes = primaryBundle.totalMinutes,
+            todayBySubject = primaryBundle.todayBySubject,
+            weekBySubject = primaryBundle.weekBySubject,
+            topTracks = topTracks,
+            daily = primaryBundle.daily,
+            monthly = primaryBundle.monthly,
+            todayStats = primaryBundle.todayStats,
+            todayAlbums = primaryBundle.todayAlbums,
+            todayRecords = primaryBundle.todayRecords,
+            scheduleHealth = primaryBundle.scheduleHealth,
+            weekStats = primaryBundle.weekStats,
+            monthStats = primaryBundle.monthStats,
+            allStats = primaryBundle.allStats,
+            albums = primaryBundle.albums,
+            dailyTargetMinutes = primaryBundle.dailyTargetMinutes,
+            /** 始终返回 App 本地全局每日目标，前端在任意角色筛选态都能同时拿到全局目标与当前筛选目标 */
+            globalDailyTargetMinutes = globalDailyTargetMinutes,
+            roles = roles,
+            todayRoleMinutes = todayRoleMinutes,
+            todayTotalSeconds = todaySummary.totalSeconds,
+            todayUnassignedSeconds = todaySummary.unassignedSeconds,
+            byRole = byRole
+        )
+    }
+
+    private fun computeFilteredBundle(
+        filteredLogs: List<PlayLogEntity>,
+        tracks: List<TrackEntity>,
+        slots: List<ScheduleSlotEntity>,
+        today: LocalDate,
+        zone: ZoneId,
+        todayStart: Long,
+        tomorrowStart: Long,
+        weekStart: Long,
+        monthStart: Long,
+        dailyTargetMinutes: Int,
+        trackById: Map<Long, TrackEntity>,
+        folderById: Map<Long, FolderEntity>,
+        slotById: Map<Long, ScheduleSlotEntity>,
+        categoryOf: (PlayLogEntity) -> String
+    ): RoleStatsBundleDto {
         fun legacySubjects(sinceMs: Long): List<SubjectStatDto> {
             val grouped = filteredLogs.asSequence()
                 .filter { it.playedAt >= sinceMs }
@@ -105,36 +223,30 @@ object StatsAggregator {
             }
             return PeriodStatsDto(
                 minutes = periodLogs.sumOf { it.effectiveDurationSec } / 60,
-                bySubject = subjectMinutes(periodLogs, ::categoryOf),
+                bySubject = subjectMinutes(periodLogs, categoryOf),
                 timeOfDay = timeOfDayMinutes(periodLogs, zone)
             )
         }
 
-        val daily = buildDaily(filteredLogs, today, zone, DAILY_WINDOW_DAYS, ::categoryOf)
+        val daily = buildDaily(filteredLogs, today, zone, DAILY_WINDOW_DAYS, categoryOf)
         val monthly = buildMonthly(filteredLogs, today, zone, MONTHLY_WINDOW_MONTHS)
         val albums = buildAlbums(filteredLogs, tracks, trackById, folderById)
         val todayLogs = filteredLogs.filter { it.playedAt in todayStart until tomorrowStart }
-        val todayRecords = buildRecordsForLogs(todayLogs, trackById, folderById, slotById, ::categoryOf)
-        val todayAlbums = buildTodayAlbums(todayLogs, trackById, folderById, ::categoryOf)
+        val todayRecords = buildRecordsForLogs(todayLogs, trackById, folderById, slotById, categoryOf)
+        val todayAlbums = buildTodayAlbums(todayLogs, trackById, folderById, categoryOf)
+        val weekLogs = filteredLogs.filter { it.playedAt in weekStart until tomorrowStart }
         val scheduleHealth = buildScheduleHealth(
-            logs = filteredLogs.filter { it.playedAt in weekStart until tomorrowStart },
+            logs = weekLogs,
             slots = slots,
             zone = zone
         )
-        val topTracks = tracks.asSequence()
-            .filter { it.playCount > 0 }
-            .sortedByDescending { it.playCount }
-            .take(TOP_TRACK_LIMIT)
-            .map { TopTrackDto(it.id, it.title, it.playCount) }
-            .toList()
 
-        return StatsResponseDto(
+        return RoleStatsBundleDto(
             todayMinutes = todayLogs.sumOf { it.effectiveDurationSec } / 60,
-            weekMinutes = filteredLogs.filter { it.playedAt in weekStart until tomorrowStart }.sumOf { it.effectiveDurationSec } / 60,
+            weekMinutes = weekLogs.sumOf { it.effectiveDurationSec } / 60,
             totalMinutes = filteredLogs.sumOf { it.effectiveDurationSec } / 60,
             todayBySubject = legacySubjects(todayStart),
             weekBySubject = legacySubjects(weekStart),
-            topTracks = topTracks,
             daily = daily,
             monthly = monthly,
             todayStats = periodStats(todayStart, tomorrowStart),
@@ -145,13 +257,7 @@ object StatsAggregator {
             monthStats = periodStats(monthStart, tomorrowStart),
             allStats = periodStats(Long.MIN_VALUE),
             albums = albums,
-            dailyTargetMinutes = resolvedDailyTargetMinutes,
-            /** 始终返回 App 本地全局每日目标，前端在任意角色筛选态都能同时拿到全局目标与当前筛选目标 */
-            globalDailyTargetMinutes = globalDailyTargetMinutes,
-            roles = roles,
-            todayRoleMinutes = todayRoleMinutes,
-            todayTotalSeconds = todaySummary.totalSeconds,
-            todayUnassignedSeconds = todaySummary.unassignedSeconds
+            dailyTargetMinutes = dailyTargetMinutes
         )
     }
 

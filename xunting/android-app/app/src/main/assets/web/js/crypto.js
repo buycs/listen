@@ -72,16 +72,28 @@
     }
   }
 
+  const _keyCache = new Map();
+
   async function importAesKey(keyBase64, usages) {
     const subtle = getSubtle();
     if (!subtle) {
       throw new Error('当前非 HTTPS 安全上下文，浏览器禁用 WebCrypto 加密');
     }
-    const raw = base64ToBytes(keyBase64);
+    const clean = String(keyBase64 || '');
+    const cacheKey = clean + '|' + (Array.isArray(usages) ? usages.join(',') : '');
+    const cached = _keyCache.get(cacheKey);
+    if (cached) return cached;
+    const raw = base64ToBytes(clean);
     if (raw.length !== 32) {
       throw new Error('AES-256 密钥长度必须为 32 字节');
     }
-    return subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, usages);
+    const cryptoKey = await subtle.importKey('raw', raw, { name: 'AES-GCM' }, false, usages);
+    if (_keyCache.size >= 8) {
+      const oldest = _keyCache.keys().next().value;
+      if (oldest !== undefined) _keyCache.delete(oldest);
+    }
+    _keyCache.set(cacheKey, cryptoKey);
+    return cryptoKey;
   }
 
   async function encryptEnvelope(plaintextUtf8, keyBase64, fixedIvBytes) {

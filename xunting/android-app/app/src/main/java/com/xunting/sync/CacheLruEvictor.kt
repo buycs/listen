@@ -55,10 +55,12 @@ data class CacheEvictionResult(
 class CacheLruEvictor(
     private val context: Context,
     private val db: XuntingDatabase,
-    private val prefs: XuntingPreferences
+    private val prefs: XuntingPreferences,
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     companion object {
         private const val TAG = "CacheLruEvictor"
+        const val STATS_CACHE_TTL_MS = 60_000L
         val SUPPORTED_LIMIT_OPTIONS_MB = listOf(2048, 5120, 10240, 20480, 0)
 
         /**
@@ -106,6 +108,22 @@ class CacheLruEvictor(
     private val accessIndexFile: File by lazy { File(context.filesDir, "cache_lru_access.json") }
     private var accessMapCache: MutableMap<Long, Long>? = null
 
+    @Volatile
+    private var cachedStats: CacheStatsSnapshot? = null
+
+    @Volatile
+    private var cachedStatsAtMs: Long = 0L
+
+    @Volatile
+    private var cachedStatsLimitMb: Int = -1
+
+    /** 主动失效缓存占用统计（删除本地文件、LRU 淘汰或下载完成后调用） */
+    fun invalidateStatsCache() {
+        cachedStats = null
+        cachedStatsAtMs = 0L
+        cachedStatsLimitMb = -1
+    }
+
     /** 记录曲目最近访问时间（下载完成、开始播放或手动点播时调用） */
     suspend fun recordTrackAccessed(trackId: Long, localPath: String? = null) = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
@@ -122,9 +140,18 @@ class CacheLruEvictor(
         }
     }
 
-    /** 计算当前落盘网盘缓存占用与上限 */
-    suspend fun inspectStats(): CacheStatsSnapshot = withContext(Dispatchers.IO) {
+    /** 计算当前落盘网盘缓存占用与上限（带 60 秒内存缓存，避免高频遥测反复全盘 stat） */
+    suspend fun inspectStats(forceRefresh: Boolean = false): CacheStatsSnapshot = withContext(Dispatchers.IO) {
         val settings = prefs.getSettings()
+        val now = clockMs()
+        val existing = cachedStats
+        if (!forceRefresh &&
+            existing != null &&
+            cachedStatsLimitMb == settings.cacheLimitMb &&
+            now - cachedStatsAtMs in 0L until STATS_CACHE_TTL_MS
+        ) {
+            return@withContext existing
+        }
         val entries = collectCachedCloudEntries()
         val usedBytes = entries.sumOf { it.sizeBytes }
         CacheStatsSnapshot(
@@ -132,7 +159,11 @@ class CacheLruEvictor(
             usedMb = (usedBytes / (1024L * 1024L)).toInt(),
             cachedFileCount = entries.size,
             limitMb = settings.cacheLimitMb
-        )
+        ).also { snapshot ->
+            cachedStats = snapshot
+            cachedStatsAtMs = now
+            cachedStatsLimitMb = settings.cacheLimitMb
+        }
     }
 
     /**
@@ -191,6 +222,7 @@ class CacheLruEvictor(
                 }
             }
             saveAccessMapLocked(accessMap)
+            invalidateStatsCache()
 
             val remaining = (entries.sumOf { it.sizeBytes } - freedBytes).coerceAtLeast(0L)
             Log.i(TAG, "LRU 缓存清理完成：淘汰 $evictedCount 个文件，释放 ${freedBytes / (1024 * 1024)} MB")

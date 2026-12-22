@@ -324,6 +324,21 @@ class LocalFallbackServer(
     }
 
     private val sseEvents = MutableSharedFlow<SseMessage>(extraBufferCapacity = 32)
+    private val pushScheduler = CoalescedPushScheduler(
+        scope = scope,
+        coalesceWindowMs = 120L,
+        onFlush = { doStatus, doSchedules ->
+            if (!_state.value.running) return@CoalescedPushScheduler
+            if (doStatus) {
+                val statusJson = json.encodeToString(telemetryBuilder.buildStatusSnapshot())
+                sseEvents.tryEmit(SseMessage("status", statusJson))
+            }
+            if (doSchedules) {
+                val schJson = json.encodeToString(telemetryBuilder.buildScheduleState())
+                sseEvents.tryEmit(SseMessage("schedules", schJson))
+            }
+        }
+    )
     private var serverEngine: ApplicationEngine? = null
     private var broadcastJob: Job? = null
 
@@ -341,14 +356,7 @@ class LocalFallbackServer(
 
     fun notifyStateChanged(pushSchedules: Boolean) {
         if (!_state.value.running) return
-        scope.launch(Dispatchers.IO) {
-            val statusJson = json.encodeToString(telemetryBuilder.buildStatusSnapshot())
-            sseEvents.tryEmit(SseMessage("status", statusJson))
-            if (pushSchedules) {
-                val schJson = json.encodeToString(telemetryBuilder.buildScheduleState())
-                sseEvents.tryEmit(SseMessage("schedules", schJson))
-            }
-        }
+        pushScheduler.request(pushStatus = true, pushSchedules = pushSchedules)
     }
 
     @Synchronized
@@ -592,6 +600,7 @@ class LocalFallbackServer(
 
     @Synchronized
     private fun stopIfRunning() {
+        pushScheduler.cancel()
         broadcastJob?.cancel()
         broadcastJob = null
         val engine = serverEngine

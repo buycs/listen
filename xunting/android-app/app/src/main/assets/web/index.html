@@ -17,13 +17,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=224" />
+  <link rel="stylesheet" href="css/style.css?v=225" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=224"></script>
-  <script src="js/transport.js?v=224"></script>
-  <script src="js/qr-decoder.js?v=224"></script>
-  <script src="js/app.js?v=224"></script>
+  <script src="js/crypto.js?v=225"></script>
+  <script src="js/transport.js?v=225"></script>
+  <script src="js/qr-decoder.js?v=225"></script>
+  <script src="js/app.js?v=225"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -215,7 +215,7 @@
         <button class="icon-btn" :disabled="isPending('prev')" @click="runCmd('prev', 'PREV_TRACK', null, { success: '已切换上一首' })" title="上一首" aria-label="上一首">
           <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true"><path d="M6 6h2v12H6zm3.5 6 8.5 6V6z"/></svg>
         </button>
-        <button class="play-main-btn" :disabled="isPending('play')" @click="runCmd('play', 'PAUSE_RESUME')" x-text="isPending('play') ? '…' : (status.playing ? '⏸' : '▶')"></button>
+        <button class="play-main-btn" @click="togglePlayPause()" x-text="status.playing ? '⏸' : '▶'"></button>
         <button class="icon-btn" :disabled="isPending('next')" @click="runCmd('next', 'NEXT_TRACK', null, { success: '已切换下一首' })" title="下一首" aria-label="下一首">
           <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor" aria-hidden="true"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>
         </button>
@@ -1333,7 +1333,7 @@
             </button>
           </template>
 
-          <div class="muted small" x-show="cloudLoading" style="text-align:center;padding:12px 0;">正在读取网盘目录...</div>
+          <div class="muted small" x-show="cloudLoading && cloudEntries.length === 0" style="text-align:center;padding:12px 0;">正在读取网盘目录...</div>
 
           <template x-if="!cloudLoading && cloudPath === '/' && cloudEntries.length === 0">
             <div class="col lib-empty" style="align-items:center;gap:8px;">
@@ -1346,7 +1346,7 @@
             <div class="lib-empty muted small" x-text="cloudError || '当前目录为空'"></div>
           </template>
 
-          <div class="library-rows" x-show="!cloudLoading && cloudEntries.length > 0">
+          <div class="library-rows" x-show="cloudEntries.length > 0">
             <template x-for="entry in cloudEntries" :key="'cloud_' + entry.remotePath">
               <div class="list-item">
                 <div class="flex-1 lib-row-main"

@@ -175,7 +175,17 @@ data class StatusSnapshot(
     /** 临时暂停到期恢复的毫秒时间戳（null 表示未处于临时暂停） */
     val tempPauseUntilMs: Long? = null,
     /** 临时暂停当前激活的分钟数（未激活为 null） */
-    val tempPauseMinutes: Int? = null
+    val tempPauseMinutes: Int? = null,
+    /** 毫秒级快照生成时间戳（兼容旧端缺省 0） */
+    val tsMs: Long = 0L,
+    /** 进程内单调递增版本号（配合 bootId 防重启锁死，兼容旧端缺省 0） */
+    val rev: Long = 0L,
+    /** 进程启动标识（App 重启后变化，Web 端据此重置本地旧版本号） */
+    val bootId: String = "",
+    /** 播放队列哈希（用于心跳瘦身与 Web 端兜底校验） */
+    val queueHash: String = "",
+    /** true 表示心跳确认队列未变化，queue 置空以节省公网流量；Web 端保留本地队列 */
+    val queueUnchanged: Boolean = false
 )
 
 /** 播放队列条目（网页播放列表用） */
@@ -327,7 +337,13 @@ data class ScheduleStateDto(    val control: ScheduleControlDto = ScheduleContro
     val activeModeToday: String? = null,
     val nextAlarmAt: String? = null,
     /** 自定义模式展示名（默认“自定义”，最多 8 字） */
-    val customModeName: String = "自定义"
+    val customModeName: String = "自定义",
+    /** 毫秒级快照生成时间戳（兼容旧端缺省 0） */
+    val tsMs: Long = 0L,
+    /** 进程内单调递增版本号（配合 bootId 防重启锁死，兼容旧端缺省 0） */
+    val rev: Long = 0L,
+    /** 进程启动标识（App 重启后变化，Web 端据此重置本地旧版本号） */
+    val bootId: String = ""
 )
 
 /**

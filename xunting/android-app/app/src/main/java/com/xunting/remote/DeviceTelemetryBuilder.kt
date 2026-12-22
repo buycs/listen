@@ -21,6 +21,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.security.MessageDigest
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.roundToInt
 
 data class BatteryInfo(val percent: Int, val charging: Boolean, val tempC: Double)
@@ -38,29 +41,98 @@ class DeviceTelemetryBuilder(
     private val publicIpResolver: PublicIpResolver? = null,
     private val deviceEnvironmentDetector: DeviceEnvironmentDetector? = null,
     /** 已失效网盘授权告警提供器（默认空列表，保持既有调用方向后兼容） */
-    private val expiredCloudProvidersProvider: () -> List<CloudAuthAlertDto> = { emptyList() }
+    private val expiredCloudProvidersProvider: () -> List<CloudAuthAlertDto> = { emptyList() },
+    /** 进程级唯一启动标识（重启后变化，供 Web 端重置旧版本号防锁死） */
+    private val bootId: String = UUID.randomUUID().toString().replace("-", "").take(12)
 ) {
-    private val json = Json { ignoreUnknownKeys = true }
+    companion object {
+        private const val NEXT_TRIGGER_CACHE_TTL_MS = 15_000L
 
-    suspend fun buildStatusSnapshot(): StatusSnapshot = withContext(Dispatchers.IO) {
+        /** 计算播放队列摘要哈希（空队列返回空串；非空取 SHA-256 前 16 位 hex） */
+        internal fun computeQueueHash(queue: List<QueueItemDto>): String {
+            if (queue.isEmpty()) return ""
+            val digest = MessageDigest.getInstance("SHA-256")
+            digest.update(queue.size.toString().toByteArray(Charsets.UTF_8))
+            digest.update('|'.code.toByte())
+            for (item in queue) {
+                digest.update(item.trackId.toString().toByteArray(Charsets.UTF_8))
+                digest.update(':'.code.toByte())
+                digest.update(item.stepOrder.toString().toByteArray(Charsets.UTF_8))
+                digest.update(':'.code.toByte())
+                digest.update(item.durationMs.toString().toByteArray(Charsets.UTF_8))
+                digest.update(':'.code.toByte())
+                digest.update(item.title.toByteArray(Charsets.UTF_8))
+                digest.update('\n'.code.toByte())
+            }
+            val bytes = digest.digest()
+            val hex = CharArray(16)
+            val alphabet = "0123456789abcdef"
+            for (i in 0 until 8) {
+                val v = bytes[i].toInt() and 0xFF
+                hex[i * 2] = alphabet[v ushr 4]
+                hex[i * 2 + 1] = alphabet[v and 0x0F]
+            }
+            return String(hex)
+        }
+    }
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val statusRev = AtomicLong(0L)
+    private val scheduleRev = AtomicLong(0L)
+
+    @Volatile
+    private var cachedNextTriggerKey: String = ""
+
+    @Volatile
+    private var cachedNextTriggerReady: String = "0/0"
+
+    @Volatile
+    private var cachedNextTriggerAtMs: Long = 0L
+
+    /**
+     * 构建状态快照。
+     * @param omitQueueIfHashMatches 非空且与当前队列哈希一致时省略 queue 明细并置 queueUnchanged=true；
+     *                               默认 null（GET_STATUS 等主动拉取始终返回完整 queue）。
+     */
+    suspend fun buildStatusSnapshot(omitQueueIfHashMatches: String? = null): StatusSnapshot = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
         val settings = prefs.getSettings()
         val pb = PlaybackHub.state.value
         val nextSlot = slotScheduler.nextTrigger.value ?: slotScheduler.scheduleNext()
+        val tasks = db.downloadTaskDao().getAll()
+        val activeTask = tasks.firstOrNull { it.status == DownloadStatus.DOWNLOADING }
 
         val nextTriggerDto = nextSlot?.let { trigger ->
-            val steps = db.scheduleStepDao().getBySlot(trigger.slot.id).filter { it.enabled }
-            var cached = 0
-            var total = 0
-            steps.forEach { step ->
-                val plan = db.listeningPlanDao().getById(step.planId) ?: return@forEach
-                val planSource = com.xunting.data.model.LibrarySource.normalize(plan.source)
-                val folder = db.folderDao().getBySourceAndRelativePath(
-                    planSource,
-                    plan.sourceUri.trim('/')
-                ) ?: return@forEach
-                val tracks = db.trackDao().getByFolderAndSource(folder.id, planSource)
-                total += tracks.size
-                cached += tracks.count { it.isCached == 1 }
+            val epochSec = trigger.triggerAt
+                .atZone(java.time.ZoneId.systemDefault())
+                .toInstant()
+                .toEpochMilli() / 1000L
+            val triggerKey = "${trigger.slot.id}|$epochSec"
+            val ready = if (activeTask == null &&
+                triggerKey == cachedNextTriggerKey &&
+                nowMs - cachedNextTriggerAtMs in 0L until NEXT_TRIGGER_CACHE_TTL_MS
+            ) {
+                cachedNextTriggerReady
+            } else {
+                val steps = db.scheduleStepDao().getBySlot(trigger.slot.id).filter { it.enabled }
+                var cached = 0
+                var total = 0
+                steps.forEach { step ->
+                    val plan = db.listeningPlanDao().getById(step.planId) ?: return@forEach
+                    val planSource = com.xunting.data.model.LibrarySource.normalize(plan.source)
+                    val folder = db.folderDao().getBySourceAndRelativePath(
+                        planSource,
+                        plan.sourceUri.trim('/')
+                    ) ?: return@forEach
+                    val tracks = db.trackDao().getByFolderAndSource(folder.id, planSource)
+                    total += tracks.size
+                    cached += tracks.count { it.isCached == 1 }
+                }
+                "$cached/$total".also { value ->
+                    cachedNextTriggerKey = triggerKey
+                    cachedNextTriggerReady = value
+                    cachedNextTriggerAtMs = nowMs
+                }
             }
             NextTriggerDto(
                 scheduleId = trigger.slot.id,
@@ -69,16 +141,11 @@ class DeviceTelemetryBuilder(
                     trigger.slot.mode,
                     settings.customModeName
                 ),
-                epochSec = trigger.triggerAt
-                    .atZone(java.time.ZoneId.systemDefault())
-                    .toInstant()
-                    .toEpochMilli() / 1000L,
-                cachedReady = "$cached/$total"
+                epochSec = epochSec,
+                cachedReady = ready
             )
         }
 
-        val tasks = db.downloadTaskDao().getAll()
-        val activeTask = tasks.firstOrNull { it.status == DownloadStatus.DOWNLOADING }
         val pendingCount = tasks.count { it.status == DownloadStatus.QUEUED }
         val failedCount = tasks.count { it.status == DownloadStatus.FAILED }
         val dlPercent = if (activeTask != null && activeTask.expectedSize > 0L) {
@@ -123,8 +190,22 @@ class DeviceTelemetryBuilder(
             endMs = tomorrowStartMs
         )
 
+        val fullQueue = pb.queue.map {
+            QueueItemDto(
+                trackId = it.trackId,
+                title = it.title,
+                speed = it.speed,
+                stepOrder = it.stepOrder,
+                durationMs = it.durationMs
+            )
+        }
+        val queueHash = computeQueueHash(fullQueue)
+        val shouldOmitQueue = !omitQueueIfHashMatches.isNullOrEmpty() &&
+            fullQueue.isNotEmpty() &&
+            omitQueueIfHashMatches == queueHash
+
         StatusSnapshot(
-            ts = System.currentTimeMillis() / 1000L,
+            ts = nowMs / 1000L,
             playing = pb.playing,
             track = pb.activeTrack?.let {
                 TrackStatusDto(
@@ -147,15 +228,7 @@ class DeviceTelemetryBuilder(
             activeScheduleName = pb.activeScheduleName,
             queueIndex = pb.queueIndex,
             queueTotal = pb.queueTotal,
-            queue = pb.queue.map {
-                QueueItemDto(
-                    trackId = it.trackId,
-                    title = it.title,
-                    speed = it.speed,
-                    stepOrder = it.stepOrder,
-                    durationMs = it.durationMs
-                )
-            },
+            queue = if (shouldOmitQueue) emptyList() else fullQueue,
             sleepTimerEndAtMs = pb.sleepTimerEndAtMs,
             sleepTimerStopAfterTrack = pb.sleepTimerStopAfterTrack,
             softStopPendingFinish = pb.softStopPendingFinish,
@@ -204,7 +277,7 @@ class DeviceTelemetryBuilder(
             todayTotalSeconds = todaySummary.totalSeconds,
             todayUnassignedSeconds = todaySummary.unassignedSeconds,
             deviceEnv = environment.env.name,
-            deviceNetworkLabel = environment.label,
+                deviceNetworkLabel = environment.label,
             currentWifiSsid = environment.currentWifiSsid,
             currentSubnet = environment.currentSubnet,
             isHomeNetworkConfigured = environment.isHomeNetworkConfigured,
@@ -214,7 +287,12 @@ class DeviceTelemetryBuilder(
             tempPauseUntilMs = pb.tempPauseResumeAtMs,
             tempPauseMinutes = pb.tempPauseMinutes.takeIf {
                 pb.tempPauseResumeAtMs != null && it > 0
-            }
+            },
+            tsMs = nowMs,
+            rev = statusRev.incrementAndGet(),
+            bootId = bootId,
+            queueHash = queueHash,
+            queueUnchanged = shouldOmitQueue
         )
     }
 
@@ -230,14 +308,18 @@ class DeviceTelemetryBuilder(
         val slots = db.scheduleSlotDao().getAll()
         val stepsBySlot = db.scheduleStepDao().getAll().groupBy { it.slotId }
         val strategyStatesByPlan = db.strategyStateDao().getAll().associateBy { it.scheduleItemId }
+        val allFolders = db.folderDao().getAllFolders()
+        val folderBySourceAndPath = allFolders.associateBy {
+            com.xunting.data.model.LibrarySource.normalize(it.source) to it.relativePath.trim('/')
+        }
+        val tracksCacheByFolderAndSource = HashMap<Pair<Long, String>, List<com.xunting.data.db.TrackEntity>>()
         val plans = db.listeningPlanDao().getAll().map { plan ->
             val planSource = com.xunting.data.model.LibrarySource.normalize(plan.source)
-            val folder = db.folderDao().getBySourceAndRelativePath(
-                planSource,
-                plan.sourceUri.trim('/')
-            )
+            val folder = folderBySourceAndPath[planSource to plan.sourceUri.trim('/')]
             val folderTracks = folder?.let { f ->
-                db.trackDao().getByFolderAndSource(f.id, planSource)
+                tracksCacheByFolderAndSource.getOrPut(f.id to planSource) {
+                    db.trackDao().getByFolderAndSource(f.id, planSource)
+                }
             } ?: emptyList()
             val totalTrackCount = com.xunting.domain.compiler.PlanTrackSelection.playable(folderTracks).size
             val selectedTracks = folder?.let {
@@ -301,7 +383,6 @@ class DeviceTelemetryBuilder(
             dayOfWeekBit = com.xunting.domain.schedule.ScheduleModeResolver.dayOfWeekBit(java.time.LocalDate.now())
         )
 
-        val allFolders = db.folderDao().getAllFolders()
         val localFolderIds = db.trackDao().getFolderIdsWithLocalFiles().toSet()
         val playableAlbumIds = allFolders
             .filter { it.isAlbum == 1 && it.id in localFolderIds }
@@ -359,7 +440,10 @@ class DeviceTelemetryBuilder(
             },
             activeModeToday = activeMode?.name,
             nextAlarmAt = next?.triggerAt?.toString(),
-            customModeName = customModeName
+            customModeName = customModeName,
+            tsMs = System.currentTimeMillis(),
+            rev = scheduleRev.incrementAndGet(),
+            bootId = bootId
         )
     }
 

@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v224',
+    webShellVersion: 'v225',
     tab: (() => {
       try {
         const saved = sessionStorage.getItem('xunting_active_tab');
@@ -21,6 +21,23 @@ function xuntingApp() {
     deviceOnline: false,
     transport: null,
     _initialized: false,
+    // 远控响应提速与防回弹状态（bootId + 单调 rev、SWR 缓存、乐观保护窗、写后 2s 兜底）
+    _statusVer: { bootId: '', rev: 0, tsMs: 0 },
+    _scheduleVer: { bootId: '', rev: 0, tsMs: 0 },
+    _lastScheduleAtMs: 0,
+    _lastQueueHash: '',
+    _queueSyncInFlight: false,
+    _lastQueueSyncAtMs: 0,
+    _optimisticGuards: {},
+    _scheduleFallbackTimer: null,
+    _scheduleFallbackBaseRev: 0,
+    _lastDownloadsFetchAtMs: 0,
+    _localDirCache: {},
+    _cloudDirCache: {},
+    _svgCache: {},
+    statsByRole: {},
+    dayLogsCache: {},
+    _dayLogsSeq: 0,
     // 首屏缓存秒渲染 / 模式切换过渡遮罩 / 启动兜底状态
     appBooting: true,
     cacheHydrated: false,
@@ -418,19 +435,13 @@ function xuntingApp() {
           Promise.resolve(this.transport.sendCommand('GET_STATUS', null))
             .then((snap) => {
               if (snap && typeof snap === 'object') {
-                this.status = Object.assign({}, this.status, snap);
-                if (!Array.isArray(this.status.roles)) this.status.roles = [];
-                if (!this.status.todayRoleMinutes || typeof this.status.todayRoleMinutes !== 'object' || Array.isArray(this.status.todayRoleMinutes)) {
-                  this.status.todayRoleMinutes = {};
-                }
-                this.ensureStatsRoleFilterValid();
-                this.saveStatusCacheThrottled();
+                this.applyStatusSnapshot(snap);
               }
             })
             .catch(() => {});
         }
       } catch (_) {}
-      this._loadCurrentTabData();
+      this._loadCurrentTabData(true);
     },
 
     // ==================== 标签页恢复 / 首屏缓存 / 顶栏高度 / 模式切换过渡 ====================
@@ -448,16 +459,193 @@ function xuntingApp() {
       } catch (_) {}
     },
 
-    _loadCurrentTabData() {
+    _loadCurrentTabData(force = false) {
+      const now = Date.now();
       if (this.tab === 'library') {
-        if (this.libSource === 'cloud') this.loadCloudDir(this.cloudPath || '/');
-        else this.loadLocalDir(this.currentParentId);
-        this.refreshDownloads();
+        if (this.libSource === 'cloud') this.loadCloudDir(this.cloudPath || '/', !force, false, { useCache: !force });
+        else this.loadLocalDir(this.currentParentId, undefined, { force, useCache: !force });
+        if (force || this.hasActiveDownloadTasks() || (now - (this._lastDownloadsFetchAtMs || 0) >= 10000)) {
+          this.refreshDownloads();
+        }
       } else if (this.tab === 'stats') {
-        this.refreshStats();
+        this.ensureStatsRoleFilterValid();
+        const curFilter = String(this.statsRoleFilter || 'ALL');
+        const cached = this.statsByRole && this.statsByRole[curFilter];
+        const fresh = !!(cached && (now - (cached._fetchedAtMs || 0) < 15000));
+        if (cached && this._statsAppliedFilter !== curFilter) {
+          this._applyCachedRoleBundle(curFilter, cached);
+        }
+        if (force || !fresh) this.refreshStats();
       } else if (this.tab === 'schedules') {
-        this.loadScheduleState();
+        const hasLoaded = this._lastScheduleAtMs > 0;
+        const fresh = hasLoaded && (now - this._lastScheduleAtMs < 60000);
+        if (force || !fresh) this.loadScheduleState();
       }
+    },
+
+    // ==================== 乐观保护窗、单调版本防回弹与局部就地更新 ====================
+
+    setOptimisticGuard(field, expectedValue, ttlMs = 2500) {
+      if (!this._optimisticGuards) this._optimisticGuards = {};
+      this._optimisticGuards[field] = {
+        value: expectedValue,
+        untilMs: Date.now() + ttlMs
+      };
+    },
+
+    clearOptimisticGuard(field) {
+      if (this._optimisticGuards && this._optimisticGuards[field]) {
+        delete this._optimisticGuards[field];
+      }
+    },
+
+    _checkOptimisticGuard(field, incomingValue) {
+      const g = this._optimisticGuards && this._optimisticGuards[field];
+      if (!g) return { blocked: false };
+      if (Date.now() > g.untilMs || incomingValue === g.value) {
+        delete this._optimisticGuards[field];
+        return { blocked: false };
+      }
+      return { blocked: true, value: g.value };
+    },
+
+    _evaluateIncomingVersion(channel, incoming) {
+      if (!incoming || typeof incoming !== 'object') return { accept: false, reset: false };
+      const hasMeta = Number(incoming.rev) > 0 || Number(incoming.tsMs) > 0 || Boolean(incoming.bootId);
+      if (!hasMeta) return { accept: true, reset: false };
+      const api = typeof window !== 'undefined' && window.XuntingTransport;
+      const evaluate = api && typeof api.evaluateMonotonicVersion === 'function'
+        ? api.evaluateMonotonicVersion
+        : null;
+      const stateKey = channel === 'schedules' ? '_scheduleVer' : '_statusVer';
+      const curState = this[stateKey] || { bootId: '', rev: 0, tsMs: 0 };
+      if (!evaluate) return { accept: true, reset: false };
+      const ver = evaluate(curState, incoming);
+      if (!ver.accept) return ver;
+      if (ver.reset) {
+        this._statusVer = { bootId: ver.bootId, rev: channel === 'status' ? ver.rev : 0, tsMs: channel === 'status' ? ver.tsMs : 0 };
+        this._scheduleVer = { bootId: ver.bootId, rev: channel === 'schedules' ? ver.rev : 0, tsMs: channel === 'schedules' ? ver.tsMs : 0 };
+        this._lastQueueHash = '';
+        this._optimisticGuards = {};
+      } else {
+        this[stateKey] = { bootId: ver.bootId, rev: ver.rev, tsMs: ver.tsMs };
+      }
+      return ver;
+    },
+
+    _ensureFullQueueFromDevice() {
+      const now = Date.now();
+      if (this._queueSyncInFlight || (now - (this._lastQueueSyncAtMs || 0) < 2000)) return;
+      if (!this.transport || typeof this.transport.sendCommand !== 'function') return;
+      this._queueSyncInFlight = true;
+      this._lastQueueSyncAtMs = now;
+      Promise.resolve(this.transport.sendCommand('GET_STATUS', null))
+        .then((snap) => {
+          if (snap && typeof snap === 'object') {
+            this.applyStatusSnapshot(snap);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          this._queueSyncInFlight = false;
+        });
+    },
+
+    _clearScheduleFallbackTimer() {
+      if (this._scheduleFallbackTimer) {
+        clearTimeout(this._scheduleFallbackTimer);
+        this._scheduleFallbackTimer = null;
+      }
+    },
+
+    _schedulePostWriteFallback(baselineRev) {
+      this._clearScheduleFallbackTimer();
+      this._scheduleFallbackBaseRev = Number(baselineRev != null ? baselineRev : ((this._scheduleVer && this._scheduleVer.rev) || 0));
+      this._scheduleFallbackTimer = setTimeout(() => {
+        this._scheduleFallbackTimer = null;
+        const curRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
+        if (curRev <= this._scheduleFallbackBaseRev) {
+          this.loadScheduleState();
+        }
+      }, 2000);
+    },
+
+    applyStatusSnapshot(snapshot) {
+      if (!snapshot || typeof snapshot !== 'object') return false;
+      const ver = this._evaluateIncomingVersion('status', snapshot);
+      if (!ver.accept) return false;
+
+      if (!this.status || typeof this.status !== 'object') {
+        this.status = {};
+      }
+      const nextPatch = Object.assign({}, snapshot);
+      // 队列瘦身与 Retained 空队列防坑兜底
+      if (nextPatch.queueUnchanged === true) {
+        delete nextPatch.queue;
+        const localEmpty = !Array.isArray(this.status.queue) || this.status.queue.length === 0;
+        const hasRemoteQueue = Number(nextPatch.queueTotal || 0) > 0;
+        const hashMismatch = Boolean(nextPatch.queueHash && nextPatch.queueHash !== this._lastQueueHash);
+        if (hasRemoteQueue && (localEmpty || hashMismatch)) {
+          this._ensureFullQueueFromDevice();
+        }
+      } else if (Array.isArray(nextPatch.queue)) {
+        this._lastQueueHash = String(nextPatch.queueHash || '');
+      }
+
+      // 乐观更新保护窗：避免迟到旧包拽回刚操作的开关/滑块
+      if ('playing' in nextPatch) {
+        const g = this._checkOptimisticGuard('playing', !!nextPatch.playing);
+        if (g.blocked) nextPatch.playing = g.value;
+      }
+      if ('speed' in nextPatch) {
+        const g = this._checkOptimisticGuard('speed', Number(nextPatch.speed));
+        if (g.blocked) nextPatch.speed = g.value;
+      }
+      if (nextPatch.volume && typeof nextPatch.volume === 'object' && 'current' in nextPatch.volume) {
+        const g = this._checkOptimisticGuard('volume.current', Number(nextPatch.volume.current));
+        if (g.blocked) {
+          nextPatch.volume = Object.assign({}, nextPatch.volume, { current: g.value });
+        }
+      }
+      if (nextPatch.settings && typeof nextPatch.settings === 'object' && 'loudnessNorm' in nextPatch.settings) {
+        const g = this._checkOptimisticGuard('settings.loudnessNorm', !!nextPatch.settings.loudnessNorm);
+        if (g.blocked) {
+          nextPatch.settings = Object.assign({}, nextPatch.settings, { loudnessNorm: g.value });
+        }
+      }
+      if (nextPatch.settings && typeof nextPatch.settings === 'object' && 'cacheLimitMb' in nextPatch.settings) {
+        const g = this._checkOptimisticGuard('settings.cacheLimitMb', Number(nextPatch.settings.cacheLimitMb));
+        if (g.blocked) {
+          nextPatch.settings = Object.assign({}, nextPatch.settings, { cacheLimitMb: g.value });
+        }
+      }
+      if (nextPatch.track && typeof nextPatch.track === 'object' && 'posMs' in nextPatch.track) {
+        const g = this._checkOptimisticGuard('track.posMs', Number(nextPatch.track.posMs));
+        if (g.blocked) {
+          nextPatch.track = Object.assign({}, nextPatch.track, { posMs: g.value });
+        }
+      }
+
+      // 就地浅比较更新子字段，保留 this.status 顶层引用减少 Alpine 无谓重算
+      const keys = Object.keys(nextPatch);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const v = nextPatch[k];
+        if (this.status[k] !== v) {
+          this.status[k] = v;
+        }
+      }
+      if (!Array.isArray(this.status.roles)) this.status.roles = [];
+      if (!this.status.todayRoleMinutes || typeof this.status.todayRoleMinutes !== 'object' || Array.isArray(this.status.todayRoleMinutes)) {
+        this.status.todayRoleMinutes = {};
+      }
+      this.ensureStatsRoleFilterValid();
+      if (typeof snapshot.customModeName === 'string') {
+        this.customModeName = snapshot.customModeName.trim().slice(0, 8) || '自定义';
+        if (this.scheduleState) this.scheduleState.customModeName = this.customModeName;
+      }
+      this.saveStatusCacheThrottled();
+      return true;
     },
 
     _readJsonStorage(key) {
@@ -889,8 +1077,11 @@ function xuntingApp() {
         this.refreshVisibleState();
       };
       document.addEventListener('visibilitychange', this._onVisibilityChange);
-      // 定时停止 / 临时暂停倒计时用的本地时钟（仅本地走秒，不额外发请求）
+      // 定时停止 / 临时暂停倒计时用的本地时钟（仅存在活跃倒计时时更新，平时零唤醒）
       setInterval(() => {
+        const hasTempPause = Number((this.status && this.status.tempPauseUntilMs) || 0) > 0;
+        const hasSleepTimer = Number((this.status && this.status.sleepTimerEndAtMs) || 0) > 0;
+        if (!hasTempPause && !hasSleepTimer) return;
         this.nowMs = Date.now();
         this._resyncTempPauseExpiryOnce();
       }, 1000);
@@ -967,8 +1158,7 @@ function xuntingApp() {
       // 页面初始化完成显式置顶，避免浏览器滚动偏移带回刷新前位置
       try { window.scrollTo(0, 0); } catch (_) {}
       if (this.$nextTick) this.$nextTick(() => { try { window.scrollTo(0, 0); } catch (_) {} });
-      // 按需加载刷新后恢复标签页对应的数据
-      setTimeout(() => this._loadCurrentTabData(), 1500);
+      // 仅当尚未启动连接（未配对）时跳过；已启动连接由 onConnState('connected') 统一按需拉取，消除启动多重叠加请求
     },
 
     startTransport() {
@@ -1003,15 +1193,15 @@ function xuntingApp() {
           if (phase === 'connected') {
             this.pairingCheckError = '';
             setTimeout(() => {
-              this.refreshStats();
-              if (this.tab === 'library') {
-                if (this.libSource === 'cloud') this.loadCloudDir(this.cloudPath || '/');
-                else this.loadLocalDir(this.currentParentId);
-                this.refreshDownloads();
-              } else if (this.tab === 'schedules') {
-                this.loadScheduleState();
+              this._loadCurrentTabData(false);
+              if (this.tab !== 'stats') {
+                const curFilter = String(this.statsRoleFilter || 'ALL');
+                const cached = this.statsByRole && this.statsByRole[curFilter];
+                if (!cached || Date.now() - (cached._fetchedAtMs || 0) > 30000) {
+                  this.refreshStats();
+                }
               }
-            }, 500);
+            }, 300);
           }
           if (phase === 'auth_error' || phase === 'key_error') {
             this.deviceOnline = false;
@@ -1031,50 +1221,39 @@ function xuntingApp() {
           this.deviceOnline = !!(payload && payload.online);
         },
         onStatus: (snapshot) => {
-          if (snapshot) {
-            this.status = Object.assign({}, this.status, snapshot);
-            if (!Array.isArray(this.status.roles)) this.status.roles = [];
-            if (!this.status.todayRoleMinutes || typeof this.status.todayRoleMinutes !== 'object' || Array.isArray(this.status.todayRoleMinutes)) {
-              this.status.todayRoleMinutes = {};
+          if (!snapshot) return;
+          if (!this.applyStatusSnapshot(snapshot)) return;
+          // 自动记忆播放端上报的最新局域网直连地址（路由器重分配 IP 后自动更新）
+          const reportedLan = snapshot.health && (snapshot.health.lanUrl || snapshot.health.localWebUrl);
+          if (reportedLan && String(reportedLan).trim()) {
+            const savedLan = window.XuntingTransport.saveLanUrl(reportedLan);
+            if (savedLan) {
+              this.savedLanUrl = savedLan;
+              this.pairForm.lan = savedLan;
             }
-            this.ensureStatsRoleFilterValid();
-            if (typeof snapshot.customModeName === 'string') {
-              this.customModeName = snapshot.customModeName.trim().slice(0, 8) || '自定义';
-              if (this.scheduleState) this.scheduleState.customModeName = this.customModeName;
-            }
-            // 自动记忆播放端上报的最新局域网直连地址（路由器重分配 IP 后自动更新）
-            const reportedLan = snapshot.health && (snapshot.health.lanUrl || snapshot.health.localWebUrl);
-            if (reportedLan && String(reportedLan).trim()) {
-              const savedLan = window.XuntingTransport.saveLanUrl(reportedLan);
-              if (savedLan) {
-                this.savedLanUrl = savedLan;
-                this.pairForm.lan = savedLan;
-              }
-            }
-            // 局域网直连模式下，播放端经状态推送实时同步当前生效的公网地址（手动填写 > 内置默认）：
-            // 在播放端改过公网地址后无需刷新页面，「切回外出」也始终指向最新公网页，不会停留在局域网页。
-            // 配对表单展开期间不同步，避免覆盖用户正在手动填写的地址
-            const reportedRemote = snapshot.health && snapshot.health.remoteUrl;
-            if (this.transportMode === 'LOCAL' && reportedRemote && String(reportedRemote).trim() &&
-                !this.pairingFormExpanded && !this.pairingOpen) {
-              this.applyReportedRemoteUrl(reportedRemote);
-            }
-            // 仅更新全局每日目标；绝不覆盖当前角色筛选态下的角色目标分母
-            const settingsSnap = snapshot.settings || {};
-            const rawGlobal = settingsSnap.globalDailyTargetMinutes != null
-              ? settingsSnap.globalDailyTargetMinutes
-              : settingsSnap.dailyTargetMinutes;
-            const serverGlobalTarget = Number(rawGlobal);
-            if (Number.isFinite(serverGlobalTarget) && serverGlobalTarget >= 5 && serverGlobalTarget <= 600 && !this.pending.saveGoal) {
-              this.setGlobalDailyTarget(Math.round(serverGlobalTarget));
-            }
-            if (!this.deviceOnline && this.transportMode === 'LOCAL') {
-              this.deviceOnline = true;
-            }
-            this.saveStatusCacheThrottled();
-            this.finishBoot();
-            this._finishModeSwitchingIfRestored();
           }
+          // 局域网直连模式下，播放端经状态推送实时同步当前生效的公网地址（手动填写 > 内置默认）：
+          // 在播放端改过公网地址后无需刷新页面，「切回外出」也始终指向最新公网页，不会停留在局域网页。
+          // 配对表单展开期间不同步，避免覆盖用户正在手动填写的地址
+          const reportedRemote = snapshot.health && snapshot.health.remoteUrl;
+          if (this.transportMode === 'LOCAL' && reportedRemote && String(reportedRemote).trim() &&
+              !this.pairingFormExpanded && !this.pairingOpen) {
+            this.applyReportedRemoteUrl(reportedRemote);
+          }
+          // 仅更新全局每日目标；绝不覆盖当前角色筛选态下的角色目标分母
+          const settingsSnap = snapshot.settings || {};
+          const rawGlobal = settingsSnap.globalDailyTargetMinutes != null
+            ? settingsSnap.globalDailyTargetMinutes
+            : settingsSnap.dailyTargetMinutes;
+          const serverGlobalTarget = Number(rawGlobal);
+          if (Number.isFinite(serverGlobalTarget) && serverGlobalTarget >= 5 && serverGlobalTarget <= 600 && !this.pending.saveGoal) {
+            this.setGlobalDailyTarget(Math.round(serverGlobalTarget));
+          }
+          if (!this.deviceOnline && this.transportMode === 'LOCAL') {
+            this.deviceOnline = true;
+          }
+          this.finishBoot();
+          this._finishModeSwitchingIfRestored();
         },
         onSchedules: (snapshot) => {
           this.applyScheduleSnapshot(snapshot, true);
@@ -1093,9 +1272,8 @@ function xuntingApp() {
       if (this.transportMode === 'LOCAL') {
         // 立即通过受保护指令验证 PIN；/api/info 200 与 SSE onopen 仅代表设备可达，不得直接点亮绿灯
         this.loadScheduleState();
-      } else {
-        setTimeout(() => this.loadScheduleState(), 1500);
       }
+      // MQTT 模式依赖 broker Retained schedules 推送，不再额外盲等 1.5s 强拉 GET_SCHEDULE_STATE
     },
 
     toast(msg) {
@@ -1213,8 +1391,13 @@ function xuntingApp() {
     openRoleTodayStats(role) {
       if (!role) return;
       const id = String(role.id == null ? '' : role.id).trim();
+      // 先设角色筛选并尝试本地缓存秒展，再切 Tab，彻底消除首页点孩子发双倍 GET_STATS
+      if (id && this.isMultiRoleEnabled() && this.roleById(id)) {
+        this.statsRoleFilter = id;
+        const cached = this.statsByRole && this.statsByRole[id];
+        if (cached) this._applyCachedRoleBundle(id, cached);
+      }
       this.switchTab('stats');
-      if (id) this.selectStatsRoleFilter(id);
     },
 
     stepRoleBadges(step) {
@@ -1589,7 +1772,7 @@ function xuntingApp() {
         // 后台静默拉取一次最新快照，失败不影响已合并结果
         if (this.transport && typeof this.transport.sendCommand === 'function') {
           this.transport.sendCommand('GET_STATUS', null)
-            .then((snap) => { if (snap) this.status = Object.assign({}, this.status, snap); })
+            .then((snap) => { if (snap) this.applyStatusSnapshot(snap); })
             .catch(() => {});
         }
         return patch;
@@ -1945,6 +2128,13 @@ function xuntingApp() {
      */
     applyScheduleSnapshot(d, fromPush) {
       if (!d) return;
+      const ver = this._evaluateIncomingVersion('schedules', d);
+      if (!ver.accept) return;
+      const curRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
+      this._lastScheduleAtMs = Date.now();
+      if (this._scheduleFallbackTimer && (fromPush || curRev > (this._scheduleFallbackBaseRev || 0))) {
+        this._clearScheduleFallbackTimer();
+      }
       d.plans = d.plans || [];
       d.slots = d.slots || [];
       d.folders = d.folders || [];
@@ -2138,13 +2328,14 @@ function xuntingApp() {
     },
 
     async saveEbbinghausParams(p) {
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       const base = this.parsePlanModeRaw(p.modeParamsJson);
       base.dailyNew = Math.max(1, Number(p.ebDailyNewInput) || 1);
       base.intervals = this.parseIntervalsInput(p.ebIntervalsInput);
       base.reviewRepeat = Math.max(1, Number(p.ebReviewRepeatInput) || 1);
       base.newRepeat = Math.max(1, Number(p.ebNewRepeatInput) || 1);
       await this.cmd('UPSERT_PLAN', { id: p.id, modeParamsJson: JSON.stringify(base) });
-      await this.loadScheduleState();
+      if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
     },
 
     isSchedulePaused() { return !!this.scheduleState.control.isPaused; },
@@ -2169,11 +2360,22 @@ function xuntingApp() {
     async setSchedulePaused(paused, seconds) {
       if (this.pending.schedulePause) return;
       this.pending.schedulePause = true;
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
+      const ctrl = this.scheduleState.control || (this.scheduleState.control = {});
+      const prevPaused = !!ctrl.isPaused;
+      const prevUntil = ctrl.pausedUntilEpochSec;
+      const until = paused && Number(seconds) > 0 ? Math.floor(Date.now() / 1000) + Number(seconds) : null;
+      // 乐观更新
+      ctrl.isPaused = !!paused;
+      ctrl.pausedUntilEpochSec = until;
       try {
-        const until = paused && Number(seconds) > 0 ? Math.floor(Date.now() / 1000) + Number(seconds) : null;
         await this.cmd('SET_SCHEDULE_PAUSED', { isPaused: paused, pausedUntilEpochSec: until });
-        if (this.lastCmdError) return;
-        await this.loadScheduleState();
+        if (this.lastCmdError) {
+          ctrl.isPaused = prevPaused;
+          ctrl.pausedUntilEpochSec = prevUntil;
+          return;
+        }
+        this._schedulePostWriteFallback(baseRev);
         this.toast(paused ? '已暂停排课' : '已恢复排课');
       } finally {
         this.pending.schedulePause = false;
@@ -2289,11 +2491,19 @@ function xuntingApp() {
     async toggleLongHoliday() {
       if (this.pending.longHoliday) return;
       this.pending.longHoliday = true;
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
+      const ctrl = this.scheduleState.control || (this.scheduleState.control = {});
+      const prev = !!ctrl.isLongHoliday;
+      const next = !prev;
+      // 乐观更新
+      ctrl.isLongHoliday = next;
       try {
-        const next = !this.scheduleState.control.isLongHoliday;
         await this.cmd('SET_LONG_HOLIDAY', { enabled: next });
-        if (this.lastCmdError) return;
-        await this.loadScheduleState();
+        if (this.lastCmdError) {
+          ctrl.isLongHoliday = prev;
+          return;
+        }
+        this._schedulePostWriteFallback(baseRev);
         this.toast(next ? '已开启长假期模式' : '已关闭长假期模式');
       } finally {
         this.pending.longHoliday = false;
@@ -2329,9 +2539,11 @@ function xuntingApp() {
     async toggleWeekday(i) {
       if (this.pending.weekday) return;
       if (!this.isWeeklyMode(this.schedMode)) return;
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       const mode = this.schedMode;
       const bit = 1 << i;
       const wd = this.scheduleState.weekdays || (this.scheduleState.weekdays = {});
+      const prevSnapshot = Object.assign({}, wd);
       const wasActive = ((wd[mode] || 0) & bit) !== 0;
       this.pending.weekday = true;
       try {
@@ -2344,7 +2556,11 @@ function xuntingApp() {
         wd[mode] = (wasActive ? ((wd[mode] || 0) & ~bit) : ((wd[mode] || 0) | bit)) & 127;
         const mask = wd[mode];
         await this.cmd('SET_WEEKDAYS', { mode, mask });
-        await this.loadScheduleState();
+        if (this.lastCmdError) {
+          this.scheduleState.weekdays = prevSnapshot;
+          return;
+        }
+        this._schedulePostWriteFallback(baseRev);
       } finally {
         this.pending.weekday = false;
       }
@@ -2363,6 +2579,7 @@ function xuntingApp() {
       if (this.pending.saveCustomName) return;
       const name = String(this.customRenameDraft == null ? '' : this.customRenameDraft).trim().slice(0, 8) || '自定义';
       this.pending.saveCustomName = true;
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       try {
         const res = await this.cmd('SET_CUSTOM_MODE_NAME', { name });
         if (this.lastCmdError) return;
@@ -2372,7 +2589,7 @@ function xuntingApp() {
         if (this.status) this.status.customModeName = saved;
         this.customRenameOpen = false;
         this.toast('已重命名为 ' + saved);
-        await this.loadScheduleState();
+        this._schedulePostWriteFallback(baseRev);
       } finally {
         this.pending.saveCustomName = false;
       }
@@ -2853,10 +3070,11 @@ function xuntingApp() {
         mergedParams.newRepeat = Math.max(1, Number(d.ebNewRepeatInput) || 1);
       }
       payload.modeParamsJson = JSON.stringify(mergedParams);
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       await this.runCmd('savePlan', 'UPSERT_PLAN', payload, { success: '计划已保存' });
       if (this.lastCmdError) return;
       this.closePlanEditor();
-      await this.loadScheduleState();
+      this._schedulePostWriteFallback(baseRev);
     },
 
     openActionMenu(title, items) {
@@ -2875,6 +3093,7 @@ function xuntingApp() {
         this.toast('请先选择触发时间');
         return;
       }
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       const res = await this.cmd('UPSERT_SLOT', {
         mode: this.schedMode,
         startTime: this.newSlotTime,
@@ -2882,7 +3101,7 @@ function xuntingApp() {
       });
       if (res) {
         this.newSlotLabel = '';
-        await this.loadScheduleState();
+        this._schedulePostWriteFallback(baseRev);
         this.toast('时间槽已添加');
       }
     },
@@ -2983,14 +3202,18 @@ function xuntingApp() {
     async toggleSlotEnabled(slot, enabled) {
       const key = 'slotEnabled_' + slot.id;
       if (this.pending[key]) return;
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
+      const prev = !!slot.enabled;
+      // 乐观更新开关态，失败自动回滚
+      slot.enabled = !!enabled;
       this.pending[key] = true;
       try {
         await this.cmd('SET_SLOT_ENABLED', { slotId: slot.id, enabled: enabled });
         if (this.lastCmdError) {
-          await this.loadScheduleState();
+          slot.enabled = prev;
           return;
         }
-        await this.loadScheduleState();
+        this._schedulePostWriteFallback(baseRev);
         this.toast(enabled ? '时间槽已启用' : '时间槽已停用');
       } finally {
         this.pending[key] = false;
@@ -3044,6 +3267,7 @@ function xuntingApp() {
           const n = Number(v);
           return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : null;
         };
+        const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
         await this.cmd('UPSERT_SLOT', {
           id: d.id,
           mode: d.mode,
@@ -3054,7 +3278,7 @@ function xuntingApp() {
         });
         if (this.lastCmdError) return;
         this.slotEditOpen = false;
-        await this.loadScheduleState();
+        this._schedulePostWriteFallback(baseRev);
         this.toast('时间槽已更新');
       } finally {
         this.pending.saveSlot = false;
@@ -3066,10 +3290,11 @@ function xuntingApp() {
       if (this.pending[key]) return;
       if (!confirm('删除时间槽 ' + slot.startTime + ' 及其步骤？')) return;
       this.pending[key] = true;
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       try {
         await this.cmd('DELETE_SLOT', { slotId: slot.id });
         if (this.lastCmdError) return;
-        await this.loadScheduleState();
+        this._schedulePostWriteFallback(baseRev);
         this.toast('时间槽已删除');
       } finally {
         this.pending[key] = false;
@@ -3085,6 +3310,7 @@ function xuntingApp() {
         (s) => s.mode === mode && s.startTime === slot.startTime
       );
       if (conflict && !confirm('目标模式已有 ' + slot.startTime + ' 时段，是否覆盖？')) return;
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       this.copySlotTarget = null;
       await this.cmd('COPY_SLOT', {
         slotId: slot.id,
@@ -3092,7 +3318,7 @@ function xuntingApp() {
         overwrite: conflict
       });
       if (this.lastCmdError) return;
-      await this.loadScheduleState();
+      this._schedulePostWriteFallback(baseRev);
       this.toast('已复制到 ' + this.modeLabel(mode));
     },
 
@@ -3297,9 +3523,10 @@ function xuntingApp() {
           this.toast('清空失败：' + (res.error || '服务端拒绝'));
           return;
         }
+        const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
         const deleted = Number(res && res.deletedSlots != null ? res.deletedSlots : 0);
         this.clearModeOpen = false;
-        await this.loadScheduleState();
+        this._schedulePostWriteFallback(baseRev);
         this.toast(deleted > 0
           ? ('已清空' + this.modeLabel(mode) + '：删除 ' + deleted + ' 个时间槽')
           : (this.modeLabel(mode) + '没有时间槽'));
@@ -3341,10 +3568,11 @@ function xuntingApp() {
           this.toast('删除失败：' + (res.error || '服务端拒绝'));
           return;
         }
+        const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
         const deleted = Number(res && res.deletedSlots != null ? res.deletedSlots : slotIds.length);
         this.batchDeleteOpen = false;
         this.exitSelectionMode();
-        await this.loadScheduleState();
+        this._schedulePostWriteFallback(baseRev);
         this.toast('已删除 ' + deleted + ' 个时间槽');
       } finally {
         this.pending.batchDelete = false;
@@ -3532,9 +3760,10 @@ function xuntingApp() {
         if (replacedSlots > 0) parts.push('替换 ' + replacedSlots + ' 个');
         if (appendedSlots > 0) parts.push('追加 ' + appendedSlots + ' 个');
         if (skippedSlots > 0) parts.push('跳过 ' + skippedSlots + ' 个');
+        const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
         this.closeBulkCopyDialog();
         if (wasSelection) this.exitSelectionMode();
-        await this.loadScheduleState();
+        this._schedulePostWriteFallback(baseRev);
         this.toast(parts.length > 0
           ? ('已复制排课：' + parts.join('，') + '（共 ' + copiedSteps + ' 个步骤）')
           : ('已复制排课，无变化（共 ' + copiedSteps + ' 个步骤）'));
@@ -3800,11 +4029,12 @@ function xuntingApp() {
         if (this.isMultiRoleEnabled() || d.roleIdsTouched) {
           payload.roleIds = this.normalizeRoleIds(d.roleIds);
         }
+        const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
         await this.cmd('UPSERT_STEP', payload);
         if (this.lastCmdError) return;
         this.stepEditOpen = false;
         this.stepPreview = null;
-        await this.loadScheduleState();
+        this._schedulePostWriteFallback(baseRev);
         this.toast(isCreate ? '已添加播放步骤' : '步骤参数已保存');
       } finally {
         this.pending.saveStep = false;
@@ -3831,8 +4061,9 @@ function xuntingApp() {
       if (this.isMultiRoleEnabled() && Array.isArray(step.roleIds)) {
         payload.roleIds = this.normalizeRoleIds(step.roleIds);
       }
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       await this.cmd('UPSERT_STEP', payload);
-      await this.loadScheduleState();
+      if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
     },
 
     async deleteStep(step) {
@@ -3840,10 +4071,11 @@ function xuntingApp() {
       if (this.pending[key]) return;
       if (!confirm('删除步骤「' + this.planName(step.planId) + '」？')) return;
       this.pending[key] = true;
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       try {
         await this.cmd('DELETE_STEP', { stepId: step.id });
         if (this.lastCmdError) return;
-        await this.loadScheduleState();
+        this._schedulePostWriteFallback(baseRev);
         this.toast('步骤已删除');
       } finally {
         this.pending[key] = false;
@@ -3854,26 +4086,30 @@ function xuntingApp() {
       const key = 'moveStep_' + step.id;
       if (this.pending[key]) return;
       this.pending[key] = true;
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       try {
         await this.cmd('MOVE_STEP', { stepId: step.id, up: up });
-        await this.loadScheduleState();
+        if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
       } finally {
         this.pending[key] = false;
       }
     },
 
     async setPlanMode(p, mode) {
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       await this.cmd('UPSERT_PLAN', { id: p.id, playMode: mode });
-      await this.loadScheduleState();
+      if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
     },
 
     async setPlanAdvance(p, windowAdvance) {
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       p.windowAdvance = windowAdvance;
       await this.cmd('UPSERT_PLAN', { id: p.id, windowAdvance: windowAdvance });
-      await this.loadScheduleState();
+      if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
     },
 
     async savePlan(p) {
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       await this.cmd('UPSERT_PLAN', {
         id: p.id,
         windowSize: Math.max(1, Number(p.windowSize) || 1),
@@ -3885,13 +4121,14 @@ function xuntingApp() {
         cursorIndex: Math.max(0, (Number(p.cursorInput) || 1) - 1),
         ebbinghausDayIndex: Math.max(0, (Number(p.dayInput) || 1) - 1)
       });
-      await this.loadScheduleState();
+      if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
     },
 
     async togglePlanContinueDaily(p, checked) {
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       p.continueDaily = !!checked;
       await this.cmd('UPSERT_PLAN', { id: p.id, continueDaily: !!checked });
-      await this.loadScheduleState();
+      if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
     },
 
     planContentText(p) {
@@ -3921,13 +4158,14 @@ function xuntingApp() {
     },
 
     async savePlanRange(p) {
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       await this.cmd('UPSERT_PLAN', {
         id: p.id,
         targetType: 'TRACK_RANGE',
         rangeStart: Math.max(1, Number(p.rangeStartInput) || 1),
         rangeEnd: Math.max(1, Number(p.rangeEndInput) || Number(p.totalTrackCount) || 1)
       });
-      await this.loadScheduleState();
+      if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
     },
 
     async openTrackPicker(p, selectedIds) {
@@ -3975,6 +4213,7 @@ function xuntingApp() {
         this.toast('已更新点选音频，保存计划后生效');
         return;
       }
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       await this.cmd('UPSERT_PLAN', {
         id: plan.id,
         targetType: 'SPECIFIC_TRACKS',
@@ -3982,7 +4221,7 @@ function xuntingApp() {
       });
       if (this.lastCmdError) return;
       this.planTrackPickerOpen = false;
-      await this.loadScheduleState();
+      this._schedulePostWriteFallback(baseRev);
       this.toast('已保存点选音频（' + ids.length + ' 首）');
     },
 
@@ -3990,9 +4229,10 @@ function xuntingApp() {
       const key = 'advancePlan_' + p.id;
       if (this.pending[key]) return;
       this.pending[key] = true;
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       try {
         await this.cmd('ADVANCE_PLAN', { planId: p.id, delta: delta });
-        await this.loadScheduleState();
+        if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
       } finally {
         this.pending[key] = false;
       }
@@ -4000,9 +4240,10 @@ function xuntingApp() {
 
     async resetEbbinghausProgress(p) {
       if (!confirm('重置学习进度将清零学习日、游标、断点，并清空该计划的艾宾浩斯复习历史。确定继续？')) return;
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       await this.cmd('RESET_EBBINGHAUS_PROGRESS', { planId: p.id });
       if (this.lastCmdError) return;
-      await this.loadScheduleState();
+      this._schedulePostWriteFallback(baseRev);
       this.toast('已重置学习进度');
     },
 
@@ -4022,12 +4263,13 @@ function xuntingApp() {
         : '删除计划「' + p.name + '」？此操作不可恢复。';
       if (!confirm(msg)) return;
       this.pending[key] = true;
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       try {
         await this.cmd('DELETE_PLAN', { planId: p.id });
         if (this.lastCmdError) return;
         if (this.focusPlanId === Number(p.id)) this.focusPlanId = null;
         if (this.planEditPlanId === Number(p.id)) this.closePlanEditor();
-        await this.loadScheduleState();
+        this._schedulePostWriteFallback(baseRev);
         this.toast('已删除计划');
       } finally {
         this.pending[key] = false;
@@ -4191,13 +4433,14 @@ function xuntingApp() {
         this.planSourceChangePlanId = 0;
         this.planSourceChangeStepId = 0;
         this.planFolderPickerOpen = false;
+        const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
         await this.cmd('CHANGE_PLAN_SOURCE', {
           planId: planId,
           stepId: stepId || undefined,
           sourceUri: synced.folderPath,
           source: 'NETDISK'
         });
-        await this.loadScheduleState();
+        if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
         this.toast(stepId ? '已更换当前步骤目录，其他时间槽不受影响' : '已更换目录，进度与内容选择已重置');
         return;
       }
@@ -4267,13 +4510,14 @@ function xuntingApp() {
         this.planSourceChangePlanId = 0;
         this.planSourceChangeStepId = 0;
         this.planFolderPickerOpen = false;
+        const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
         await this.cmd('CHANGE_PLAN_SOURCE', {
           planId: planId,
           stepId: stepId || undefined,
           sourceUri: f.path,
           source: f.source || 'LOCAL'
         });
-        await this.loadScheduleState();
+        if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
         this.toast(stepId ? '已更换当前步骤目录，其他时间槽不受影响' : '已更换目录，进度与内容选择已重置');
         return;
       }
@@ -4312,14 +4556,39 @@ function xuntingApp() {
     async toggleGlobalPause() {
       if (this.pending.globalPause) return;
       this.pending.globalPause = true;
+      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
+      const ctrl = this.scheduleState.control || (this.scheduleState.control = {});
+      const paused = !!ctrl.isPaused;
+      ctrl.isPaused = !paused;
       try {
-        const paused = this.isGloballyPaused();
         await this.cmd('SET_SCHEDULE_PAUSED', { isPaused: !paused });
-        if (this.lastCmdError) return;
-        await this.loadScheduleState();
+        if (this.lastCmdError) {
+          ctrl.isPaused = paused;
+          return;
+        }
+        this._schedulePostWriteFallback(baseRev);
         this.toast(paused ? '已恢复排课' : '已暂停排课');
       } finally {
         this.pending.globalPause = false;
+      }
+    },
+
+    async togglePlayPause() {
+      const now = Date.now();
+      if (now - (this._lastPlayToggleAtMs || 0) < 180) return;
+      this._lastPlayToggleAtMs = now;
+      if (!this.transport) {
+        this.toast('请先点击顶部「配对状态」完成设备配对');
+        return;
+      }
+      const prev = !!(this.status && this.status.playing);
+      const next = !prev;
+      this.status.playing = next;
+      this.setOptimisticGuard('playing', next, 2500);
+      await this.cmd('PAUSE_RESUME');
+      if (this.lastCmdError) {
+        this.clearOptimisticGuard('playing');
+        this.status.playing = prev;
       }
     },
 
@@ -4540,10 +4809,12 @@ function xuntingApp() {
       const prev = (this.status && this.status.speed != null) ? this.status.speed : 1.0;
       const clamped = this.snapSpeed(val);
       this.status.speed = clamped;
+      this.setOptimisticGuard('speed', clamped, 2500);
       this.speedDraft = null;
       try {
         await this.cmd('SET_SPEED', { speed: clamped });
         if (this.lastCmdError) {
+          this.clearOptimisticGuard('speed');
           if (this.status.speed === clamped) this.status.speed = prev;
           return;
         }
@@ -4595,9 +4866,15 @@ function xuntingApp() {
 
     async onSeekCommit(val) {
       this.seekDragRatio = Number(val);
+      const dur = (this.status.track && this.status.track.durMs) || 0;
+      if (dur > 0 && this.status.track) {
+        const targetPosMs = Math.round(Number(val) * dur);
+        this.status.track.posMs = targetPosMs;
+        this.setOptimisticGuard('track.posMs', targetPosMs, 2500);
+      }
       await this.seekRatio(val);
-      // 等设备状态回推后再交还给实时进度，避免滑块回跳
-      setTimeout(() => { this.seekDragRatio = null; }, 500);
+      // 命令完成后留 800ms 缓冲再释放，避免公网延迟 >500ms 时滑块弹回旧位置
+      setTimeout(() => { this.seekDragRatio = null; }, 800);
     },
 
     // 5 / 10 分钟临时暂停：仅本地 nowMs 倒计时，绝不新增每秒发包
@@ -4663,7 +4940,7 @@ function xuntingApp() {
       try {
         Promise.resolve(this.transport.sendCommand('GET_STATUS', null))
           .then((snap) => {
-            if (snap && typeof snap === 'object') this.status = Object.assign({}, this.status, snap);
+            if (snap && typeof snap === 'object') this.applyStatusSnapshot(snap);
           })
           .catch(() => {});
       } catch (_) {}
@@ -4743,10 +5020,12 @@ function xuntingApp() {
       const prev = Number((this.status.volume && this.status.volume.current) || 0);
       const v = this.snapVolume(val);
       this.status.volume.current = v;
+      this.setOptimisticGuard('volume.current', v, 2500);
       this.volumeDraft = null;
       try {
         await this.cmd('SET_VOLUME', { volume: v });
         if (this.lastCmdError) {
+          this.clearOptimisticGuard('volume.current');
           if (this.status.volume.current === v) this.status.volume.current = prev;
           return;
         }
@@ -4763,9 +5042,11 @@ function xuntingApp() {
       const next = !prev;
       if (!this.status.settings) this.status.settings = {};
       this.status.settings.loudnessNorm = next;
+      this.setOptimisticGuard('settings.loudnessNorm', next, 2500);
       try {
         await this.cmd('UPDATE_SETTINGS', { loudnessNorm: next });
         if (this.lastCmdError) {
+          this.clearOptimisticGuard('settings.loudnessNorm');
           this.status.settings.loudnessNorm = prev;
           return;
         }
@@ -4789,9 +5070,11 @@ function xuntingApp() {
       if (!this.status.settings) this.status.settings = {};
       const prev = this.status.settings.cacheLimitMb;
       this.status.settings.cacheLimitMb = limitMb;
+      this.setOptimisticGuard('settings.cacheLimitMb', limitMb, 2500);
       try {
         await this.cmd('UPDATE_SETTINGS', { cacheLimitMb: limitMb });
         if (this.lastCmdError) {
+          this.clearOptimisticGuard('settings.cacheLimitMb');
           this.status.settings.cacheLimitMb = prev;
           return;
         }
@@ -4924,20 +5207,42 @@ onWheelScroll(e) {
 
 // ==================== Tab 3: 资源库与网盘 ====================
 
-    async loadLocalDir(parentId, crumbs) {
+    async loadLocalDir(parentId, crumbs, opts) {
+      const options = opts || {};
+      const cacheKey = String(parentId || 0);
       this.currentParentId = parentId || null;
       if (Array.isArray(crumbs)) {
         this.localBreadcrumbs = crumbs;
       } else if (!parentId) {
         this.localBreadcrumbs = [];
       }
+      const cached = this._localDirCache && this._localDirCache[cacheKey];
+      const hasCached = !!cached;
+      if (hasCached) {
+        this.currentParentFolder = cached.parentFolder || null;
+        this.dirFolders = cached.folders || [];
+        this.dirTracks = cached.tracks || [];
+        if (options.useCache && !options.force && (Date.now() - (cached.fetchedAtMs || 0) < 15000)) {
+          return;
+        }
+      }
       const data = await this.cmd('LIST_LOCAL_DIR', { parentId: parentId || 0 }, true);
       if (data) {
-        this.currentParentFolder = data.parentFolder || null;
-        this.dirFolders = data.folders || [];
-        this.dirTracks = (data.tracks || []).filter((t) => !t.remotePath && t.localPath);
+        const filteredTracks = (data.tracks || []).filter((t) => !t.remotePath && t.localPath);
+        if (!this._localDirCache) this._localDirCache = {};
+        this._localDirCache[cacheKey] = {
+          parentFolder: data.parentFolder || null,
+          folders: data.folders || [],
+          tracks: filteredTracks,
+          fetchedAtMs: Date.now()
+        };
+        if (String(this.currentParentId || 0) === cacheKey) {
+          this.currentParentFolder = data.parentFolder || null;
+          this.dirFolders = data.folders || [];
+          this.dirTracks = filteredTracks;
+        }
         if (parentId) {
-          this.tracksCacheByFolder[parentId] = this.dirTracks;
+          this.tracksCacheByFolder[parentId] = filteredTracks;
         }
         if (!parentId) this.localBreadcrumbs = [];
         // 来源隔离升级后首次进入设备本地页：若列表为空自动补扫一次，让旧缓存文件以 LOCAL 展示
@@ -5527,10 +5832,24 @@ onWheelScroll(e) {
       await this.loadCloudDir(this.cloudPath || '/', false, true);
     },
 
-    async loadCloudDir(path, silent, forceRefresh = false) {
+    async loadCloudDir(path, silent, forceRefresh = false, opts) {
+      const options = opts || {};
       const targetPath = path || this.cloudPath || '/';
       this.cloudPath = targetPath;
-      this.cloudLoading = true;
+      const cached = this._cloudDirCache && this._cloudDirCache[targetPath];
+      const hasCached = !!cached;
+      if (hasCached && !forceRefresh) {
+        this.cloudSource = cached.source || null;
+        this.cloudEntries = cached.entries || [];
+        this.cloudLoadedOnce = true;
+        this.cloudError = '';
+        if (options.useCache && (Date.now() - (cached.fetchedAtMs || 0) < 30000)) {
+          if (!silent) this.refreshDownloads();
+          return;
+        }
+      } else if (!hasCached || forceRefresh) {
+        this.cloudLoading = true;
+      }
       this.cloudError = '';
       try {
         const data = await this.cmd('LIST_CLOUD_DIR', {
@@ -5538,13 +5857,26 @@ onWheelScroll(e) {
           forceRefresh: !!forceRefresh,
         }, true);
         if (data) {
-          this.cloudSource = data.source || null;
-          this.cloudPath = data.currentPath || targetPath;
-          this.cloudEntries = data.entries || [];
+          const entryPath = data.currentPath || targetPath;
+          const entries = data.entries || [];
+          if (!this._cloudDirCache) this._cloudDirCache = {};
+          this._cloudDirCache[entryPath] = {
+            source: data.source || null,
+            entries,
+            fetchedAtMs: Date.now()
+          };
+          if (entryPath !== targetPath) {
+            this._cloudDirCache[targetPath] = this._cloudDirCache[entryPath];
+          }
+          if (this.cloudPath === targetPath || this.cloudPath === entryPath) {
+            this.cloudSource = data.source || null;
+            this.cloudPath = entryPath;
+            this.cloudEntries = entries;
+          }
           this.cloudLoadedOnce = true;
-        } else {
+        } else if (!hasCached || forceRefresh) {
           this.cloudError = '无法连接网盘服务，请先在设备「系统设置」页确认网盘服务为运行中';
-          this.cloudEntries = [];
+          if (!hasCached) this.cloudEntries = [];
         }
       } finally {
         this.cloudLoading = false;
@@ -5812,6 +6144,7 @@ onWheelScroll(e) {
 
     async refreshDownloads() {
       try {
+        this._lastDownloadsFetchAtMs = Date.now();
         let summary = await this.cmd('LIST_DOWNLOAD_TASKS', {}, true);
         if (!summary || !Array.isArray(summary.tasks)) {
           const tasks = await this.cmd('LIST_DOWNLOADS', {}, true);
@@ -6146,6 +6479,8 @@ onWheelScroll(e) {
         if (this.lastCmdError || !res) return;
         this.applyRolesMutationResponse(res);
         this.closeRoleForm();
+        this.statsByRole = {};
+        this.dayLogsCache = {};
         this.toast(wasEditing ? '角色已保存' : '已添加角色');
         await this.refreshStats();
       } finally {
@@ -6193,6 +6528,8 @@ onWheelScroll(e) {
           this.statsRoleFilter = 'ALL';
         }
         this.ensureStatsRoleFilterValid();
+        this.statsByRole = {};
+        this.dayLogsCache = {};
         this.toast('角色已删除，历史播放记录不受影响');
         await this.refreshStats();
         if (this.statsSelectedDate) await this.loadDayLogs(this.statsSelectedDate);
@@ -6201,16 +6538,64 @@ onWheelScroll(e) {
       }
     },
 
+    _normalizeRoleBundle(raw, fallbackTargetMinutes) {
+      const bundle = Object.assign({
+        todayMinutes: 0, weekMinutes: 0, totalMinutes: 0,
+        todayBySubject: [], weekBySubject: [], topTracks: [],
+        daily: [], monthly: [], weekStats: null, monthStats: null, allStats: null, albums: []
+      }, raw || {});
+      if (!Array.isArray(bundle.daily)) bundle.daily = [];
+      if (!Array.isArray(bundle.monthly)) bundle.monthly = [];
+      if (!Array.isArray(bundle.albums)) bundle.albums = [];
+      if (!Array.isArray(bundle.topTracks)) bundle.topTracks = [];
+      if (!Array.isArray(bundle.weekBySubject)) bundle.weekBySubject = [];
+      if (!Array.isArray(bundle.todayBySubject)) bundle.todayBySubject = [];
+      if (!Array.isArray(bundle.todayAlbums)) bundle.todayAlbums = [];
+      if (bundle.todayRecords !== undefined && !Array.isArray(bundle.todayRecords)) {
+        bundle.todayRecords = [];
+      }
+      if (fallbackTargetMinutes != null && bundle.dailyTargetMinutes == null) {
+        bundle.dailyTargetMinutes = fallbackTargetMinutes;
+      }
+      return bundle;
+    },
+
+    _applyCachedRoleBundle(filterKey, cached) {
+      if (!cached) return false;
+      const clean = Object.assign({}, cached);
+      delete clean._fetchedAtMs;
+      this.stats = this._normalizeRoleBundle(clean);
+      this._statsAppliedFilter = filterKey;
+      this._statsTodayMinutesCache = this._statsTodayMinutesCache || {};
+      this._statsTodayMinutesCache[filterKey] = this.statsTodayMinutesRaw();
+      const rawTarget = Number(clean.dailyTargetMinutes);
+      if (filterKey !== 'ALL' && Number.isFinite(rawTarget) && rawTarget >= 5 && rawTarget <= 600) {
+        this._statsTargetCache = this._statsTargetCache || {};
+        this._statsTargetCache[filterKey] = Math.round(rawTarget);
+      }
+      return true;
+    },
+
     async selectStatsRoleFilter(roleId) {
       const raw = String(roleId == null ? 'ALL' : roleId).trim() || 'ALL';
       const next = raw === 'ALL' ? 'ALL' : raw;
       if (next === this.statsRoleFilter) return;
       const valid = next === 'ALL' ||
         (this.isMultiRoleEnabled() && !!this.roleById(next));
-      this.statsRoleFilter = valid ? next : 'ALL';
-      // 立即按当前筛选角色目标与 todayRoleMinutes 预显示，避免等待 GET_STATS 返回时跳变
-      await this.refreshStats();
-      if (this.statsSelectedDate) await this.loadDayLogs(this.statsSelectedDate);
+      const target = valid ? next : 'ALL';
+      this.statsRoleFilter = target;
+      const cached = this.statsByRole && this.statsByRole[target];
+      if (cached) {
+        // 命中分角色缓存（含后端 byRole 一次下发）：0ms 完整秒切
+        this._applyCachedRoleBundle(target, cached);
+        const stale = (Date.now() - (cached._fetchedAtMs || 0)) >= 15000;
+        if (stale) this.refreshStats();
+      } else {
+        await this.refreshStats();
+      }
+      if (this.statsSelectedDate) {
+        await this.loadDayLogs(this.statsSelectedDate);
+      }
     },
 
     // ==================== 账本记录角色改标（UPDATE_PLAY_LOG_ROLES） ====================
@@ -6262,6 +6647,8 @@ onWheelScroll(e) {
           this.roleTagTarget.roleIds = savedIds;
         }
         this.closeRecordRolePicker();
+        this.statsByRole = {};
+        this.dayLogsCache = {};
         this.toast('角色标签已保存');
         await this.refreshStats();
         if (this.statsSelectedDate) await this.loadDayLogs(this.statsSelectedDate);
@@ -6275,23 +6662,41 @@ onWheelScroll(e) {
     applyStats(res, filterAtRequest) {
       if (!res) return;
       const appliedFilter = filterAtRequest != null ? String(filterAtRequest) : String(this.statsRoleFilter || 'ALL');
+      const now = Date.now();
       this._statsAppliedFilter = appliedFilter;
-      this.stats = {
-        todayMinutes: 0, weekMinutes: 0, totalMinutes: 0,
-        todayBySubject: [], weekBySubject: [], topTracks: [],
-        daily: [], monthly: [], weekStats: null, monthStats: null, allStats: null, albums: [],
-        ...res
-      };
-      if (!Array.isArray(this.stats.daily)) this.stats.daily = [];
-      if (!Array.isArray(this.stats.monthly)) this.stats.monthly = [];
-      if (!Array.isArray(this.stats.albums)) this.stats.albums = [];
-      if (!Array.isArray(this.stats.topTracks)) this.stats.topTracks = [];
-      if (!Array.isArray(this.stats.weekBySubject)) this.stats.weekBySubject = [];
-      if (!Array.isArray(this.stats.todayBySubject)) this.stats.todayBySubject = [];
-      if (!Array.isArray(this.stats.todayAlbums)) this.stats.todayAlbums = [];
-      // 保留老版 App 未返回 todayRecords 时的 undefined 区分，若为数组则沿用
-      if (this.stats.todayRecords !== undefined && !Array.isArray(this.stats.todayRecords)) {
-        this.stats.todayRecords = [];
+      const normalized = this._normalizeRoleBundle(res);
+      delete normalized.byRole;
+      this.stats = normalized;
+      if (!this.statsByRole) this.statsByRole = {};
+      this.statsByRole[appliedFilter] = Object.assign({}, normalized, { _fetchedAtMs: now });
+      // 若后端一次查库附带了 byRole 多孩统计包，一次性写入各角色本地缓存，保证首次切孩子 0ms 秒切
+      if (res.byRole && typeof res.byRole === 'object' && !Array.isArray(res.byRole)) {
+        const sharedTopTracks = Array.isArray(res.topTracks) ? res.topTracks : [];
+        const sharedGlobalTarget = res.globalDailyTargetMinutes != null ? res.globalDailyTargetMinutes : this.globalDailyTargetMinutes;
+        const sharedRoles = Array.isArray(res.roles) ? res.roles : this.status.roles;
+        const sharedTodayRoleMin = res.todayRoleMinutes && typeof res.todayRoleMinutes === 'object' ? res.todayRoleMinutes : this.status.todayRoleMinutes;
+        Object.keys(res.byRole).forEach((rid) => {
+          const b = res.byRole[rid];
+          if (!b || typeof b !== 'object') return;
+          const merged = this._normalizeRoleBundle(Object.assign({}, b, {
+            topTracks: sharedTopTracks,
+            globalDailyTargetMinutes: sharedGlobalTarget,
+            roles: sharedRoles,
+            todayRoleMinutes: sharedTodayRoleMin,
+            todayTotalSeconds: res.todayTotalSeconds,
+            todayUnassignedSeconds: res.todayUnassignedSeconds
+          }));
+          this.statsByRole[String(rid)] = Object.assign({}, merged, { _fetchedAtMs: now });
+          this._statsTodayMinutesCache = this._statsTodayMinutesCache || {};
+          this._statsTodayMinutesCache[String(rid)] = merged.todayStats && typeof merged.todayStats.minutes === 'number'
+            ? merged.todayStats.minutes
+            : (Number(merged.todayMinutes) || 0);
+          const rTarget = Number(merged.dailyTargetMinutes);
+          if (Number.isFinite(rTarget) && rTarget >= 5 && rTarget <= 600) {
+            this._statsTargetCache = this._statsTargetCache || {};
+            this._statsTargetCache[String(rid)] = Math.round(rTarget);
+          }
+        });
       }
       // 同步角色列表与今日各角色分钟数（老版 App 未返回时不覆盖状态快照已有值）
       if (Array.isArray(res.roles)) this.status.roles = res.roles;
@@ -6521,21 +6926,38 @@ onWheelScroll(e) {
 
     async loadDayLogs(dateStr) {
       if (!dateStr) return;
-      this.dayLogsLoading = true;
+      const filter = String(this.statsRoleFilter || 'ALL');
+      const cacheKey = dateStr + '|' + filter;
+      const seq = (this._dayLogsSeq = (this._dayLogsSeq || 0) + 1);
+      const cached = this.dayLogsCache && this.dayLogsCache[cacheKey];
+      if (cached && Array.isArray(cached.records)) {
+        this.dayLogsRecords = cached.records;
+        this.dayLogsError = '';
+        if (Date.now() - (cached.fetchedAtMs || 0) < 15000) {
+          this.dayLogsLoading = false;
+          return;
+        }
+      } else {
+        this.dayLogsLoading = true;
+        this.dayLogsRecords = [];
+      }
       this.dayLogsError = '';
-      this.dayLogsRecords = [];
       try {
         const payload = { date: dateStr };
-        const filter = this.statsRoleFilter;
         if (filter && filter !== 'ALL') payload.roleId = filter;
         const res = await this.cmd('GET_DAY_LOGS', payload, true);
+        if (seq !== this._dayLogsSeq) return;
         if (Array.isArray(res)) {
           this.dayLogsRecords = res;
+          if (!this.dayLogsCache) this.dayLogsCache = {};
+          this.dayLogsCache[cacheKey] = { records: res, fetchedAtMs: Date.now() };
         } else if (this.lastCmdError) {
           this.dayLogsError = '当前设备版本暂不支持按日明细查询';
         }
       } finally {
-        this.dayLogsLoading = false;
+        if (seq === this._dayLogsSeq) {
+          this.dayLogsLoading = false;
+        }
       }
     },
 
@@ -6559,6 +6981,8 @@ onWheelScroll(e) {
       const res = await this.runCmd('deletePlayLog', 'DELETE_PLAY_LOG', { logId: target.logId });
       if (res !== null || !this.lastCmdError) {
         this.cancelDeletePlayLog();
+        this.statsByRole = {};
+        this.dayLogsCache = {};
         this.toast('已删除该条收听记录');
         await this.refreshStats();
         if (historyDate && this.statsSelectedDate === historyDate) {
@@ -6715,6 +7139,11 @@ onWheelScroll(e) {
     statsWeeklySvg() {
       const days = this.statsWeekDays();
       const goal = this.activeStatsDailyTarget();
+      const sig = 'w|' + goal + '|' + days.map((d) => d.date + ':' + d.minutes).join(',');
+      if (!this._svgCache) this._svgCache = {};
+      if (this._svgCache.weeklySig === sig && this._svgCache.weeklyHtml) {
+        return this._svgCache.weeklyHtml;
+      }
       const W = 306, H = 158, left = 12, right = 8, top = 14, bottom = 30;
       const chartW = W - left - right;
       const chartH = H - top - bottom;
@@ -6735,7 +7164,7 @@ onWheelScroll(e) {
           '" text-anchor="middle" class="stats-axis-text">' + d.label + '</text>';
       });
       const targetY = yOf(goal).toFixed(1);
-      return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="近7天每日熏听柱状图">' +
+      const html = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="近7天每日熏听柱状图">' +
         bars +
         '<line x1="' + left + '" y1="' + targetY + '" x2="' + (W - right) + '" y2="' + targetY +
         '" class="stats-target-line"></line>' +
@@ -6744,6 +7173,9 @@ onWheelScroll(e) {
         '<line x1="' + left + '" y1="' + baseline + '" x2="' + (W - right) + '" y2="' + baseline +
         '" class="stats-axis-line"></line>' +
         '</svg>';
+      this._svgCache.weeklySig = sig;
+      this._svgCache.weeklyHtml = html;
+      return html;
     },
 
     statsWeekTrend() {
@@ -6770,6 +7202,11 @@ onWheelScroll(e) {
     statsWeeklyTrendSvg() {
       const points = this.statsWeekTrend();
       if (!points.length) return '';
+      const sig = 't|' + points.map((p) => p.label + ':' + p.minutes).join(',');
+      if (!this._svgCache) this._svgCache = {};
+      if (this._svgCache.trendSig === sig && this._svgCache.trendHtml) {
+        return this._svgCache.trendHtml;
+      }
       const W = 306, H = 92, left = 16, right = 8, top = 14, bottom = 24;
       const chartW = W - left - right;
       const chartH = H - top - bottom;
@@ -6786,7 +7223,10 @@ onWheelScroll(e) {
         body += '<text x="' + p.x.toFixed(1) + '" y="' + (H - 6) +
           '" text-anchor="middle" class="stats-axis-text">' + p.label + '</text>';
       });
-      return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="近5周熏听趋势">' + body + '</svg>';
+      const html = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="近5周熏听趋势">' + body + '</svg>';
+      this._svgCache.trendSig = sig;
+      this._svgCache.trendHtml = html;
+      return html;
     },
 
     statsMonthCells() {
@@ -6834,6 +7274,11 @@ onWheelScroll(e) {
     statsMonthlyBarsSvg() {
       const list = this.stats.monthly || [];
       if (!list.length) return '';
+      const sig = 'm|' + list.map((m) => (m.month || '') + ':' + (Number(m.minutes) || 0)).join(',');
+      if (!this._svgCache) this._svgCache = {};
+      if (this._svgCache.monthlySig === sig && this._svgCache.monthlyHtml) {
+        return this._svgCache.monthlyHtml;
+      }
       const W = 306, H = 150, left = 14, right = 8, top = 22, bottom = 28;
       const chartW = W - left - right;
       const chartH = H - top - bottom;
@@ -6853,7 +7298,10 @@ onWheelScroll(e) {
         body += '<text x="' + (x + barW / 2).toFixed(1) + '" y="' + (H - 8) +
           '" text-anchor="middle" class="stats-axis-text">' + monthLabel + '</text>';
       });
-      return '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="近6个月熏听柱状图">' + body + '</svg>';
+      const html = '<svg viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="近6个月熏听柱状图">' + body + '</svg>';
+      this._svgCache.monthlySig = sig;
+      this._svgCache.monthlyHtml = html;
+      return html;
     },
 
     onStatsChartClick(event) {
@@ -7040,6 +7488,7 @@ onWheelScroll(e) {
           }
           this._statsTargetCache = this._statsTargetCache || {};
           this._statsTargetCache[String(role.id)] = parsed;
+          this.statsByRole = {};
           this.statsGoalEditOpen = false;
           this.toast('已将「' + (role.name || '角色') + '」每日目标设为 ' + parsed + ' 分钟');
           await this.refreshStats();
@@ -7063,6 +7512,7 @@ onWheelScroll(e) {
           return;
         }
         this.setGlobalDailyTarget(saved);
+        this.statsByRole = {};
         this.statsGoalEditOpen = false;
         this.toast('每日目标已设为 ' + saved + ' 分钟');
       } finally {

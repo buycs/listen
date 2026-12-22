@@ -476,4 +476,55 @@ class MultiRoleStatsTest {
         assertEquals("60", settingsObj["globalDailyTargetMinutes"]!!.jsonPrimitive.content)
         assertEquals(emptyList<JsonElement>().size, json.parseToJsonElement("[]").jsonArray.size)
     }
+
+    @Test
+    fun `byRole bundle matches per-role compute for multi-role ALL query and is null otherwise`() {
+        val all = StatsAggregator.compute(
+            logs = sampleLogs(),
+            tracks = tracks,
+            folders = folders,
+            now = now,
+            zone = zone,
+            dailyTargetMinutes = 60,
+            roleFilter = "ALL",
+            roles = roles
+        )
+        val byRole = all.byRole
+        assertTrue("多孩查 ALL 时应附带 byRole", byRole != null && byRole.size == 2)
+
+        for (role in roles) {
+            val single = StatsAggregator.compute(
+                logs = sampleLogs(),
+                tracks = tracks,
+                folders = folders,
+                now = now,
+                zone = zone,
+                dailyTargetMinutes = 60,
+                roleFilter = role.id,
+                roles = roles
+            )
+            assertEquals("指定单个角色时不附带 byRole", null, single.byRole)
+            val bundle = byRole!![role.id]!!
+            assertEquals(single.todayMinutes, bundle.todayMinutes)
+            assertEquals(single.weekMinutes, bundle.weekMinutes)
+            assertEquals(single.totalMinutes, bundle.totalMinutes)
+            assertEquals(single.dailyTargetMinutes, bundle.dailyTargetMinutes)
+            assertEquals(single.todayRecords, bundle.todayRecords)
+            assertEquals(single.todayAlbums, bundle.todayAlbums)
+            assertEquals(single.daily, bundle.daily)
+            assertEquals(single.monthly, bundle.monthly)
+        }
+
+        val singleChild = StatsAggregator.compute(
+            logs = sampleLogs(),
+            tracks = tracks,
+            folders = folders,
+            now = now,
+            zone = zone,
+            dailyTargetMinutes = 60,
+            roleFilter = "ALL",
+            roles = roles.take(1)
+        )
+        assertEquals("单孩场景不附带 byRole", null, singleChild.byRole)
+    }
 }

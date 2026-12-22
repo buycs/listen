@@ -426,6 +426,47 @@
   }
 
   /**
+   * 单调递增版本号校验（防旧包回弹 + 防 App 重启后旧版本锁死）：
+   * - incoming.bootId 与 state.bootId 均非空且不同 → 判定播放端 App 已重启，重置本地版本并放行；
+   * - 同 bootId（或任一缺省 bootId）下，若 rev 均 > 0 且 incoming.rev < state.rev → 丢弃旧包；
+   * - 无 rev 时退化按毫秒级 tsMs 判断，若 incoming.tsMs < state.tsMs → 丢弃旧包。
+   */
+  function evaluateMonotonicVersion(state, incoming) {
+    const cur = state || {};
+    const curBoot = String(cur.bootId || '').trim();
+    const curRev = Number(cur.rev) || 0;
+    const curTsMs = Number(cur.tsMs) || 0;
+    const incBoot = String((incoming && incoming.bootId) || '').trim();
+    const incRev = Number(incoming && incoming.rev) || 0;
+    const incTsMs = Number(incoming && incoming.tsMs) || 0;
+
+    if (incBoot && curBoot && incBoot !== curBoot) {
+      return {
+        accept: true,
+        reset: true,
+        bootId: incBoot,
+        rev: incRev > 0 ? incRev : 0,
+        tsMs: incTsMs > 0 ? incTsMs : 0
+      };
+    }
+
+    if (incRev > 0 && curRev > 0 && incRev < curRev) {
+      return { accept: false, reset: false, reason: 'stale_rev', bootId: curBoot, rev: curRev, tsMs: curTsMs };
+    }
+    if (incRev === 0 && incTsMs > 0 && curTsMs > 0 && incTsMs < curTsMs) {
+      return { accept: false, reset: false, reason: 'stale_tsMs', bootId: curBoot, rev: curRev, tsMs: curTsMs };
+    }
+
+    return {
+      accept: true,
+      reset: false,
+      bootId: incBoot || curBoot,
+      rev: incRev > 0 ? Math.max(curRev, incRev) : curRev,
+      tsMs: incTsMs > 0 ? Math.max(curTsMs, incTsMs) : curTsMs
+    };
+  }
+
+  /**
    * 收到已通过 AES-256-GCM 解密校验的 status 心跳包时，判断是否足够新鲜以自愈在线态：
    * - 严禁被关机前数小时遗留的陈旧 Retained status 误判在线；
    * - 若 ts 严格递增（会话内新产生）或距当前时间不超过 90 秒，视为实时有效心跳并自愈在线。
@@ -878,6 +919,8 @@
       this.lastOnlineTs = 0;
       this.lastOnlineReceivedAtMs = 0;
       this.lastStatusTs = 0;
+      this.statusVer = { bootId: '', rev: 0, tsMs: 0 };
+      this.scheduleVer = { bootId: '', rev: 0, tsMs: 0 };
       this.activeNodeLabel = '';
       // 当前实际承载连接的节点 ID（emqx-cn / emqx-global / private），供顶栏精确展示节点短标签
       this.activeNodeId = '';
@@ -914,6 +957,8 @@
       this.lastOnlineTs = 0;
       this.lastOnlineReceivedAtMs = 0;
       this.lastStatusTs = 0;
+      this.statusVer = { bootId: '', rev: 0, tsMs: 0 };
+      this.scheduleVer = { bootId: '', rev: 0, tsMs: 0 };
       this.lastDisconnectDetail = '';
       this.lastConnackCode = null;
       this.offlineReprobeAttempt = 0;
@@ -991,10 +1036,7 @@
           this._probeAndConnectPool(seq);
           return;
         }
-        // 已连接且设备在线时切回前台主动发一次轻量状态拉取，确保进度/计划瞬时一致
-        this.sendCommand('GET_STATUS', null).then((snap) => {
-          if (snap) this.cb.onStatus(snap);
-        }).catch(() => {});
+        // 已连接且设备在线时切回前台由 app.js 的 refreshVisibleState() 统一发一次 GET_STATUS，避免重复拉取
         return;
       }
       // 断开状态切回前台或网络恢复：立即清退避并秒连
@@ -1383,6 +1425,8 @@
       this.lastOnlineTs = 0;
       this.lastOnlineReceivedAtMs = 0;
       this.lastStatusTs = 0;
+      this.statusVer = { bootId: '', rev: 0, tsMs: 0 };
+      this.scheduleVer = { bootId: '', rev: 0, tsMs: 0 };
       this.deviceOnline = !!winner.deviceOnline;
       if (winner.deviceOnline) {
         this.offlineReprobeAttempt = 0;
@@ -1503,6 +1547,16 @@
       try { parsed = JSON.parse(plainText); } catch (_) { return; }
 
       if (topic === `${base}/status`) {
+        const ver = evaluateMonotonicVersion(this.statusVer, parsed);
+        if (ver.reset) {
+          this.statusVer = { bootId: ver.bootId, rev: ver.rev, tsMs: ver.tsMs };
+          this.scheduleVer = { bootId: ver.bootId, rev: 0, tsMs: 0 };
+          this.lastStatusTs = 0;
+        } else if (!ver.accept) {
+          return;
+        } else {
+          this.statusVer = { bootId: ver.bootId, rev: ver.rev, tsMs: ver.tsMs };
+        }
         const statusTs = Number(parsed && parsed.ts) || 0;
         const nowMs = Date.now();
         const nowSec = Math.floor(nowMs / 1000);
@@ -1524,6 +1578,16 @@
         }
         this.cb.onStatus(parsed);
       } else if (topic === `${base}/schedules`) {
+        const ver = evaluateMonotonicVersion(this.scheduleVer, parsed);
+        if (ver.reset) {
+          this.scheduleVer = { bootId: ver.bootId, rev: ver.rev, tsMs: ver.tsMs };
+          this.statusVer = { bootId: ver.bootId, rev: 0, tsMs: 0 };
+          this.lastStatusTs = 0;
+        } else if (!ver.accept) {
+          return;
+        } else {
+          this.scheduleVer = { bootId: ver.bootId, rev: ver.rev, tsMs: ver.tsMs };
+        }
         this.cb.onSchedules(parsed);
       } else if (topic.startsWith(`${base}/resp/`)) {
         const reqId = topic.slice(`${base}/resp/`.length);
@@ -1715,6 +1779,7 @@
     evaluateLanSwitchCheck,
     decideLanSwitchStrategy,
     evaluateOnlineEvent,
+    evaluateMonotonicVersion,
     canHealOnlineFromStatus,
     pickBestProbeCandidate,
     LWT_STALE_GUARD_MS,

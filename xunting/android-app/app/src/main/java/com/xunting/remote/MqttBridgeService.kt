@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.PowerManager
 import android.util.Log
 import com.hivemq.client.mqtt.MqttClient
 import com.hivemq.client.mqtt.datatypes.MqttQos
@@ -140,6 +141,28 @@ class MqttBridgeService(
     private var lastConfigKey: String = ""
 
     private val poolTracker = PoolFailoverTracker()
+    private val pushScheduler = CoalescedPushScheduler(
+        scope = scope,
+        coalesceWindowMs = 120L,
+        onFlush = { doStatus, doSchedules ->
+            if (doStatus) publishStatusNow(allowOmitUnchangedQueue = true)
+            if (doSchedules) publishSchedulesNow()
+        }
+    )
+
+    @Volatile
+    private var lastPublishedQueueHash: String? = null
+
+    private val cmdWakeLock: PowerManager.WakeLock? by lazy {
+        runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Xunting:MqttCmdWakeLock")?.apply {
+                // 显式开启引用计数，确保并发指令不会互相提前释放 WakeLock
+                setReferenceCounted(true)
+            }
+        }.getOrNull()
+    }
+
     private var settingsJob: Job? = null
     private var connectJob: Job? = null
     private var heartbeatJob: Job? = null
@@ -214,19 +237,37 @@ class MqttBridgeService(
             var lastPushMs = 0L
             var lastPlaying = false
             var lastTrackId: Long? = null
+            var lastSpeed = 1.0f
+            var lastVol = -1
+            var lastTempPauseUntilMs: Long? = null
+            var lastSleepTimerEndAtMs = 0L
             while (isActive) {
                 delay(1_000L)
                 val c = client
                 if (c != null && c.state.isConnected) {
                     val pb = PlaybackHub.state.value
                     val now = System.currentTimeMillis()
-                    val changed = pb.playing != lastPlaying || pb.activeTrack?.id != lastTrackId
+                    val curVol = pb.audioOutput.currentVolumePercent
+                    val changed = pb.playing != lastPlaying ||
+                        pb.activeTrack?.id != lastTrackId ||
+                        pb.speed != lastSpeed ||
+                        curVol != lastVol ||
+                        pb.tempPauseResumeAtMs != lastTempPauseUntilMs ||
+                        pb.sleepTimerEndAtMs != lastSleepTimerEndAtMs
                     val interval = if (pb.playing) 3_000L else 30_000L
                     if (changed || now - lastPushMs >= interval) {
                         lastPlaying = pb.playing
                         lastTrackId = pb.activeTrack?.id
+                        lastSpeed = pb.speed
+                        lastVol = curVol
+                        lastTempPauseUntilMs = pb.tempPauseResumeAtMs
+                        lastSleepTimerEndAtMs = pb.sleepTimerEndAtMs
                         lastPushMs = now
-                        publishStatusNow()
+                        pushScheduler.request(
+                            pushStatus = true,
+                            pushSchedules = false,
+                            immediate = changed
+                        )
                     }
                 }
             }
@@ -235,6 +276,7 @@ class MqttBridgeService(
 
     fun stop() {
         stopped = true
+        pushScheduler.cancel()
         settingsJob?.cancel()
         settingsJob = null
         connectJob?.cancel()
@@ -288,12 +330,7 @@ class MqttBridgeService(
     }
 
     fun notifyStateChanged(pushSchedules: Boolean) {
-        scope.launch(Dispatchers.IO) {
-            publishStatusNow()
-            if (pushSchedules) {
-                publishSchedulesNow()
-            }
-        }
+        pushScheduler.request(pushStatus = true, pushSchedules = pushSchedules)
     }
 
     private fun scheduleConnect(resetBackoff: Boolean) {
@@ -519,7 +556,9 @@ class MqttBridgeService(
                 OnlinePayload(online = true, ts = System.currentTimeMillis() / 1000L)
             )
             publishRetainedAwait(builtClient, "$baseTopic/online", onlineNowJson, ONLINE_PUBLISH_WAIT_MS)
-            publishStatusNow()
+            // 首次连接成功强制发布完整队列（更新 Retained 快照并记录 queueHash）
+            lastPublishedQueueHash = null
+            publishStatusNow(allowOmitUnchangedQueue = false)
             publishSchedulesNow()
             ConnectAttemptResult.CONNECTED
         } catch (t: Throwable) {
@@ -550,34 +589,55 @@ class MqttBridgeService(
 
     private fun handleIncomingCmd(baseTopic: String, rawMessage: String) {
         scope.launch(Dispatchers.IO) {
-            val aesKey = currentSettings.remoteAesKey.takeIf { AesGcmCrypto.isValidKeyBase64(it) }
-                ?: prefs.ensureRemoteAesKey()
-            // 业务指令通道强制校验 AES-256-GCM 密文信封；解密失败直接丢弃并记录日志，绝不崩溃
-            val plainJson = AesGcmCrypto.decryptEnvelope(rawMessage, aesKey).getOrElse { err ->
-                Log.w(
-                    TAG,
-                    "忽略无法解密的 MQTT 指令（密钥不匹配或非合法密文）: ${DiagnosticsSanitizer.maskCredentialPairs(err.message.orEmpty())}"
-                )
-                return@launch
-            }
-            val resp = commandRouter.handleRawJson(plainJson)
-            if (resp.reqId.isNotBlank()) {
-                val payload = json.encodeToString(resp)
-                val encrypted = AesGcmCrypto.encryptEnvelope(payload, aesKey)
-                publishNonRetained("$baseTopic/resp/${resp.reqId}", encrypted)
+            val wl = cmdWakeLock
+            val acquired = runCatching {
+                if (wl != null) {
+                    wl.acquire(5_000L)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+            try {
+                val aesKey = currentSettings.remoteAesKey.takeIf { AesGcmCrypto.isValidKeyBase64(it) }
+                    ?: prefs.ensureRemoteAesKey()
+                // 业务指令通道强制校验 AES-256-GCM 密文信封；解密失败直接丢弃并记录日志，绝不崩溃
+                val plainJson = AesGcmCrypto.decryptEnvelope(rawMessage, aesKey).getOrElse { err ->
+                    Log.w(
+                        TAG,
+                        "忽略无法解密的 MQTT 指令（密钥不匹配或非合法密文）: ${DiagnosticsSanitizer.maskCredentialPairs(err.message.orEmpty())}"
+                    )
+                    return@launch
+                }
+                val resp = commandRouter.handleRawJson(plainJson)
+                if (resp.reqId.isNotBlank()) {
+                    val payload = json.encodeToString(resp)
+                    val encrypted = AesGcmCrypto.encryptEnvelope(payload, aesKey)
+                    publishNonRetained("$baseTopic/resp/${resp.reqId}", encrypted)
+                }
+            } finally {
+                if (acquired) {
+                    runCatching {
+                        if (wl?.isHeld == true) wl.release()
+                    }
+                }
             }
         }
     }
 
-    private suspend fun publishStatusNow() {
+    private suspend fun publishStatusNow(allowOmitUnchangedQueue: Boolean = true) {
         val c = client ?: return
         if (!c.state.isConnected) return
         val deviceId = currentSettings.deviceId.ifBlank { return }
         val aesKey = currentSettings.remoteAesKey.takeIf { AesGcmCrypto.isValidKeyBase64(it) }
             ?: prefs.ensureRemoteAesKey()
-        val snapshot = telemetryBuilder.buildStatusSnapshot()
+        val hashHint = if (allowOmitUnchangedQueue) lastPublishedQueueHash else null
+        val snapshot = telemetryBuilder.buildStatusSnapshot(omitQueueIfHashMatches = hashHint)
         val encrypted = AesGcmCrypto.encryptEnvelope(json.encodeToString(snapshot), aesKey)
         publishRetained("xunting/$deviceId/status", encrypted)
+        if (!snapshot.queueUnchanged) {
+            lastPublishedQueueHash = snapshot.queueHash.ifEmpty { null }
+        }
         _state.value = _state.value.copy(lastPushEpochSec = snapshot.ts)
     }
 
