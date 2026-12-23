@@ -23,10 +23,10 @@ const css = fs.readFileSync(path.join(webRoot, 'css/style.css'), 'utf8');
 const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 
-// 0. 版本号三处同步 v229
-assert.ok(html.includes('css/style.css?v=229') && html.includes('js/app.js?v=229'));
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v229'"));
-assert.ok(appSource.includes("webShellVersion: 'v229'"));
+// 0. 版本号三处同步 v230
+assert.ok(html.includes('css/style.css?v=230') && html.includes('js/app.js?v=230'));
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v230'"));
+assert.ok(appSource.includes("webShellVersion: 'v230'"));
 
 // 1. 计划 Hero 音量胶囊补齐耳机图标与文字
 assert.ok(html.includes('<symbol id="i-headphones" viewBox="0 0 24 24">'), '缺少 #i-headphones SVG 图标');
@@ -74,7 +74,9 @@ assert.ok(libNotice && libNoticeBlock && libNoticeBlock[0].includes('#i-info'), 
 // 7. 全站空状态精简与防孤字/单行省略规则
 assert.ok(html.includes('点「+ 加时段」新建，或从其他模式导入'), '排课空状态应使用统一精简模板');
 assert.ok(css.includes('.empty p { font-size: 13.5px; color: var(--ink-3); text-wrap: balance; }'), '空状态副文案应启用 text-wrap: balance;');
-assert.ok(css.includes('.info > span { text-wrap: balance; }'), '纯说明条应启用 text-wrap: balance;');
+assert.ok(!css.includes('.info > span { text-wrap: balance; }'), '公共 .info > span 不应再包含 text-wrap: balance;');
+assert.ok(css.includes('.info > svg { flex-shrink: 0; margin-top: 1px; }'), '公共 .info > svg 应禁止收缩并对齐首行');
+assert.ok(css.includes('.info > span { flex: 1; min-width: 0; text-wrap: wrap; }'), '公共 .info > span 应具备 flex: 1; min-width: 0; 与自然折行');
 assert.ok(css.includes('.notice-pill:has(.n-act) .n-body'), '带按钮的横向提示条应启用单行省略防撑高');
 
 // 8. 熏听账本瘦身（无 album-mono、流水改左侧紧凑色点 + 透明点击热区）

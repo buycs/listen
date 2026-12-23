@@ -13,15 +13,15 @@ const js = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 const css = fs.readFileSync(path.join(webRoot, 'css/style.css'), 'utf8');
 const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 
-// 1. 三处版本号必须同步递增为 v229
-assert.ok(html.includes('css/style.css?v=229'), 'index.html style.css 版本未更新至 v229');
-assert.ok(html.includes('js/crypto.js?v=229'), 'index.html crypto.js 版本未更新至 v229');
-assert.ok(html.includes('js/transport.js?v=229'), 'index.html transport.js 版本未更新至 v229');
-assert.ok(html.includes('js/qr-decoder.js?v=229'), 'index.html qr-decoder.js 版本未更新至 v229');
-assert.ok(html.includes('js/app.js?v=229'), 'index.html app.js 版本未更新至 v229');
-assert.ok(js.includes("webShellVersion: 'v229'"), 'app.js webShellVersion 未更新至 v229');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v229';"), 'sw.js CACHE_NAME 未更新至 v229');
-assert.ok(sw.includes('./js/app.js?v=229'), 'sw.js SHELL_ASSETS 未更新至 v229');
+// 1. 三处版本号必须同步递增为 v230
+assert.ok(html.includes('css/style.css?v=230'), 'index.html style.css 版本未更新至 v230');
+assert.ok(html.includes('js/crypto.js?v=230'), 'index.html crypto.js 版本未更新至 v230');
+assert.ok(html.includes('js/transport.js?v=230'), 'index.html transport.js 版本未更新至 v230');
+assert.ok(html.includes('js/qr-decoder.js?v=230'), 'index.html qr-decoder.js 版本未更新至 v230');
+assert.ok(html.includes('js/app.js?v=230'), 'index.html app.js 版本未更新至 v230');
+assert.ok(js.includes("webShellVersion: 'v230'"), 'app.js webShellVersion 未更新至 v230');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v230';"), 'sw.js CACHE_NAME 未更新至 v230');
+assert.ok(sw.includes('./js/app.js?v=230'), 'sw.js SHELL_ASSETS 未更新至 v230');
 
 // 2. 计划编辑弹窗已收口为 1x4 单行 4 模式且下线 continueDaily / 播完到尾循环 开关
 assert.ok(html.includes("['SEQUENTIAL', 'SLIDING_WINDOW', 'SHUFFLE', 'EBBINGHAUS']"), '计划编辑弹窗应为 4 模式');

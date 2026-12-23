@@ -18,7 +18,7 @@ const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
 const sw = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
 const css = fs.readFileSync(path.join(webDir, 'css/style.css'), 'utf8');
 
-assert.ok(html.includes('?v=229') && sw.includes('xunting-shell-v229') && appSource.includes("webShellVersion: 'v229'"), 'Web 壳版本应为 v229');
+assert.ok(html.includes('?v=230') && sw.includes('xunting-shell-v230') && appSource.includes("webShellVersion: 'v230'"), 'Web 壳版本应为 v230');
 assert.ok(html.includes('openLocalMkdirDialog()') && html.includes('openLocalUploadDialog()'), '设备本地缺少新建目录/上传入口');
 assert.ok(html.includes('webkitdirectory') && html.includes('同名跳过') && html.includes('同名覆盖'), '上传弹窗缺少文件夹/同名策略控件');
 assert.ok(css.includes('.upload-progress-track'), '上传进度样式缺失');
@@ -109,7 +109,7 @@ app.loadLocalDir = async function (id) {
 };
 
 (async () => {
-  assert.equal(app.webShellVersion, 'v229');
+  assert.equal(app.webShellVersion, 'v230');
   assert.equal(app.currentLocalRelativeDir(), '英语启蒙');
   assert.equal(app.localUploadTargetPathLabel(), '设备本地 / 英语启蒙');
 
@@ -123,7 +123,7 @@ app.loadLocalDir = async function (id) {
   assert.equal(app.localUploadOpen, false);
   assert.equal(app.toastMessages.length, 2);
   app.toastMessages.forEach((msg) => {
-    assert.equal(msg, '新建目录与上传本地音频仅支持居家 Wi-Fi；外出可先存网盘再点 [ ↓ ] 缓存');
+    assert.equal(msg, '新建与上传仅支持居家 Wi-Fi，外出可先存网盘再缓存到本地');
   });
   assert.equal(fetchCalls.length, 0);
 

@@ -13,15 +13,15 @@ const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 const manifest = JSON.parse(fs.readFileSync(path.join(webRoot, 'manifest.json'), 'utf8'));
 
-// 1. 三处版本号同步为 v229 + 品牌更名为「拾级远控」（保留手机端「拾级伴听」）
-assert.ok(html.includes('css/style.css?v=229'), 'index.html style.css 版本应为 v229');
-assert.ok(html.includes('js/crypto.js?v=229'), 'index.html crypto.js 版本应为 v229');
-assert.ok(html.includes('js/transport.js?v=229'), 'index.html transport.js 版本应为 v229');
-assert.ok(html.includes('js/qr-decoder.js?v=229'), 'index.html qr-decoder.js 版本应为 v229');
-assert.ok(html.includes('js/app.js?v=229'), 'index.html app.js 版本应为 v229');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v229';"), 'sw.js CACHE_NAME 应为 xunting-shell-v229');
-assert.ok(sw.includes('./js/app.js?v=229'), 'sw.js SHELL_ASSETS 应为 v229');
-assert.ok(appSource.includes("webShellVersion: 'v229'"), 'app.js webShellVersion 应为 v229');
+// 1. 三处版本号同步为 v230 + 品牌更名为「拾级远控」（保留手机端「拾级伴听」）
+assert.ok(html.includes('css/style.css?v=230'), 'index.html style.css 版本应为 v230');
+assert.ok(html.includes('js/crypto.js?v=230'), 'index.html crypto.js 版本应为 v230');
+assert.ok(html.includes('js/transport.js?v=230'), 'index.html transport.js 版本应为 v230');
+assert.ok(html.includes('js/qr-decoder.js?v=230'), 'index.html qr-decoder.js 版本应为 v230');
+assert.ok(html.includes('js/app.js?v=230'), 'index.html app.js 版本应为 v230');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v230';"), 'sw.js CACHE_NAME 应为 xunting-shell-v230');
+assert.ok(sw.includes('./js/app.js?v=230'), 'sw.js SHELL_ASSETS 应为 v230');
+assert.ok(appSource.includes("webShellVersion: 'v230'"), 'app.js webShellVersion 应为 v230');
 assert.ok(html.includes('<meta name="apple-mobile-web-app-title" content="拾级远控" />'), 'apple-mobile-web-app-title 应为拾级远控');
 assert.ok(html.includes('<title>拾级远控</title>'), '<title> 应为拾级远控');
 assert.ok(html.includes('<b>拾级远控</b>'), '顶栏标题应为拾级远控');
@@ -37,13 +37,14 @@ assert.ok(html.includes('清空当前待播队列？'), '确认弹窗文案不�
 assert.ok(html.includes('@click="clearQueueConfirmOpen = false">取消</button>'), '确认弹窗缺少取消按钮');
 assert.ok(html.includes('@click="clearQueue()" x-text="isPending(\'clearQueue\') ? \'清空中…\' : \'清空\'"'), '确认弹窗缺少防连点清空按钮');
 
-// 2b. 校验配对弹层底部绿框局部样式覆写与条件展示绑定（不破坏公共 .info）
-assert.ok(css.includes('.info > span { text-wrap: balance; }'), '应保留公共 .info > span 的 text-wrap: balance;');
-assert.ok(css.includes('.info.pair-foot-tip > svg { flex-shrink: 0;'), 'pair-foot-tip 左侧图标应禁止收缩');
-assert.ok(css.includes('.info.pair-foot-tip > span { flex: 1; min-width: 0; text-wrap: wrap; }'), 'pair-foot-tip 文本应铺满右侧并取消 balance 均衡折行');
+// 2b. 校验公共 .info 自然折行修复及移除局部补丁 pair-foot-tip
+assert.ok(!css.includes('.info > span { text-wrap: balance; }'), '公共 .info > span 不应再包含 text-wrap: balance;');
+assert.ok(css.includes('.info > svg { flex-shrink: 0; margin-top: 1px; }'), '公共 .info > svg 应禁止收缩并对齐首行');
+assert.ok(css.includes('.info > span { flex: 1; min-width: 0; text-wrap: wrap; }'), '公共 .info > span 应具备 flex: 1; min-width: 0; 与自然折行');
+assert.ok(!css.includes('pair-foot-tip') && !html.includes('pair-foot-tip'), '应彻底清理局部补丁 pair-foot-tip');
 assert.ok(
-  html.includes('<div class="info calm pair-foot-tip" x-show="!!pairingFooterTipText()"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span x-text="pairingFooterTipText()"></span></div>'),
-  '配对弹层底部绿框应使用 pair-foot-tip 并绑定动态显示与文案'
+  html.includes('<div class="info calm" x-show="!!pairingFooterTipText()"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span x-text="pairingFooterTipText()"></span></div>'),
+  '配对弹层底部绿框应直接走公共 .info 并保留动态显示与文案绑定'
 );
 
 function createApp(opts) {
@@ -85,7 +86,7 @@ function createApp(opts) {
   // 3. 正常发送 CLEAR_QUEUE 并同步为空闲态
   {
     const app = createApp();
-    assert.equal(app.webShellVersion, 'v229');
+    assert.equal(app.webShellVersion, 'v230');
     const sent = [];
     const toasts = [];
     app.toast = (msg) => toasts.push(msg);

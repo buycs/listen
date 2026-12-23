@@ -26,13 +26,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=229" />
+  <link rel="stylesheet" href="css/style.css?v=230" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=229"></script>
-  <script src="js/transport.js?v=229"></script>
-  <script src="js/qr-decoder.js?v=229"></script>
-  <script src="js/app.js?v=229"></script>
+  <script src="js/crypto.js?v=230"></script>
+  <script src="js/transport.js?v=230"></script>
+  <script src="js/qr-decoder.js?v=230"></script>
+  <script src="js/app.js?v=230"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -2371,7 +2371,7 @@
         </div>
         <button type="button" class="btn danger-ghost block" x-show="pairForm.d || pairForm.k" @click="clearPairingConfig()">清除配对信息</button>
 
-        <div class="info calm pair-foot-tip" x-show="!!pairingFooterTipText()"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span x-text="pairingFooterTipText()"></span></div>
+        <div class="info calm" x-show="!!pairingFooterTipText()"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span x-text="pairingFooterTipText()"></span></div>
         <div class="cap faint" style="text-align:center;margin-top:6px">
           <span>拾级远控 </span><span x-text="webShellVersion"></span><span> · AGPL-3.0</span>
           <div style="margin-top:4px"><a href="https://github.com/buycs/listen" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none">项目主页</a> · <a href="https://github.com/buycs/listen/issues" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none">问题反馈</a></div>

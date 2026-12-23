@@ -97,7 +97,7 @@ assert.ok(js.includes('_recordLibraryHistoryEntry') && js.includes("addEventList
 assert.ok(css.includes('.back-btn') && css.includes('.pathbar'), '返回上一级药丸与路径栏样式缺失');
 
 // 6. 版本号
-assert.ok(html.includes('?v=229') && sw.includes('xunting-shell-v229') && js.includes("webShellVersion: 'v229'"), 'Web 壳版本未升级至 v229');
+assert.ok(html.includes('?v=230') && sw.includes('xunting-shell-v230') && js.includes("webShellVersion: 'v230'"), 'Web 壳版本未升级至 v230');
 
 // 7. 设备本地新建目录 / 上传入口（收口至 Hearth + 写操作弹层）
 assert.ok(html.includes('libWriteSheetOpen = true'), '设备本地顶栏缺少 + 写操作入口');
@@ -108,6 +108,6 @@ assert.ok(html.includes('同名跳过') && html.includes('同名覆盖'), '上�
 assert.ok(html.includes('取消上传') && html.includes('upload-progress-track'), '上传队列取消与进度 UI 缺失');
 assert.ok(js.includes('/api/local/mkdir') && js.includes('/api/local/upload'), 'Web 未对接局域网新建目录/流式上传接口');
 assert.ok(js.includes('XMLHttpRequest') && js.includes('xhr.abort()') && js.includes('onprogress'), 'Web 上传队列未使用串行 XHR + 进度/取消');
-assert.ok(js.includes("transportMode === 'LOCAL'") && js.includes('新建目录与上传本地音频仅支持居家 Wi-Fi'), '居家/外出模式边界提示缺失');
+assert.ok(js.includes("transportMode === 'LOCAL'") && js.includes('新建与上传仅支持居家 Wi-Fi，外出可先存网盘再缓存到本地'), '居家/外出模式边界提示缺失');
 
 console.log('PASS web library symmetric UI regression');

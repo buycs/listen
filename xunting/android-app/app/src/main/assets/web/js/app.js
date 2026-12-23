@@ -33,7 +33,7 @@ function xuntingApp() {
 
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v229',
+    webShellVersion: 'v230',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');
@@ -342,7 +342,7 @@ function xuntingApp() {
     localDeleteLines: [],
     localDeleteAffected: [],
     localDeleteAffectedCount: 0,
-    localWriteUnavailableTip: '新建目录与上传本地音频仅支持居家 Wi-Fi；外出可先存网盘再点 [ ↓ ] 缓存',
+    localWriteUnavailableTip: '新建与上传仅支持居家 Wi-Fi，外出可先存网盘再缓存到本地',
     localMkdirOpen: false,
     localMkdirName: '',
     localMkdirError: '',
