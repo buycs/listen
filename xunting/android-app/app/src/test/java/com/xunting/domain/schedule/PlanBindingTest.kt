@@ -5,6 +5,7 @@ import com.xunting.data.db.PlaybackMode
 import com.xunting.data.db.ScheduleMode
 import com.xunting.data.db.ScheduleSlotEntity
 import com.xunting.data.db.ScheduleStepEntity
+import com.xunting.data.db.TargetType
 import com.xunting.data.db.WindowAdvance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -160,6 +161,72 @@ class PlanBindingTest {
         assertEquals(8, saved.cursorIndex)
         assertEquals(0L, saved.positionMs)
         assertNull(saved.lastPlayedDate)
+    }
+
+    @Test
+    fun `folder plan edit with null vs empty trackIdsJson keeps all progress and stamp`() {
+        val oldNull = plan(
+            playMode = PlaybackMode.SLIDING_WINDOW,
+            cursor = 4,
+            positionMs = 95_000L,
+            lastPlayed = "2026-12-10"
+        ).copy(
+            targetType = TargetType.FOLDER,
+            trackIdsJson = null,
+            windowPlayedDays = 2,
+            ebbinghausDayIndex = 3
+        )
+        val editedEmpty = oldNull.copy(trackIdsJson = "[]", name = "改名")
+        assertEquals(false, PlanBinding.isSelectionChanged(oldNull, editedEmpty))
+        val saved1 = PlanBinding.applyPlanEdit(oldNull, editedEmpty)
+        assertEquals(4, saved1.cursorIndex)
+        assertEquals(95_000L, saved1.positionMs)
+        assertEquals(2, saved1.windowPlayedDays)
+        assertEquals(3, saved1.ebbinghausDayIndex)
+        assertEquals("2026-12-10", saved1.lastPlayedDate)
+
+        // 反向："[]" 规范化回 null 同样不能清空进度
+        val saved2 = PlanBinding.applyPlanEdit(editedEmpty, editedEmpty.copy(trackIdsJson = null))
+        assertEquals(false, PlanBinding.isSelectionChanged(editedEmpty, editedEmpty.copy(trackIdsJson = null)))
+        assertEquals(4, saved2.cursorIndex)
+        assertEquals(95_000L, saved2.positionMs)
+        assertEquals(2, saved2.windowPlayedDays)
+        assertEquals(3, saved2.ebbinghausDayIndex)
+        assertEquals("2026-12-10", saved2.lastPlayedDate)
+    }
+
+    @Test
+    fun `track range keeps progress across null vs empty trackIdsJson while specific tracks reset on change`() {
+        val rangeOld = plan(
+            playMode = PlaybackMode.SEQ_RESUME,
+            cursor = 5,
+            positionMs = 42_000L,
+            lastPlayed = "2026-12-10"
+        ).copy(
+            targetType = TargetType.TRACK_RANGE,
+            rangeStart = 1,
+            rangeEnd = 20,
+            trackIdsJson = null
+        )
+        val rangeEdited = rangeOld.copy(trackIdsJson = "[]")
+        assertEquals(false, PlanBinding.isSelectionChanged(rangeOld, rangeEdited))
+        val rangeSaved = PlanBinding.applyPlanEdit(rangeOld, rangeEdited)
+        assertEquals(5, rangeSaved.cursorIndex)
+        assertEquals(42_000L, rangeSaved.positionMs)
+        assertEquals("2026-12-10", rangeSaved.lastPlayedDate)
+
+        val specificOld = rangeOld.copy(
+            targetType = TargetType.SPECIFIC_TRACKS,
+            trackIdsJson = "[1,2,3]"
+        )
+        val specificSame = specificOld.copy(trackIdsJson = "[1, 2, 3]")
+        assertEquals(false, PlanBinding.isSelectionChanged(specificOld, specificSame))
+        val specificChanged = specificOld.copy(trackIdsJson = "[1,3,2]")
+        assertEquals(true, PlanBinding.isSelectionChanged(specificOld, specificChanged))
+        val specificSaved = PlanBinding.applyPlanEdit(specificOld, specificChanged)
+        assertEquals(0, specificSaved.cursorIndex)
+        assertEquals(0L, specificSaved.positionMs)
+        assertNull(specificSaved.lastPlayedDate)
     }
 
     // 第 10 组：时间槽复制合并

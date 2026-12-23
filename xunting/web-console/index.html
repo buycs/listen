@@ -25,13 +25,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=226" />
+  <link rel="stylesheet" href="css/style.css?v=227" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=226"></script>
-  <script src="js/transport.js?v=226"></script>
-  <script src="js/qr-decoder.js?v=226"></script>
-  <script src="js/app.js?v=226"></script>
+  <script src="js/crypto.js?v=227"></script>
+  <script src="js/transport.js?v=227"></script>
+  <script src="js/qr-decoder.js?v=227"></script>
+  <script src="js/app.js?v=227"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -475,7 +475,7 @@
         </div>
 
         <div style="padding:12px var(--px) 0" x-show="schedMode === 'LONG_HOLIDAY' && !selectionMode">
-          <div class="info calm"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span>打开上方「长假期接管」后，全周按此模式执行。</span></div>
+          <div class="info calm" style="align-items:center"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span x-text="scheduleState.control.isLongHoliday ? '长假期接管中，当前全周正按此模式执行' : '开启「长假期接管」后，全周按此模式执行'"></span></div>
         </div>
 
         <div x-show="schedMode !== 'LONG_HOLIDAY' && !selectionMode">
@@ -489,7 +489,7 @@
           </div>
           <div class="cap faint" style="padding:6px var(--px) 0" x-show="unassignedWeekdaysText()" x-text="unassignedWeekdaysText()"></div>
           <div style="padding:8px var(--px) 0" x-show="scheduleState.control.isLongHoliday">
-            <div class="info calm"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span>长假期接管中，当前全周排课由长假期优先执行。</span></div>
+            <div class="info calm" style="align-items:center"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span>长假期接管中，全周排课优先按长假期执行</span></div>
           </div>
         </div>
 
@@ -1911,8 +1911,8 @@
     </div>
   </div>
 
-  <!-- 通用更多操作面板 -->
-  <div class="modal-backdrop" x-show="actionMenuOpen" :hidden="!actionMenuOpen" hidden @click.self="actionMenuOpen = false" style="z-index:76;" x-cloak>
+  <!-- 通用更多操作面板（层级高于连接与配对弹层，避免被遮挡） -->
+  <div class="modal-backdrop" x-show="actionMenuOpen" :hidden="!actionMenuOpen" hidden @click.self="actionMenuOpen = false" style="z-index:85;" x-cloak>
     <div class="modal-sheet">
       <div class="grab"></div>
       <div class="sh-h"><h3 x-text="actionMenuTitle"></h3><button type="button" class="ibtn faint" @click="actionMenuOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
@@ -2298,6 +2298,7 @@
               <button type="button" class="btn primary sm" :disabled="qrDecoding" @click="triggerQrImagePick()"><svg class="i xs" aria-hidden="true"><use href="#i-image"/></svg><span x-text="qrDecoding ? '识别中…' : '拍照/相册'"></span></button>
               <button type="button" class="btn sm" :disabled="qrDecoding || !canLiveQrScan()" @click="qrScanning ? stopQrScan() : startQrScan()"><svg class="i xs" aria-hidden="true"><use href="#i-scan"/></svg><span x-text="qrScanning ? '关闭镜头' : '实时扫码'"></span></button>
             </div>
+            <input type="file" accept="image/*" capture="environment" x-ref="qrCameraInput" @change="onQrImageSelected($event)" style="display:none" />
             <input type="file" accept="image/*" x-ref="qrFileInput" @change="onQrImageSelected($event)" style="display:none" />
             <div class="info err" style="margin-top:8px" x-show="!canLiveQrScan()">
               <svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg>

@@ -167,10 +167,7 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
             old.cursorIndex != applied.cursorIndex ||
             old.sourceUri != applied.sourceUri ||
             old.source != applied.source ||
-            old.targetType != applied.targetType ||
-            old.rangeStart != applied.rangeStart ||
-            old.rangeEnd != applied.rangeEnd ||
-            old.trackIdsJson != applied.trackIdsJson
+            PlanBinding.isSelectionChanged(old, applied)
         val involvesSlidingWindow = old.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW ||
             applied.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW
         val slidingStateResetNeeded = contentChanged ||

@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v226',
+    webShellVersion: 'v227',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');
@@ -416,6 +416,7 @@ function xuntingApp() {
         { open: this.cacheTaskPanelOpen, close: () => this.closeCacheTaskPanel() },
         { open: !!(this.lanSwitchConfirm && this.lanSwitchConfirm.open), close: () => this.cancelLanSwitchConfirm() },
         { open: this.roleManageOpen, close: () => this.closeRoleManage() },
+        { open: this.actionMenuOpen, close: () => { this.actionMenuOpen = false; } },
         { open: this.pairingOpen, close: () => this.closePairing() },
         { open: this.timeWheelOpen, close: () => { this.timeWheelOpen = false; } },
         { open: this.wheelOpen, close: () => { this.wheelOpen = false; } },
@@ -429,7 +430,6 @@ function xuntingApp() {
         { open: !!this.libFolderMenuTarget, close: () => { this.libFolderMenuTarget = null; } },
         { open: this.playlistOpen, close: () => { this.playlistOpen = false; } },
         { open: this.roleTagPickerOpen, close: () => this.closeRecordRolePicker() },
-        { open: this.actionMenuOpen, close: () => { this.actionMenuOpen = false; } },
         { open: this.deletePlayLogOpen, close: () => this.cancelDeletePlayLog() },
         { open: this.localDeleteOpen, close: () => this.cancelLocalDelete() },
         { open: this.localMkdirOpen, close: () => this.closeLocalMkdirDialog() },
@@ -7997,9 +7997,27 @@ onWheelScroll(e) {
     triggerQrImagePick() {
       if (this.qrDecoding) return;
       if (this.qrScanning) this.stopQrScan();
-      const input = this.$refs.qrFileInput;
+      this.openActionMenu('选择二维码来源', [
+        { label: '拍照扫码', action: () => this.triggerQrCameraInput() },
+        { label: '从相册选择', action: () => this.triggerQrAlbumInput() }
+      ]);
+    },
+
+    triggerQrCameraInput() {
+      if (this.qrDecoding) return;
+      const input = this.$refs && this.$refs.qrCameraInput;
       if (!input) return;
       input.value = '';
+      // 在用户点击手势栈内同步触发，防止手机浏览器拦截系统相机弹窗
+      input.click();
+    },
+
+    triggerQrAlbumInput() {
+      if (this.qrDecoding) return;
+      const input = this.$refs && this.$refs.qrFileInput;
+      if (!input) return;
+      input.value = '';
+      // 在用户点击手势栈内同步触发，防止手机浏览器拦截系统相册选择器
       input.click();
     },
 

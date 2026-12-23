@@ -161,4 +161,27 @@ class PlaybackSessionSnapshotTest {
         assertEquals(45, restored.activePlayLogAccumulatedSec)
         assertFalse(restored.activePlayLogCountedCompleted)
     }
+
+    @Test
+    fun `snapshot keeps speed null when no manual speed override is active`() {
+        val snapshot = PlaybackSessionSnapshotPolicy.createSnapshot(
+            units = sampleScheduledUnits(),
+            currentIndex = 0,
+            playbackState = Player.STATE_READY,
+            playerPositionMs = 10_000L,
+            lastKnownPositionMs = 10_000L,
+            durationMs = 300_000L,
+            manualSpeedOverride = null,
+            activeScheduleName = "早间熏听",
+            activeSlotId = 3L,
+            activeStepId = 7L,
+            activeSlotManual = false,
+            speakerDefaultVol = 60,
+            headsetMaxVol = 45,
+            planStepIds = listOf(7L, 8L),
+            nowMs = 1_765_843_500_000L
+        )
+        assertNotNull(snapshot)
+        assertEquals(null, snapshot!!.speed)
+    }
 }

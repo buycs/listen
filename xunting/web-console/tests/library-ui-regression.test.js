@@ -97,7 +97,7 @@ assert.ok(js.includes('_recordLibraryHistoryEntry') && js.includes("addEventList
 assert.ok(css.includes('.back-btn') && css.includes('.pathbar'), '返回上一级药丸与路径栏样式缺失');
 
 // 6. 版本号
-assert.ok(html.includes('?v=226') && sw.includes('xunting-shell-v226') && js.includes("webShellVersion: 'v226'"), 'Web 壳版本未升级至 v226');
+assert.ok(html.includes('?v=227') && sw.includes('xunting-shell-v227') && js.includes("webShellVersion: 'v227'"), 'Web 壳版本未升级至 v227');
 
 // 7. 设备本地新建目录 / 上传入口（收口至 Hearth + 写操作弹层）
 assert.ok(html.includes('libWriteSheetOpen = true'), '设备本地顶栏缺少 + 写操作入口');

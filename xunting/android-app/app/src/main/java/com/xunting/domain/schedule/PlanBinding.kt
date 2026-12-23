@@ -3,6 +3,7 @@ package com.xunting.domain.schedule
 import com.xunting.data.db.ListeningPlanEntity
 import com.xunting.data.db.ScheduleSlotEntity
 import com.xunting.data.db.ScheduleStepEntity
+import com.xunting.data.db.TargetType
 
 /** 更换音频目录时的处理方式 */
 enum class SourceChangeAction {
@@ -85,16 +86,31 @@ object PlanBinding {
     )
 
     /**
+     * 规范化内容选择变更判定：
+     * - FOLDER 模式不因 trackIdsJson 的 null 与 "[]" 或无关范围字段误判变更；
+     * - TRACK_RANGE 仅比较起止范围；
+     * - SPECIFIC_TRACKS 按解析后的曲目 ID 列表比较。
+     */
+    fun isSelectionChanged(old: ListeningPlanEntity, edited: ListeningPlanEntity): Boolean {
+        if (edited.targetType != old.targetType) return true
+        return when (edited.targetType) {
+            TargetType.TRACK_RANGE ->
+                edited.rangeStart != old.rangeStart || edited.rangeEnd != old.rangeEnd
+            TargetType.SPECIFIC_TRACKS ->
+                com.xunting.domain.compiler.PlanTrackSelection.parseIds(edited.trackIdsJson) !=
+                    com.xunting.domain.compiler.PlanTrackSelection.parseIds(old.trackIdsJson)
+            else -> false
+        }
+    }
+
+    /**
      * 精准 Diff 落库：
      * - 仅当 cursorIndex / ebbinghausDayIndex / 内容选择 实际变化时才清空 lastPlayedDate
      * - 仅当 cursorIndex / playMode / sourceUri / source / 内容选择 / 滑窗结构 实际变化时才归零 positionMs
      * - 仅改名称、loopAtEnd、resumeRewindSec、targetRounds 时不得误清进度与打卡日期
      */
     fun applyPlanEdit(old: ListeningPlanEntity, edited: ListeningPlanEntity): ListeningPlanEntity {
-        val selectionChanged = edited.targetType != old.targetType ||
-            edited.rangeStart != old.rangeStart ||
-            edited.rangeEnd != old.rangeEnd ||
-            edited.trackIdsJson != old.trackIdsJson
+        val selectionChanged = isSelectionChanged(old, edited)
         val progressChanged = edited.cursorIndex != old.cursorIndex ||
             edited.ebbinghausDayIndex != old.ebbinghausDayIndex
         val involvesSlidingWindow = old.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW ||

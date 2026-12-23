@@ -1243,7 +1243,7 @@ class XuntingPlaybackService : MediaSessionService() {
         if (next in queueUnits.indices) {
             settlePlayLogAsync(ended = false, clearBinding = true)
             clearAbLoop()
-            playUnitAt(next, 0L, fadeInForHeadset = false)
+            playUnitAt(next, consumeManualSwitchStartPositionMs(next), fadeInForHeadset = false)
         } else {
             finishQueueAndStop()
         }
@@ -1297,7 +1297,7 @@ class XuntingPlaybackService : MediaSessionService() {
         gapJob?.cancel()
         settlePlayLogAsync(ended = false, clearBinding = true)
         clearAbLoop()
-        playUnitAt(index, 0L, fadeInForHeadset = false)
+        playUnitAt(index, consumeManualSwitchStartPositionMs(index), fadeInForHeadset = false)
     }
 
     // ==================== 定时停止（倒计时后停止播放） ====================
@@ -1572,6 +1572,27 @@ class XuntingPlaybackService : MediaSessionService() {
             consumedIndices = consumedUnitStartIndices
         )
         consumedUnitStartIndices += targetIndex
+        return resolved
+    }
+
+    /**
+     * 手动切歌/播放列表点播时的起播偏移决策：
+     * - 跨入不同步骤时接续新步骤已编译的断点偏移（仅首次消费）；
+     * - 同一步骤内切换仍从 0L 起播。
+     */
+    private fun consumeManualSwitchStartPositionMs(targetIndex: Int): Long {
+        val targetUnit = queueUnits.getOrNull(targetIndex) ?: return 0L
+        val currentStepId = queueUnits.getOrNull(currentIndex)?.sourceStepId ?: activeStepId
+        val resolved = StepTransitionPolicy.resolveManualSwitchStartPositionMs(
+            currentStepId = currentStepId,
+            targetStepId = targetUnit.sourceStepId,
+            unitStartPositionMs = targetUnit.startPositionMs,
+            targetIndex = targetIndex,
+            consumedIndices = consumedUnitStartIndices
+        )
+        if (targetUnit.sourceStepId != currentStepId) {
+            consumedUnitStartIndices += targetIndex
+        }
         return resolved
     }
 
@@ -2629,8 +2650,14 @@ class XuntingPlaybackService : MediaSessionService() {
         queueEndedStandby = false
         suppressPlayLogSnapshotPersist = false
         lastKnownPositionMs = startPositionMs.coerceAtLeast(0L)
-        // 检测是否进入了新的串联步骤，重置该步骤的真实墙钟倒计时起点、首曲高水位并落盘 DAILY 延迟推进
-        if (unit.sourceStepId != activeStepId) {
+        // 检测是否进入了新的串联步骤：必须先记录 previousStepId 并清零前步临时手动倍速覆盖，再更新 activeStepId
+        val previousStepId = activeStepId
+        if (unit.sourceStepId != previousStepId) {
+            manualSpeedOverride = StepTransitionPolicy.resolveManualSpeedOverrideForStep(
+                previousStepId = previousStepId,
+                nextStepId = unit.sourceStepId,
+                currentManualOverride = manualSpeedOverride
+            )
             activeStepId = unit.sourceStepId
             activeStepStartElapsedMs = SystemClock.elapsedRealtime()
             activeStepPlayElapsedMs = 0L

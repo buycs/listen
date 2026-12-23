@@ -375,3 +375,47 @@ object UnitStartPositionPolicy {
         return unitStartPositionMs.coerceAtLeast(0L)
     }
 }
+
+/**
+ * 跨步骤切换策略（纯函数，便于 JVM 单测）：
+ * - 跨步骤切入时清零前一步骤的临时手动倍速覆盖，确保新步骤按自身设定倍速生效；
+ * - 手动切歌/播放列表点播跨入新步骤时，接续该步骤已编译的断点偏移（仅首次消费）；同步骤内切歌仍从 0L 起播。
+ */
+object StepTransitionPolicy {
+
+    /**
+     * 在 activeStepId 更新为 nextStepId 之前调用：
+     * 仅当从已有有效步骤（previousStepId > 0L）切换到不同步骤时清零手动倍速覆盖。
+     */
+    fun resolveManualSpeedOverrideForStep(
+        previousStepId: Long,
+        nextStepId: Long,
+        currentManualOverride: Float?
+    ): Float? {
+        return if (previousStepId > 0L && nextStepId != previousStepId) {
+            null
+        } else {
+            currentManualOverride
+        }
+    }
+
+    /**
+     * 计算手动切歌/点播目标单元的起播位置：
+     * - 跨步骤切换时委托 UnitStartPositionPolicy 一次性消费目标单元断点；
+     * - 同一步骤内切换返回 0L。
+     */
+    fun resolveManualSwitchStartPositionMs(
+        currentStepId: Long,
+        targetStepId: Long,
+        unitStartPositionMs: Long,
+        targetIndex: Int,
+        consumedIndices: Set<Int>
+    ): Long {
+        if (targetStepId == currentStepId) return 0L
+        return UnitStartPositionPolicy.resolveAutoAdvanceStartPositionMs(
+            unitStartPositionMs = unitStartPositionMs,
+            targetIndex = targetIndex,
+            consumedIndices = consumedIndices
+        )
+    }
+}

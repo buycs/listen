@@ -936,9 +936,21 @@ class RemoteCommandRouter(
                         val edited = existing.copy(
                             name = p?.str("name")?.ifBlank { existing.name } ?: existing.name,
                             targetType = targetType,
-                            rangeStart = p?.int("rangeStart") ?: existing.rangeStart,
-                            rangeEnd = p?.int("rangeEnd") ?: existing.rangeEnd,
-                            trackIdsJson = com.xunting.domain.compiler.PlanTrackSelection.encodeIds(trackIds),
+                            rangeStart = if (targetType == TargetType.TRACK_RANGE) {
+                                p?.int("rangeStart") ?: existing.rangeStart
+                            } else {
+                                null
+                            },
+                            rangeEnd = if (targetType == TargetType.TRACK_RANGE) {
+                                p?.int("rangeEnd") ?: existing.rangeEnd
+                            } else {
+                                null
+                            },
+                            trackIdsJson = if (targetType == TargetType.SPECIFIC_TRACKS) {
+                                com.xunting.domain.compiler.PlanTrackSelection.encodeIds(trackIds)
+                            } else {
+                                null
+                            },
                             playMode = nextPlayMode,
                             windowSize = (p?.int("windowSize") ?: existing.windowSize).coerceAtLeast(1),
                             stepSize = (p?.int("stepSize") ?: existing.stepSize).coerceAtLeast(1),

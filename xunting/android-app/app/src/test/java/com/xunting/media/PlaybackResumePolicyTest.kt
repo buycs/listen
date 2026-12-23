@@ -256,4 +256,76 @@ class PlaybackResumePolicyTest {
             UnitStartPositionPolicy.resolveAutoAdvanceStartPositionMs(0L, 6, consumed)
         )
     }
+
+    @Test
+    fun stepTransitionClearsManualSpeedOverrideOnlyWhenCrossingSteps() {
+        // 队列首次起播（previousStepId <= 0）保留传入覆盖（如恢复当前快照场景）
+        assertEquals(
+            1.20f,
+            StepTransitionPolicy.resolveManualSpeedOverrideForStep(
+                previousStepId = -1L,
+                nextStepId = 10L,
+                currentManualOverride = 1.20f
+            )
+        )
+        // 同一步骤内切歌保留手动倍速覆盖
+        assertEquals(
+            1.20f,
+            StepTransitionPolicy.resolveManualSpeedOverrideForStep(
+                previousStepId = 10L,
+                nextStepId = 10L,
+                currentManualOverride = 1.20f
+            )
+        )
+        // 跨步骤切换（step 10 -> step 20）必须清零前步覆盖，让新步骤 1.50x 生效
+        assertNull(
+            StepTransitionPolicy.resolveManualSpeedOverrideForStep(
+                previousStepId = 10L,
+                nextStepId = 20L,
+                currentManualOverride = 1.20f
+            )
+        )
+    }
+
+    @Test
+    fun manualSwitchResumesStartPositionOnlyWhenCrossingIntoNewStep() {
+        val consumed = mutableSetOf<Int>()
+
+        // 同一步骤内手动切歌/点播始终从 0L 起播
+        assertEquals(
+            0L,
+            StepTransitionPolicy.resolveManualSwitchStartPositionMs(
+                currentStepId = 10L,
+                targetStepId = 10L,
+                unitStartPositionMs = 873_000L,
+                targetIndex = 5,
+                consumedIndices = consumed
+            )
+        )
+
+        // 手动切入第 2 步首曲（index=36）：首次接续断点 873_000ms
+        assertEquals(
+            873_000L,
+            StepTransitionPolicy.resolveManualSwitchStartPositionMs(
+                currentStepId = 10L,
+                targetStepId = 20L,
+                unitStartPositionMs = 873_000L,
+                targetIndex = 36,
+                consumedIndices = consumed
+            )
+        )
+        consumed += 36
+
+        // 二次再切回已消费下标归 0L
+        assertEquals(
+            0L,
+            StepTransitionPolicy.resolveManualSwitchStartPositionMs(
+                currentStepId = 10L,
+                targetStepId = 20L,
+                unitStartPositionMs = 873_000L,
+                targetIndex = 36,
+                consumedIndices = consumed
+            )
+        )
+    }
 }
