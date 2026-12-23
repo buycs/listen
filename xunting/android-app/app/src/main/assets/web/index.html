@@ -168,7 +168,7 @@
     <section class="np-stage" :class="isControlsDisabled() ? 'controls-disabled' : ''">
       <div class="np-eyebrow">
         <span class="eq" :class="status.playing && !tempPauseActive() ? '' : 'paused'" aria-hidden="true"><i></i><i></i><i></i></span>
-        <span class="ey-txt" x-text="(tempPauseActive() ? '临时暂停中' : (status.playing ? '正在播放' : '已暂停')) + (status.activeScheduleName ? (' · ' + status.activeScheduleName) : '') + (status.softStopPendingFinish ? ' · 本首播完即停' : '')"></span>
+        <span class="ey-txt" x-text="playerEyebrowText()"></span>
         <span class="q-idx num" x-show="status.queueTotal > 0" x-text="(status.queueIndex + 1) + ' / ' + status.queueTotal"></span>
       </div>
 
@@ -350,7 +350,10 @@
               <b x-text="status.nextTrigger.scheduleName"></b>
             </div>
             <div class="next-meta">
-              <span x-text="status.nextTrigger.label"></span>
+              <span x-show="!!status.nextTrigger.label" x-text="status.nextTrigger.label"></span>
+              <span class="nm-sep" aria-hidden="true" x-show="!!status.nextTrigger.label && !!nextTriggerCountdownText()">·</span>
+              <span class="num" x-show="!!nextTriggerCountdownText()" x-text="nextTriggerCountdownText()"></span>
+              <span class="nm-sep" aria-hidden="true" x-show="!!status.nextTrigger.label || !!nextTriggerCountdownText()">·</span>
               <span><svg class="i xs" aria-hidden="true"><use href="#i-download"/></svg><span x-text="'离线 ' + status.nextTrigger.cachedReady"></span></span>
             </div>
           </div>
@@ -377,7 +380,7 @@
           <span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-radio"/></svg></span>
           <div class="r-main">
             <div class="r-t" x-text="hasExpiredCloudProvider() ? '网盘服务需留意' : '播放端体检正常'"></div>
-            <div class="r-s ellipsis num" x-text="'电量 ' + (status.health.batteryPct || 0) + '% · ' + Math.round(status.health.batteryTempC || 0) + '℃ · 剩余 ' + (status.health.freeStorageGb || 0) + ' GB · ' + cloudServiceLabel()"></div>
+            <div class="r-s ellipsis num" x-text="healthSummaryLine()"></div>
           </div>
           <svg class="i sm" style="color:var(--ink-3);transition:transform var(--base)" :style="healthOpen ? 'transform:rotate(180deg)' : ''" aria-hidden="true"><use href="#i-chev-d"/></svg>
         </button>
@@ -429,7 +432,7 @@
         </button>
         <button type="button" class="chip surface hero-vol-chip" @click="schedVolSheetOpen = true">
           <svg class="i xs" aria-hidden="true"><use href="#i-speaker"/></svg>
-          <span class="num" x-text="'默认音量 ' + (status.settings.speakerDefaultVol == null ? 50 : status.settings.speakerDefaultVol) + '%/' + (status.settings.scheduleHeadsetVol == null ? 60 : status.settings.scheduleHeadsetVol) + '%'"></span>
+          <span class="num" x-text="'外放 ' + (status.settings.speakerDefaultVol == null ? 50 : status.settings.speakerDefaultVol) + '% / 耳机 ' + (status.settings.scheduleHeadsetVol == null ? 60 : status.settings.scheduleHeadsetVol) + '%'"></span>
         </button>
       </div>
     </div>
@@ -1088,9 +1091,9 @@
           </button>
         </div>
 
-        <div class="notice-pill" style="margin-top:10px" x-show="transportMode !== 'LOCAL'">
+        <div class="notice-pill single-line" style="margin-top:10px" x-show="transportMode !== 'LOCAL'">
           <svg class="i sm" aria-hidden="true"><use href="#i-wifi"/></svg>
-          <div class="n-body"><span>外出模式仅可浏览，切居家直连后可新建或上传</span></div>
+          <div class="n-body"><span class="ellipsis">外出仅可浏览，切居家可新建/上传</span></div>
           <button type="button" class="n-act" x-show="!!savedLanUrl" @click="switchTopMode('home')">切居家</button>
         </div>
 

@@ -1134,12 +1134,18 @@ function xuntingApp() {
         this.refreshVisibleState();
       };
       document.addEventListener('visibilitychange', this._onVisibilityChange);
-      // 定时停止 / 临时暂停倒计时用的本地时钟（仅存在活跃倒计时时更新，平时零唤醒）
+      // 定时停止 / 临时暂停倒计时用的本地时钟（仅存在活跃倒计时时更新，平时零唤醒）；每 30s 刷新一次相对预告时钟
+      this._lastClockMinuteTick = Date.now();
       setInterval(() => {
+        const now = Date.now();
+        if (now - (this._lastClockMinuteTick || 0) >= 30000) {
+          this._lastClockMinuteTick = now;
+          this.clockMinuteTick = now;
+        }
         const hasTempPause = Number((this.status && this.status.tempPauseUntilMs) || 0) > 0;
         const hasSleepTimer = Number((this.status && this.status.sleepTimerEndAtMs) || 0) > 0;
         if (!hasTempPause && !hasSleepTimer) return;
-        this.nowMs = Date.now();
+        this.nowMs = now;
         this._resyncTempPauseExpiryOnce();
       }, 1000);
 
@@ -1764,8 +1770,73 @@ function xuntingApp() {
       return window.XuntingTransport.nodeShortLabel(this.transportMode, this.mqttNodeMode(), this.activeNodeId);
     },
 
+    /** 顶栏跑马灯音频短名：蓝牙设备去掉冗余「蓝牙音箱(…)」外壳，直接滚短设备名 */
+    topbarAudioShort() {
+      const type = String((this.status && this.status.audioOutputType) || '').trim().toUpperCase();
+      const rawName = String((this.status && this.status.audioOutputDeviceName) || '').trim();
+      if ((type === 'BLUETOOTH_SPEAKER' || type === 'BLUETOOTH_HEADPHONES') && rawName) {
+        return this._truncateDeviceName(rawName, 12);
+      }
+      return this.audioOutputShort();
+    },
+
     topbarSummaryTail() {
-      return [this.audioOutputShort(), this.topbarNodeShort()].filter(Boolean).join(' · ');
+      return [this.topbarAudioShort(), this.topbarNodeShort()].filter(Boolean).join(' · ');
+    },
+
+    /** 播控首页顶部眉题：补全排课模式信息（如「已暂停 · 上学日 · 早起」） */
+    playerEyebrowText() {
+      const parts = [this.tempPauseActive() ? '临时暂停中' : (this.status && this.status.playing ? '正在播放' : '已暂停')];
+      const schedName = String((this.status && this.status.activeScheduleName) || '').trim();
+      if (schedName) {
+        const ctrl = (this.scheduleState && this.scheduleState.control) || {};
+        let modeName = '';
+        if (ctrl.isLongHoliday) {
+          modeName = this.modeLabel('LONG_HOLIDAY');
+        } else if (this.scheduleState && this.scheduleState.activeModeToday) {
+          modeName = this.modeLabel(this.scheduleState.activeModeToday);
+        } else if (this.status && this.status.nextTrigger && this.status.nextTrigger.label) {
+          modeName = String(this.status.nextTrigger.label).trim();
+        }
+        if (modeName && schedName.indexOf(modeName) === -1) {
+          parts.push(modeName);
+        }
+        parts.push(schedName);
+      }
+      if (this.status && this.status.softStopPendingFinish) {
+        parts.push('本首播完即停');
+      }
+      return parts.join(' · ');
+    },
+
+    /** 「下一场预告」相对倒计时（依赖本地 30s 刷新时钟，不发 MQTT 包） */
+    nextTriggerCountdownText() {
+      const now = Number(this.clockMinuteTick) || Date.now();
+      const epochSec = Number(this.status && this.status.nextTrigger && this.status.nextTrigger.epochSec) || 0;
+      if (epochSec <= 0) return '';
+      const diffSec = Math.floor((epochSec * 1000 - now) / 1000);
+      if (diffSec <= 0) return '';
+      if (diffSec < 60) return '即将开始';
+      const totalMin = Math.floor(diffSec / 60);
+      if (totalMin < 60) return '还有 ' + totalMin + ' 分';
+      const totalHours = Math.floor(totalMin / 60);
+      const remMin = totalMin % 60;
+      if (totalHours >= 24) {
+        const days = Math.floor(totalHours / 24);
+        const remH = totalHours % 24;
+        return remH > 0 ? ('还有 ' + days + ' 天 ' + remH + ' 小时') : ('还有 ' + days + ' 天');
+      }
+      return remMin > 0 ? ('还有 ' + totalHours + ' 小时 ' + remMin + ' 分') : ('还有 ' + totalHours + ' 小时');
+    },
+
+    /** 播控首页底部设备体检精简摘要，避免窄屏末尾截断 */
+    healthSummaryLine() {
+      const h = (this.status && this.status.health) || {};
+      const pct = h.batteryPct || 0;
+      const temp = Math.round(h.batteryTempC || 0);
+      const free = h.freeStorageGb || 0;
+      const cloud = this.hasExpiredCloudProvider() ? '网盘异常' : (h.openListAlive ? '网盘正常' : '网盘未启');
+      return '电量 ' + pct + '% · ' + temp + '°C · 剩 ' + free + 'GB · ' + cloud;
     },
 
     hasDeviceSummary() {
@@ -2774,10 +2845,19 @@ function xuntingApp() {
       }[m] || m;
     },
 
+    /** 计划播放模式文案（滑窗开启断点续播时显式拼出「续播」） */
+    planModeWithResumeLabel(plan) {
+      if (!plan) return '';
+      if (plan.playMode === 'SLIDING_WINDOW' && this.isSlidingResumeEnabled(plan)) {
+        return '滑动窗口 · 续播';
+      }
+      return this.planModeLabel(plan.playMode);
+    },
+
     stepSummary(step) {
       const plan = this.planById(step.planId);
-      const mode = plan ? this.planModeLabel(plan.playMode) : '';
-      return mode + ' · ' + this.stepStopText(step);
+      const mode = this.planModeWithResumeLabel(plan);
+      return [mode, this.stepStopText(step)].filter(Boolean).join(' · ');
     },
 
     stepStopText(step) {
@@ -3020,7 +3100,7 @@ function xuntingApp() {
     },
 
     planCardMeta(p) {
-      const mode = this.planModeLabel(p.playMode);
+      const mode = this.planModeWithResumeLabel(p);
       const count = Number(p.trackCount) || 0;
       let extra = '';
       if (p.playMode === 'SEQ_RESUME') extra = ' · 第 ' + ((Number(p.cursorIndex) || 0) + 1) + ' 集';
@@ -4994,6 +5074,7 @@ function xuntingApp() {
     sleepTimerOpen: false,
     sleepTimerCustom: 30,
     nowMs: Date.now(),
+    clockMinuteTick: Date.now(),
     // 进度条拖动中的本地比例（null 表示跟随设备状态）
     seekDragRatio: null,
 
