@@ -448,6 +448,13 @@ private fun PlaybackSecuritySection(
             onCheckedChange = { viewModel.setLoudnessNorm(it) }
         )
         SettingsDivider()
+        SettingsSwitchRow(
+            title = "播放淡入淡出",
+            desc = "开播柔和渐入，定时结束平缓渐弱",
+            checked = settings.audioFadeEnabled,
+            onCheckedChange = { viewModel.setAudioFadeEnabled(it) }
+        )
+        SettingsDivider()
         val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
         var hasOverlayPermission by remember { mutableStateOf(KeepAliveHelper.canDrawOverlays(context)) }
         androidx.compose.runtime.DisposableEffect(lifecycleOwner) {

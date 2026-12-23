@@ -1003,6 +1003,7 @@ fun HomeScreen(
             queue = pb.queue,
             currentIndex = pb.queueIndex,
             onPlay = { viewModel.playQueueItem(it) },
+            onClearQueue = { viewModel.clearPlaybackQueue() },
             onDismiss = { showPlaylist = false }
         )
     }
@@ -1029,16 +1030,40 @@ private fun PlaylistSheet(
     queue: List<QueueItemUi>,
     currentIndex: Int,
     onPlay: (Int) -> Unit,
+    onClearQueue: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState()
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
+    var showClearConfirm by remember { mutableStateOf(false) }
     // 打开时把当前曲目滚到可见范围（上方多留 2 条作为上下文）
     LaunchedEffect(currentIndex) {
         if (currentIndex in queue.indices) {
             listState.scrollToItem((currentIndex - 2).coerceAtLeast(0))
         }
+    }
+    if (showClearConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearConfirm = false },
+            text = { Text("清空当前待播队列？") },
+            dismissButton = {
+                TextButton(onClick = { showClearConfirm = false }) {
+                    Text("取消")
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearConfirm = false
+                        onClearQueue()
+                        scope.launch { sheetState.hide() }.invokeOnCompletion { onDismiss() }
+                    }
+                ) {
+                    Text("清空")
+                }
+            }
+        )
     }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1049,12 +1074,28 @@ private fun PlaylistSheet(
                 .fillMaxWidth()
                 .fillMaxHeight(0.62f)
         ) {
-            Text(
-                text = "播放列表（${queue.size}）",
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 12.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "播放列表（${queue.size}）",
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                if (queue.isNotEmpty()) {
+                    TextButton(onClick = { showClearConfirm = true }) {
+                        Text(
+                            text = "清空",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
             LazyColumn(
                 state = listState,
                 modifier = Modifier

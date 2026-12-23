@@ -251,6 +251,9 @@ class XuntingPlaybackService : MediaSessionService() {
     // 队列彻底结束清空现场快照后，禁止账本状态回调再把旧快照写回
     @Volatile
     private var suppressPlayLogSnapshotPersist: Boolean = false
+    // 手动清空队列进行中门禁：拦截 clearMediaItems()/stop() 引发的回调，防止空状态或 0ms 覆盖已存断点
+    @Volatile
+    private var isClearingQueue: Boolean = false
     private var lastTickElapsedMs: Long = 0L
     private var consecutiveErrorCount: Int = 0
 
@@ -265,7 +268,11 @@ class XuntingPlaybackService : MediaSessionService() {
 
     // 定时任务句柄
     private var monitorJob: Job? = null
-    private var fadeJob: Job? = null
+    private lateinit var audioFadeController: AudioFadeController
+    @Volatile
+    private var audioFadeEnabled: Boolean = true
+    @Volatile
+    private var sleepTimerFadingOut: Boolean = false
     // 定时停止：sleepTimerEndAtMs > 0 表示倒计时进行中；sleepTimerStopAfterTrack 表示播完当前这首再停
     private var sleepTimerJob: Job? = null
     private var sleepTimerEndAtMs: Long = 0L
@@ -607,6 +614,15 @@ class XuntingPlaybackService : MediaSessionService() {
             scope = serviceScope,
             activeBluetoothDeviceProvider = { activeBluetoothDevice }
         ).also { it.register() }
+        audioFadeController = AudioFadeController(
+            scope = serviceScope,
+            getVolume = { currentFadeMultiplier },
+            setVolume = { mult ->
+                currentFadeMultiplier = mult.coerceIn(0f, 1f)
+                applyEffectivePlayerVolume()
+            },
+            isEnabled = { audioFadeEnabled }
+        )
         registerBluetoothRouteTracking()
 
         mediaSession = MediaSession.Builder(this, player)
@@ -736,7 +752,7 @@ class XuntingPlaybackService : MediaSessionService() {
         val durationMs = currentPlaybackDurationForSettle()
         val seqSnapshot = captureSeqResumeSnapshot()
         monitorJob?.cancel()
-        fadeJob?.cancel()
+        cancelFadeAndReset()
         gapJob?.cancel()
         cancelHomeSpeakerAutoConnect()
         seamlessResumeJob?.cancel()
@@ -785,6 +801,7 @@ class XuntingPlaybackService : MediaSessionService() {
         seamlessResumeJob?.cancel()
         seamlessResumeJob = null
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
+        cancelFadeAndReset()
         gapJob?.cancel()
         clearPendingPreempt()
         interruptNetdiskBufferingIfNeeded()
@@ -852,7 +869,7 @@ class XuntingPlaybackService : MediaSessionService() {
             sleepTimerStopAfterTrack = false
             consecutiveErrorCount = 0
             startForeground(NOTIFICATION_ID, buildNotification("正在播放：${folder.name}"))
-            playUnitAt(idx, seekPos, fadeInForHeadset = audioEffects.isCurrentlyHeadset())
+            playUnitAt(idx, seekPos, fadeIn = true)
         }
     }
 
@@ -861,6 +878,7 @@ class XuntingPlaybackService : MediaSessionService() {
      */
     fun playTrack(trackId: Long, source: String? = null) {
         preemptOngoingRestore()
+        cancelFadeAndReset()
         interruptNetdiskBufferingIfNeeded()
         serviceScope.launch {
             val track: TrackEntity = withContext(Dispatchers.IO) {
@@ -891,12 +909,99 @@ class XuntingPlaybackService : MediaSessionService() {
         }
     }
 
+    /**
+     * 安全清空当前待播队列（用户主动收摊）：
+     * 严格按 1.补存进度 -> 2.复位渐变 -> 3.停播清场 顺序执行，全程持有 isClearingQueue 拦截播放器回调。
+     */
+    fun clearQueue() {
+        if (isClearingQueue) return
+        isClearingQueue = true
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            try {
+                // 前置清理所有可能自动拉起的定时与恢复任务
+                preemptOngoingRestore()
+                stopSeqResumeHeartbeat()
+                clearTempPauseAndCompensateStepClock(compensateStepClock = false)
+                sleepTimerJob?.cancel()
+                sleepTimerJob = null
+                sleepTimerEndAtMs = 0L
+                sleepTimerStopAfterTrack = false
+                gapJob?.cancel()
+                gapJob = null
+                clearPendingPreempt()
+                seamlessResumeJob?.cancel()
+                seamlessResumeJob = null
+                netdiskStallGuard.reset()
+                streamReconnectGuard.reset()
+
+                // 1. 先补存进度（此时队列元数据、时间槽绑定与播放器位置仍完好）
+                val finalPosMs = currentPlaybackPositionForSettle()
+                val finalDurMs = currentPlaybackDurationForSettle()
+                if (activeSlotId != null) {
+                    persistActiveSlotProgressAwait(naturalEnd = false, stepCompleted = false)
+                }
+                saveCurrentFolderResumeAsync()
+                suppressPlayLogSnapshotPersist = true
+                settlePlayLogAsync(
+                    ended = false,
+                    clearBinding = true,
+                    positionMs = finalPosMs,
+                    durationMs = finalDurMs
+                )
+
+                // 2. 复位渐变（立即取消进行中的淡入/淡出并恢复软音量至 1.0f）
+                cancelFadeAndReset()
+
+                // 3. 停播清场并标记主动收摊，避免蓝牙/路由/前台刷新自动拉起
+                userManuallyPaused = true
+                wasPlayingBeforeRouteSwitch = false
+                queueEndedStandby = false
+                clearSlotSession()
+                activePlan = null
+                activePlanStepIds = emptyList()
+                queueUnits = emptyList()
+                queueUiSource = null
+                queueUiCache = emptyList()
+                currentIndex = -1
+                activeStepId = -1L
+                activeStepStartElapsedMs = 0L
+                lastKnownPositionMs = 0L
+                softStopWaitingTrackEnd = false
+                manualSpeedOverride = null
+                consecutiveErrorCount = 0
+                clearAbLoop()
+
+                player.playWhenReady = false
+                player.stop()
+                player.clearMediaItems()
+
+                withContext(Dispatchers.IO) {
+                    runCatching { app.preferences.clearPlaybackQueueSnapshot() }
+                }
+
+                audioEffects.setPlayingState(false)
+                releasePlaybackWakeLock()
+                clearWakeupTraceAndReleaseRelay("queue_cleared")
+                lockScreenDismissedInCurrentLock = false
+                dismissLockScreenPlayerAndCancelNotification()
+                updateForegroundNotification("当前暂无播放任务")
+                syncUiState()
+                PlaybackAppWidgetProvider.requestUpdate(this@XuntingPlaybackService)
+                app.notifyRemoteChannels(pushSchedules = false)
+                Log.i(TAG, "已安全清空待播队列并补存播放断点")
+            } finally {
+                isClearingQueue = false
+            }
+        }
+    }
+
     /** 本地文件删除前调用：若当前占用待删文件，立即 stop 释放 Media3/文件句柄并结束当前队列 */
     fun releaseForLocalDeletion(affectedTrackIds: Set<Long>) {
         val unit = queueUnits.getOrNull(currentIndex) ?: return
         if (unit.trackId !in affectedTrackIds) return
         netdiskStallGuard.reset()
         streamReconnectGuard.reset()
+        cancelFadeAndReset()
         runCatching { player.stop() }
         finishQueueAndStop(clearContinueDaily = false)
     }
@@ -945,7 +1050,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 wasPlayingBeforeRouteSwitch = false
                 seamlessResumeJob?.cancel()
                 seamlessResumeJob = null
-                fadeJob?.cancel()
+                cancelFadeAndReset()
                 gapJob?.cancel()
                 if (player.isPlaying) {
                     lastKnownPositionMs = player.currentPosition.coerceAtLeast(lastKnownPositionMs)
@@ -1055,11 +1160,10 @@ class XuntingPlaybackService : MediaSessionService() {
         seamlessResumeJob?.cancel()
         seamlessResumeJob = null
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
-        fadeJob?.cancel()
+        cancelFadeAndReset()
         gapJob?.cancel()
         stopSeqResumeHeartbeat()
         clearPendingPreempt()
-        stepFadeOutInProgress = false
         interruptNetdiskBufferingIfNeeded()
         // 自动串播被暂停：先存后停，进度冻结
         persistActiveSlotProgress(naturalEnd = false, stepCompleted = false)
@@ -1141,7 +1245,9 @@ class XuntingPlaybackService : MediaSessionService() {
                     acquirePlaybackWakeLock()
                     player.seekTo(0, 0L)
                     startPlayLogForStandbyUnit(startPositionMs = 0L)
-                    player.play()
+                    stepFadeOutInProgress = false
+                    sleepTimerFadingOut = false
+                    audioFadeController.startFadeIn { player.play() }
                     audioEffects.setPlayingState(true)
                     lastTickElapsedMs = SystemClock.elapsedRealtime()
                     persistSessionSnapshot(force = true)
@@ -1153,7 +1259,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 }
                 // 重载起播：停在末曲末尾/STATE_ENDED，或待命预载已退化/报错，重新解析第 1 首 URI 起播
                 ensureForegroundAndAudioFocusForResume()
-                playUnitAt(0, 0L, fadeInForHeadset = audioEffects.isCurrentlyHeadset(), autoPlay = true)
+                playUnitAt(0, 0L, fadeIn = true, autoPlay = true)
                 return
             }
         }
@@ -1192,7 +1298,7 @@ class XuntingPlaybackService : MediaSessionService() {
                     "检测到播放器退化态(state=${player.playbackState}, err=${player.playerError?.errorCodeName}, items=${player.mediaItemCount})，自愈重载「${unit.title}」于 ${safePosMs}ms"
                 )
                 ensureForegroundAndAudioFocusForResume()
-                reloadCurrentUnitPreservingStats(safePosMs, fadeInForHeadset = audioEffects.isCurrentlyHeadset())
+                reloadCurrentUnitPreservingStats(safePosMs, fadeIn = true)
                 return
             }
             ResumeAction.DIRECT_PLAY -> {
@@ -1203,14 +1309,9 @@ class XuntingPlaybackService : MediaSessionService() {
                 if (player.currentPosition < 500L && lastKnownPositionMs > 1_000L) {
                     player.seekTo(lastKnownPositionMs)
                 }
-                val shouldFade = audioEffects.isCurrentlyHeadset()
-                if (shouldFade) {
-                    startHeadsetFadeIn()
-                } else {
-                    currentFadeMultiplier = 1.0f
-                    applyEffectivePlayerVolume()
-                }
-                player.play()
+                stepFadeOutInProgress = false
+                sleepTimerFadingOut = false
+                audioFadeController.startFadeIn { player.play() }
                 audioEffects.setPlayingState(true)
                 lastTickElapsedMs = SystemClock.elapsedRealtime()
                 syncUiState()
@@ -1233,6 +1334,7 @@ class XuntingPlaybackService : MediaSessionService() {
 
     fun nextTrack() {
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
+        cancelFadeAndReset()
         gapJob?.cancel()
         clearPendingPreempt()
         interruptNetdiskBufferingIfNeeded()
@@ -1243,7 +1345,7 @@ class XuntingPlaybackService : MediaSessionService() {
         if (next in queueUnits.indices) {
             settlePlayLogAsync(ended = false, clearBinding = true)
             clearAbLoop()
-            playUnitAt(next, consumeManualSwitchStartPositionMs(next), fadeInForHeadset = false)
+            playUnitAt(next, consumeManualSwitchStartPositionMs(next), fadeIn = false)
         } else {
             finishQueueAndStop()
         }
@@ -1251,6 +1353,7 @@ class XuntingPlaybackService : MediaSessionService() {
 
     fun previousTrack() {
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
+        cancelFadeAndReset()
         gapJob?.cancel()
         clearPendingPreempt()
         interruptNetdiskBufferingIfNeeded()
@@ -1280,7 +1383,7 @@ class XuntingPlaybackService : MediaSessionService() {
         val prev = (currentIndex - 1).coerceAtLeast(0)
         settlePlayLogAsync(ended = false, clearBinding = true)
         clearAbLoop()
-        playUnitAt(prev, 0L, fadeInForHeadset = false)
+        playUnitAt(prev, 0L, fadeIn = false)
     }
 
     /**
@@ -1288,6 +1391,7 @@ class XuntingPlaybackService : MediaSessionService() {
      */
     fun playQueueItemAt(index: Int) {
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
+        cancelFadeAndReset()
         gapJob?.cancel()
         clearPendingPreempt()
         interruptNetdiskBufferingIfNeeded()
@@ -1297,17 +1401,20 @@ class XuntingPlaybackService : MediaSessionService() {
         gapJob?.cancel()
         settlePlayLogAsync(ended = false, clearBinding = true)
         clearAbLoop()
-        playUnitAt(index, consumeManualSwitchStartPositionMs(index), fadeInForHeadset = false)
+        playUnitAt(index, consumeManualSwitchStartPositionMs(index), fadeIn = false)
     }
 
     // ==================== 定时停止（倒计时后停止播放） ====================
 
     /**
-     * minutes 分钟后 2 秒淡出并暂停播放，保留断点与当日剩余队列，之后可继续播放（minutes <= 0 等同取消）
+     * minutes 分钟后柔和淡出并暂停播放，保留断点与当日剩余队列，之后可继续播放（minutes <= 0 等同取消）
      */
     fun setSleepTimer(minutes: Int) {
         sleepTimerJob?.cancel()
         sleepTimerStopAfterTrack = false
+        if (sleepTimerFadingOut) {
+            cancelFadeAndReset()
+        }
         if (minutes <= 0) {
             sleepTimerEndAtMs = 0L
             syncUiState()
@@ -1318,7 +1425,38 @@ class XuntingPlaybackService : MediaSessionService() {
         sleepTimerJob = serviceScope.launch {
             delay(minutes * 60_000L)
             sleepTimerEndAtMs = 0L
-            fadeOutAndStop(durationMs = 2_000L, saveDailySnapshot = true)
+            if (!player.isPlaying) {
+                syncUiState()
+                return@launch
+            }
+            sleepTimerFadingOut = true
+            audioFadeController.startFadeOutAndPause(
+                onPause = {
+                    userManuallyPaused = true
+                    wasPlayingBeforeRouteSwitch = false
+                    seamlessResumeJob?.cancel()
+                    seamlessResumeJob = null
+                    clearTempPauseAndCompensateStepClock(compensateStepClock = false)
+                    gapJob?.cancel()
+                    stopSeqResumeHeartbeat()
+                    clearPendingPreempt()
+                    persistActiveSlotProgress(naturalEnd = false, stepCompleted = false)
+                    if (player.isPlaying) {
+                        lastKnownPositionMs = player.currentPosition.coerceAtLeast(lastKnownPositionMs)
+                        player.pause()
+                    }
+                    audioEffects.setPlayingState(false)
+                    releasePlaybackWakeLock()
+                    saveCurrentFolderResumeAsync()
+                    settlePlayLogAsync(ended = false, clearBinding = false)
+                    persistSessionSnapshot(force = true)
+                    refreshDaemonNotification()
+                    syncUiState()
+                },
+                onCompleted = {
+                    sleepTimerFadingOut = false
+                }
+            )
         }
     }
 
@@ -1328,6 +1466,9 @@ class XuntingPlaybackService : MediaSessionService() {
     fun setSleepTimerFinishCurrentTrack() {
         sleepTimerJob?.cancel()
         sleepTimerEndAtMs = 0L
+        if (sleepTimerFadingOut) {
+            cancelFadeAndReset()
+        }
         sleepTimerStopAfterTrack = true
         syncUiState()
     }
@@ -1336,6 +1477,9 @@ class XuntingPlaybackService : MediaSessionService() {
         sleepTimerJob?.cancel()
         sleepTimerEndAtMs = 0L
         sleepTimerStopAfterTrack = false
+        if (sleepTimerFadingOut) {
+            cancelFadeAndReset()
+        }
         syncUiState()
     }
 
@@ -1451,11 +1595,15 @@ class XuntingPlaybackService : MediaSessionService() {
         preemptOngoingRestore()
         // 新定时排课或手动试播触发时，立即取消旧的临时暂停定时器
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
+        // 若正处于上一场的淡出收尾中，先立即取消防止旧协程在几秒后把新排课暂停
+        if (stepFadeOutInProgress || sleepTimerFadingOut) {
+            cancelFadeAndReset()
+        }
         // 换场前必须等待旧会话断点落盘完成，消除异步写读竞态
         if (activeSlotId != null) {
             persistActiveSlotProgressAwait(naturalEnd = false, stepCompleted = false)
         }
-        // 撞上正在播放的内容：剩余不足 30 秒等播完，否则 1.5 秒渐弱抢占
+        // 撞上正在播放的内容：剩余不足 30 秒等播完，否则立即取消旧渐变并瞬停抢占，新排课随后走柔和淡入
         if (player.isPlaying && currentIndex in queueUnits.indices) {
             val remainingMs = estimateCurrentTrackRemainingWallMs()
             if (PreemptPolicy.decide(remainingMs) == PreemptAction.WAIT_FOR_TRACK_END) {
@@ -1467,23 +1615,41 @@ class XuntingPlaybackService : MediaSessionService() {
                 pendingPreemptJob = serviceScope.launch {
                     delay(35_000L)
                     if (pendingPreemptSlotId == slotId && pendingPreemptStepId == stepId) {
-                        Log.w(TAG, "撞车挂起超过 35 秒，强制渐弱接管")
+                        Log.w(TAG, "撞车挂起超过 35 秒，强制瞬停接管")
                         val nextManual = pendingPreemptManual
                         pendingPreemptSlotId = null
                         pendingPreemptStepId = null
                         pendingPreemptManual = false
                         pendingPreemptJob = null
+                        if (activeSlotId != null) {
+                            persistActiveSlotProgressAwait(naturalEnd = false, stepCompleted = false)
+                        }
                         persistContinueDailySnapshot()
-                        fadeOutAndStop(durationMs = 1_500L, saveDailySnapshot = false)
+                        stopCurrentForPreempt()
                         startSlotNowInternal(slotId, stepId, nextManual)
                     }
                 }
                 return
             }
-            fadeOutAndStop(durationMs = 1_500L, saveDailySnapshot = false)
+            stopCurrentForPreempt()
         }
         clearPendingPreempt()
         startSlotNowInternal(slotId, stepId, manual)
+    }
+
+    /** 抢占旧播控前立即复位渐变并瞬停（配合新排课走柔和淡入，避免旧淡出尾巴打断新场次） */
+    private fun stopCurrentForPreempt() {
+        cancelFadeAndReset()
+        gapJob?.cancel()
+        stopSeqResumeHeartbeat()
+        if (player.isPlaying) {
+            lastKnownPositionMs = player.currentPosition.coerceAtLeast(lastKnownPositionMs)
+            player.pause()
+        }
+        audioEffects.setPlayingState(false)
+        releasePlaybackWakeLock()
+        saveCurrentFolderResumeAsync()
+        settlePlayLogAsync(ended = false, clearBinding = true)
     }
 
     private suspend fun startSlotNowInternal(
@@ -1551,7 +1717,7 @@ class XuntingPlaybackService : MediaSessionService() {
         audioEffects.setVolumePercent(targetVol, plan.headsetMaxVol)
         applyEffectivePlayerVolume()
         startForeground(NOTIFICATION_ID, buildNotification("正在执行课表：${plan.scheduleName}"))
-        playUnitAt(0, consumeUnitStartPositionMs(0), fadeInForHeadset = audioEffects.isCurrentlyHeadset())
+        playUnitAt(0, consumeUnitStartPositionMs(0), fadeIn = true)
     }
 
     // ==================== SEQ_RESUME & 滑窗统一游标全生命周期断点 ====================
@@ -1927,7 +2093,7 @@ class XuntingPlaybackService : MediaSessionService() {
     }
 
     private fun persistSessionSnapshot(force: Boolean = false) {
-        if (isRestoringSession || suppressPlayLogSnapshotPersist) return
+        if (isRestoringSession || suppressPlayLogSnapshotPersist || isClearingQueue) return
         val json = buildSessionSnapshotJson() ?: return
         val hasProgress = currentIndex > 0 || lastKnownPositionMs > 0L ||
             runCatching { player.currentPosition }.getOrDefault(0L) > 0L
@@ -2050,7 +2216,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 playUnitAt(
                     index = idx,
                     startPositionMs = restoredPosMs,
-                    fadeInForHeadset = effectiveAutoPlay && audioEffects.isCurrentlyHeadset(),
+                    fadeIn = effectiveAutoPlay,
                     autoPlay = effectiveAutoPlay,
                     restoredPlayLogState = PlayLogSessionState(
                         activePlayLogId = snapshot.activePlayLogId,
@@ -2502,7 +2668,7 @@ class XuntingPlaybackService : MediaSessionService() {
     private fun playUnitAt(
         index: Int,
         startPositionMs: Long,
-        fadeInForHeadset: Boolean,
+        fadeIn: Boolean,
         autoPlay: Boolean = true,
         restoredPlayLogState: PlayLogSessionState? = null
     ) {
@@ -2532,7 +2698,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 unit = unit,
                 uri = Uri.fromFile(java.io.File(localPath!!)),
                 startPositionMs = startPositionMs,
-                fadeInForHeadset = fadeInForHeadset,
+                fadeIn = fadeIn,
                 autoPlay = autoPlay,
                 restoredPlayLogState = restoredPlayLogState,
                 isNetdiskStream = false
@@ -2546,7 +2712,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 unit = unit,
                 uri = Uri.fromFile(java.io.File(localPath!!)),
                 startPositionMs = startPositionMs,
-                fadeInForHeadset = fadeInForHeadset,
+                fadeIn = fadeIn,
                 autoPlay = autoPlay,
                 restoredPlayLogState = restoredPlayLogState,
                 isNetdiskStream = false
@@ -2590,7 +2756,7 @@ class XuntingPlaybackService : MediaSessionService() {
                     unit = unit.copy(localPath = freshLocalPath),
                     uri = Uri.fromFile(java.io.File(freshLocalPath)),
                     startPositionMs = startPositionMs,
-                    fadeInForHeadset = fadeInForHeadset,
+                    fadeIn = fadeIn,
                     autoPlay = autoPlay,
                     restoredPlayLogState = restoredPlayLogState,
                     isNetdiskStream = false
@@ -2617,7 +2783,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 unit = unit,
                 uri = Uri.parse(streamUrl),
                 startPositionMs = startPositionMs,
-                fadeInForHeadset = fadeInForHeadset,
+                fadeIn = fadeIn,
                 autoPlay = autoPlay,
                 restoredPlayLogState = restoredPlayLogState,
                 isNetdiskStream = true
@@ -2630,7 +2796,7 @@ class XuntingPlaybackService : MediaSessionService() {
         unit: CompiledPlayUnit,
         uri: Uri,
         startPositionMs: Long,
-        fadeInForHeadset: Boolean,
+        fadeIn: Boolean,
         autoPlay: Boolean = true,
         restoredPlayLogState: PlayLogSessionState? = null,
         isNetdiskStream: Boolean = false
@@ -2689,20 +2855,21 @@ class XuntingPlaybackService : MediaSessionService() {
         if (autoPlay) acquirePlaybackWakeLock()
         audioEffects.enforceHeadsetVolumeCapIfNeeded(activePlan?.headsetMaxVol)
 
+        player.playWhenReady = false
         player.setMediaItems(listOf(mediaItem), 0, startPositionMs.coerceAtLeast(0L))
-        player.playWhenReady = autoPlay
         player.playbackParameters = PlaybackParameters(effectiveSpeed, 1.0f)
-        if (autoPlay && fadeInForHeadset) {
-            startHeadsetFadeIn()
-        } else {
-            fadeJob?.cancel()
-            currentFadeMultiplier = 1.0f
-            applyEffectivePlayerVolume()
-        }
         player.prepare()
         if (autoPlay) {
-            player.play()
+            if (fadeIn) {
+                stepFadeOutInProgress = false
+                sleepTimerFadingOut = false
+                audioFadeController.startFadeIn { player.play() }
+            } else {
+                cancelFadeAndReset()
+                player.play()
+            }
         } else {
+            cancelFadeAndReset()
             player.pause()
         }
         audioEffects.setPlayingState(autoPlay)
@@ -2761,6 +2928,11 @@ class XuntingPlaybackService : MediaSessionService() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isClearingQueue) {
+                audioEffects.setPlayingState(false)
+                stopSeqResumeHeartbeat()
+                return
+            }
             if (isPlaying && queueEndedStandby) {
                 // 兜底：极少数系统媒体控制器绕过播放入口直接拉起播放时，退出待命并补开正常账本
                 queueEndedStandby = false
@@ -2822,7 +2994,7 @@ class XuntingPlaybackService : MediaSessionService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
-            if (queueEndedStandby) return
+            if (isClearingQueue || queueEndedStandby) return
             val binding = currentProgressTrackedBinding()
             val mediaId = mediaItem?.mediaId
             if (binding != null) {
@@ -2861,6 +3033,7 @@ class XuntingPlaybackService : MediaSessionService() {
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (isClearingQueue) return
             if (playbackState == Player.STATE_READY) {
                 consecutiveErrorCount = 0
                 activeUnitReachedReady = true
@@ -2882,6 +3055,22 @@ class XuntingPlaybackService : MediaSessionService() {
                 onCurrentTrackEnded()
             }
             syncUiState()
+        }
+
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            if (isClearingQueue) return
+            // 来电或永久音频焦点丢失：立刻取消淡入淡出并恢复软音量（不干扰系统 Ducking）
+            if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) {
+                cancelFadeAndReset()
+            }
+        }
+
+        override fun onPlaybackSuppressionReasonChanged(playbackSuppressionReason: Int) {
+            if (isClearingQueue) return
+            // 临时音频焦点丢失：立刻取消淡入淡出并恢复软音量（不干扰系统 Ducking）
+            if (playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_TRANSIENT_AUDIO_FOCUS_LOSS) {
+                cancelFadeAndReset()
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -2929,7 +3118,7 @@ class XuntingPlaybackService : MediaSessionService() {
                         "流/运行时异常，自动重解析 URI 续播第 $attempt/$MAX_STREAM_RECONNECT_RETRIES 次: ${unit.title} @ ${resumePosMs}ms (${error.errorCodeName})"
                     )
                     ensureForegroundAndAudioFocusForResume()
-                    reloadCurrentUnitPreservingStats(resumePosMs, fadeInForHeadset = false)
+                    reloadCurrentUnitPreservingStats(resumePosMs, fadeIn = false)
                     return
                 }
             }
@@ -2944,12 +3133,16 @@ class XuntingPlaybackService : MediaSessionService() {
     /**
      * 退化态/断流重载恢复：保留出错前已累计的有效听时长，从高水位断点重新解析最新 URI 并 prepare + play
      */
-    private fun reloadCurrentUnitPreservingStats(resumePosMs: Long, fadeInForHeadset: Boolean) {
+    private fun reloadCurrentUnitPreservingStats(resumePosMs: Long, fadeIn: Boolean) {
         // 账本绑定保留在 PlayLogSessionRecorder 内存状态中，重载同一曲目且起播位置 > 1s 会自动续写同一条
-        playUnitAt(currentIndex, resumePosMs.coerceAtLeast(0L), fadeInForHeadset = fadeInForHeadset, autoPlay = true)
+        playUnitAt(currentIndex, resumePosMs.coerceAtLeast(0L), fadeIn = fadeIn, autoPlay = true)
     }
 
     private fun onCurrentTrackEnded() {
+        if (stepFadeOutInProgress) {
+            // 7 秒淡出中途当前曲目恰好自然播完，立刻取消旧淡出避免几秒后误暂停新曲目
+            cancelFadeAndReset()
+        }
         val finishedIdx = currentIndex
         val finishedUnit = queueUnits.getOrNull(finishedIdx)
         val finishedDurMs = currentPlaybackDurationForSettle()
@@ -3042,7 +3235,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 persistActiveSlotProgress(naturalEnd = false, stepCompleted = true)
             }
             if (nextStepIdx != null) {
-                playUnitAt(nextStepIdx, consumeUnitStartPositionMs(nextStepIdx), fadeInForHeadset = false)
+                playUnitAt(nextStepIdx, consumeUnitStartPositionMs(nextStepIdx), fadeIn = false)
             } else {
                 finishQueueAndStop(clearContinueDaily = false)
             }
@@ -3071,10 +3264,10 @@ class XuntingPlaybackService : MediaSessionService() {
                 PlaybackHub.updateState { it.copy(inGapPause = true) }
                 delay(gapMs)
                 PlaybackHub.updateState { it.copy(inGapPause = false) }
-                playUnitAt(nextIdx, consumeUnitStartPositionMs(nextIdx), fadeInForHeadset = false)
+                playUnitAt(nextIdx, consumeUnitStartPositionMs(nextIdx), fadeIn = false)
             }
         } else {
-            playUnitAt(nextIdx, consumeUnitStartPositionMs(nextIdx), fadeInForHeadset = false)
+            playUnitAt(nextIdx, consumeUnitStartPositionMs(nextIdx), fadeIn = false)
         }
     }
 
@@ -3134,7 +3327,7 @@ class XuntingPlaybackService : MediaSessionService() {
         )
         val next = currentIndex + 1
         if (next in queueUnits.indices) {
-            playUnitAt(next, consumeUnitStartPositionMs(next), fadeInForHeadset = false)
+            playUnitAt(next, consumeUnitStartPositionMs(next), fadeIn = false)
         } else {
             finishQueueAndStop()
         }
@@ -3148,6 +3341,7 @@ class XuntingPlaybackService : MediaSessionService() {
         monitorJob = serviceScope.launch {
             while (isActive) {
                 delay(250L)
+                if (isClearingQueue) continue
                 val nowElapsed = SystemClock.elapsedRealtime()
                 // 网盘在线流 15 秒无缓冲进展熔断：立即停止加载并报错释放播控页
                 val streamUnit = queueUnits.getOrNull(currentIndex)?.takeIf {
@@ -3266,21 +3460,42 @@ class XuntingPlaybackService : MediaSessionService() {
         }
     }
 
-    /** 步骤到点渐弱停止并切换下一步（带防重入锁，杜绝 250ms 轮询重复拉起 fadeOutAndStop） */
+    /** 步骤到点渐弱停止并切换下一步（带防重入锁，杜绝 250ms 轮询重复拉起淡出） */
     private fun triggerStepFadeOutAndAdvance() {
         if (stepFadeOutInProgress) return
         stepFadeOutInProgress = true
-        serviceScope.launch {
-            try {
+        var pendingNextStepIdx: Int? = null
+        audioFadeController.startFadeOutAndPause(
+            onPause = {
                 val nextStepIdx = findNextStepStartIndex(currentIndex)
-                fadeOutAndStop(durationMs = 2_000L, saveDailySnapshot = false, stepCompleted = true)
-                if (nextStepIdx != null) {
-                    playUnitAt(nextStepIdx, consumeUnitStartPositionMs(nextStepIdx), fadeInForHeadset = false)
+                pendingNextStepIdx = nextStepIdx
+                persistActiveSlotProgress(naturalEnd = false, stepCompleted = true)
+                saveCurrentFolderResumeAsync()
+                settlePlayLogAsync(ended = false, clearBinding = false)
+                if (player.isPlaying) {
+                    lastKnownPositionMs = player.currentPosition.coerceAtLeast(lastKnownPositionMs)
+                    player.pause()
                 }
-            } finally {
+                audioEffects.setPlayingState(false)
+                releasePlaybackWakeLock()
+                if (nextStepIdx == null) {
+                    userManuallyPaused = true
+                    wasPlayingBeforeRouteSwitch = false
+                    clearTempPauseAndCompensateStepClock(compensateStepClock = false)
+                    stopSeqResumeHeartbeat()
+                    persistSessionSnapshot(force = true)
+                    refreshDaemonNotification()
+                }
+                syncUiState()
+            },
+            onCompleted = {
                 stepFadeOutInProgress = false
+                val nextStepIdx = pendingNextStepIdx
+                if (nextStepIdx != null) {
+                    playUnitAt(nextStepIdx, consumeUnitStartPositionMs(nextStepIdx), fadeIn = true)
+                }
             }
-        }
+        )
     }
 
     private fun estimateCurrentTrackRemainingWallMs(): Long {
@@ -3301,58 +3516,18 @@ class XuntingPlaybackService : MediaSessionService() {
         return null
     }
 
-    /**
-     * 蓝牙耳机起播 3 秒线性淡入（规格书 5.4）
-     */
-    private fun startHeadsetFadeIn() {
-        fadeJob?.cancel()
-        fadeJob = serviceScope.launch {
-            val steps = 30
-            val stepDelay = 100L // 30 * 100ms = 3s
-            for (i in 1..steps) {
-                currentFadeMultiplier = (0.05f + 0.95f * (i.toFloat() / steps)).coerceIn(0.05f, 1.0f)
-                applyEffectivePlayerVolume()
-                delay(stepDelay)
-            }
+    /** 统一取消淡入淡出协程并立即将软音量复位为 1.0f（用于瞬停、切歌、打断、抢占、清空队列与销毁） */
+    private fun cancelFadeAndReset() {
+        stepFadeOutInProgress = false
+        sleepTimerFadingOut = false
+        if (::audioFadeController.isInitialized) {
+            audioFadeController.cancelAndReset()
+        } else {
             currentFadeMultiplier = 1.0f
-            applyEffectivePlayerVolume()
+            if (::player.isInitialized && ::audioEffects.isInitialized) {
+                applyEffectivePlayerVolume()
+            }
         }
-    }
-
-    /**
-     * 渐弱停止并保存断点
-     */
-    private suspend fun fadeOutAndStop(
-        durationMs: Long,
-        saveDailySnapshot: Boolean,
-        stepCompleted: Boolean = false
-    ) {
-        userManuallyPaused = true
-        wasPlayingBeforeRouteSwitch = false
-        seamlessResumeJob?.cancel()
-        seamlessResumeJob = null
-        clearTempPauseAndCompensateStepClock(compensateStepClock = false)
-        fadeJob?.cancel()
-        gapJob?.cancel()
-        // 先存后停：等待断点落盘完成再渐弱停止，消除切步/抢占竞态
-        persistActiveSlotProgressAwait(naturalEnd = false, stepCompleted = stepCompleted)
-        if (saveDailySnapshot) saveContinueDailySnapshotIfNeeded()
-        val steps = 15
-        val stepDelay = (durationMs / steps).coerceAtLeast(40L)
-        val startMult = currentFadeMultiplier
-        for (i in 1..steps) {
-            currentFadeMultiplier = (startMult * (1f - i.toFloat() / steps)).coerceAtLeast(0f)
-            applyEffectivePlayerVolume()
-            delay(stepDelay)
-        }
-        player.pause()
-        currentFadeMultiplier = 1.0f
-        applyEffectivePlayerVolume()
-        audioEffects.setPlayingState(false)
-        releasePlaybackWakeLock()
-        saveCurrentFolderResumeAsync()
-        settlePlayLogAsync(ended = false, clearBinding = false)
-        syncUiState()
     }
 
     private fun finishQueueAndStop(clearContinueDaily: Boolean = true, resetToStartStandby: Boolean = false) {
@@ -3365,7 +3540,7 @@ class XuntingPlaybackService : MediaSessionService() {
         val finalDurationMs = currentPlaybackDurationForSettle()
         // 1. 取消临停/fade/gap/pendingPreempt
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
-        fadeJob?.cancel()
+        cancelFadeAndReset()
         gapJob?.cancel()
         clearPendingPreempt()
         // 2. 按需清理当日接力
@@ -3638,7 +3813,7 @@ class XuntingPlaybackService : MediaSessionService() {
     private fun saveCurrentFolderResumeAsync() {
         val unit = queueUnits.getOrNull(currentIndex) ?: return
         if (!unit.advanceFolderResume) return
-        val pos = player.currentPosition.coerceAtLeast(0L)
+        val pos = currentPlaybackPositionForSettle()
         serviceScope.launch(Dispatchers.IO) {
             val tracks = app.database.trackDao().getByFolderAndSource(unit.folderId, unit.resolvedSource())
             val idx = tracks.indexOfFirst { it.id == unit.trackId }
@@ -3672,6 +3847,7 @@ class XuntingPlaybackService : MediaSessionService() {
             app.preferences.settingsFlow.collectLatest { settings ->
                 cachedRootDir = java.io.File(settings.rootDirPath)
                 cachedSoftStopMaxOvertimeMin = settings.softStopMaxOvertimeMin
+                audioFadeEnabled = settings.audioFadeEnabled
                 lockScreenPlayerEnabled = settings.lockScreenPlayerEnabled
                 btSpeakerContinueOnDisconnect = settings.btSpeakerContinueOnDisconnect
                 btDeviceCategoryOverrides = settings.btDeviceCategoryOverrides
@@ -4273,6 +4449,7 @@ class XuntingPlaybackService : MediaSessionService() {
 
         when (decision) {
             DisconnectPlaybackDecision.PAUSE_AND_PERSIST -> {
+                cancelFadeAndReset()
                 if (player.isPlaying || wasPlaying || currentIndex in queueUnits.indices) {
                     pausePlayback(saveDailySnapshot = false)
                 }

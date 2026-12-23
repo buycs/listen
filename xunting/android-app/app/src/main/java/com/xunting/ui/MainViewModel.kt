@@ -653,6 +653,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun nextTrack() = withPlaybackService { it.nextTrack() }
     fun previousTrack() = withPlaybackService { it.previousTrack() }
     fun playQueueItem(index: Int) = withPlaybackService { it.playQueueItemAt(index) }
+    fun clearPlaybackQueue() = withPlaybackService { it.clearQueue() }
     fun setSleepTimer(minutes: Int) = withPlaybackService { it.setSleepTimer(minutes) }
     fun setSleepTimerFinishTrack() = withPlaybackService { it.setSleepTimerFinishCurrentTrack() }
     fun cancelSleepTimer() = withPlaybackService { it.cancelSleepTimer() }
@@ -1327,6 +1328,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLoudnessNorm(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
         app.preferences.setLoudnessNormEnabled(enabled)
+    }
+
+    fun setAudioFadeEnabled(enabled: Boolean) = viewModelScope.launch(Dispatchers.IO) {
+        app.preferences.setAudioFadeEnabled(enabled)
     }
 
     fun setSpeakerBoostLevel(level: AudioBoostLevel) = viewModelScope.launch(Dispatchers.IO) {

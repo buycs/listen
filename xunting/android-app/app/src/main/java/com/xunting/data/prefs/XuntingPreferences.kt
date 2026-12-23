@@ -82,7 +82,9 @@ data class AppSettings(
     // 多孩角色配置（默认空列表；仅当角色数 >= 2 时启用多角色 UI 与分角色统计）
     val childRoles: List<ChildRole> = emptyList(),
     // 本机外放「户外扩音」档位记忆（默认关闭；外设接入时仅运行时旁路，不改写此值）
-    val speakerBoostLevel: AudioBoostLevel = AudioBoostLevel.OFF
+    val speakerBoostLevel: AudioBoostLevel = AudioBoostLevel.OFF,
+    // 全局播放淡入淡出（纯本地偏好，默认开启，不进入外置备份字段）
+    val audioFadeEnabled: Boolean = true
 ) {
     val isMultiRoleEnabled: Boolean
         get() = ChildRolePolicy.isMultiRoleEnabled(childRoles)
@@ -316,6 +318,7 @@ class XuntingPreferences private constructor(
         val HOME_SUBNET_PREFIX = stringPreferencesKey("home_subnet_prefix")
         val CHILD_ROLES_JSON = stringPreferencesKey("child_roles_json")
         val SPEAKER_BOOST_LEVEL = stringPreferencesKey("speaker_boost_level")
+        val AUDIO_FADE_ENABLED = booleanPreferencesKey("audio_fade_enabled")
         // 重装恢复决策标记：卸载重装后自动回到 false，防止首次启动空库覆写外置共享备份
         val AUTO_BACKUP_RESTORE_RESOLVED = booleanPreferencesKey("auto_backup_restore_resolved")
         // 首次启动权限与保活体检向导是否已处理（跳过或完成）：只弹一次，不反复打扰
@@ -397,7 +400,8 @@ class XuntingPreferences private constructor(
             homeGatewayIp = prefs[Keys.HOME_GATEWAY_IP] ?: "",
             homeSubnetPrefix = prefs[Keys.HOME_SUBNET_PREFIX] ?: "",
             childRoles = ChildRolePolicy.parseRolesJson(prefs[Keys.CHILD_ROLES_JSON]),
-            speakerBoostLevel = normalizeSpeakerBoostLevel(prefs[Keys.SPEAKER_BOOST_LEVEL])
+            speakerBoostLevel = normalizeSpeakerBoostLevel(prefs[Keys.SPEAKER_BOOST_LEVEL]),
+            audioFadeEnabled = prefs[Keys.AUDIO_FADE_ENABLED] ?: true
         )
     }
 
@@ -436,6 +440,10 @@ class XuntingPreferences private constructor(
 
     suspend fun setLoudnessNormEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.LOUDNESS_NORM] = enabled }
+    }
+
+    suspend fun setAudioFadeEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUDIO_FADE_ENABLED] = enabled }
     }
 
     suspend fun setSpeakerBoostLevel(level: AudioBoostLevel) {
