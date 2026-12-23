@@ -1,10 +1,39 @@
 /**
- * 拾级伴听 4 大标签页 PWA 控制台主状态机（Alpine.js）
+ * 拾级远控 4 大标签页 PWA 控制台主状态机（Alpine.js）
  */
 function xuntingApp() {
+  // 同步只读预判跨页切换目标（不改写 URL 或 sessionStorage，留给 init().restoreModeSwitchHandshake() 清理与挂兜底计时器）
+  const initialModeSwitchTarget = (() => {
+    const norm = (raw) => {
+      const s = String(raw == null ? '' : raw).trim().toLowerCase();
+      if (s === 'local' || s === 'lan' || s === 'home') return 'local';
+      if (s === 'remote' || s === 'mqtt' || s === 'away') return 'remote';
+      return '';
+    };
+    try {
+      if (typeof window !== 'undefined' && window.location && window.location.search) {
+        const params = new URLSearchParams(window.location.search);
+        const fromUrl = norm(params.get('target'));
+        if (fromUrl) return fromUrl;
+      }
+    } catch (_) {}
+    try {
+      const raw = sessionStorage.getItem('xunting_mode_switch');
+      if (raw) {
+        const data = JSON.parse(raw);
+        const ts = Number(data && data.ts) || 0;
+        const age = Date.now() - ts;
+        if (ts > 0 && age >= 0 && age <= 15000) {
+          return norm(data.targetMode || data.target);
+        }
+      }
+    } catch (_) {}
+    return '';
+  })();
+
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v228',
+    webShellVersion: 'v229',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');
@@ -25,7 +54,7 @@ function xuntingApp() {
     connText: '检测通道中...',
     activeNodeLabel: '',
     activeNodeId: '', // 公网当前节点 ID（emqx-cn / emqx-global / private），局域网直连为空；顶栏节点短标签只依赖它
-    transportMode: 'MQTT', // LOCAL | MQTT
+    transportMode: initialModeSwitchTarget === 'local' ? 'LOCAL' : 'MQTT', // LOCAL | MQTT
     deviceOnline: false,
     transport: null,
     _initialized: false,
@@ -49,11 +78,13 @@ function xuntingApp() {
     // 首屏缓存秒渲染 / 模式切换过渡遮罩 / 启动兜底状态
     appBooting: true,
     cacheHydrated: false,
-    switchingHandshake: false,
-    modeSwitchingMask: false,
+    switchingHandshake: !!initialModeSwitchTarget,
+    modeSwitchingMask: !!initialModeSwitchTarget,
     modeSwitchingLeaving: false,
-    modeSwitchingText: '',
-    modeSwitchTarget: '', // remote | local（跨页切换目标模式，绝不按切换前 currentMode 反向推断）
+    modeSwitchingText: initialModeSwitchTarget
+      ? (initialModeSwitchTarget === 'local' ? '正在切换至居家模式 · 连接局域网…' : '正在切换至外出模式 · 连接远程节点…')
+      : '',
+    modeSwitchTarget: initialModeSwitchTarget, // remote | local（跨页切换目标模式，绝不按切换前 currentMode 反向推断）
     // 炉边 Hearth 纯 UI 弹层/折叠态（不动任何协议与同步逻辑）
     drawerOpen: false,
     healthOpen: false,
@@ -5157,6 +5188,7 @@ function xuntingApp() {
 
     // 播放列表 / 定时播放
     playlistOpen: false,
+    clearQueueConfirmOpen: false,
     sleepTimerOpen: false,
     sleepTimerCustom: 30,
     nowMs: Date.now(),
@@ -5289,6 +5321,70 @@ function xuntingApp() {
       const mm = String(Math.floor(leftSec / 60)).padStart(2, '0');
       const ss = String(leftSec % 60).padStart(2, '0');
       return `定时停止：还剩 ${mm}:${ss}`;
+    },
+
+    closePlaylistSheet() {
+      this.playlistOpen = false;
+      this.clearQueueConfirmOpen = false;
+    },
+
+    isUnsupportedClearQueueError(err) {
+      const raw = String((err && err.message) || err || '').trim();
+      if (!raw) return false;
+      const upper = raw.toUpperCase();
+      if (upper.includes('PIN_INVALID') || upper.includes('HTTP 401')) return false;
+      const lower = raw.toLowerCase();
+      return raw.includes('未知指令') ||
+        lower.includes('unknown') ||
+        lower.includes('unsupported') ||
+        lower.includes('not found') ||
+        lower.includes('http 404') ||
+        /\b404\b/.test(lower);
+    },
+
+    async clearQueue() {
+      if (this.isPending('clearQueue')) return false;
+      const queue = this.status && this.status.queue;
+      if (!Array.isArray(queue) || queue.length === 0) {
+        this.clearQueueConfirmOpen = false;
+        return false;
+      }
+      this.pending.clearQueue = true;
+      try {
+        this.lastCmdError = null;
+        await this.cmd('CLEAR_QUEUE', null, true);
+        if (this.lastCmdError) {
+          const errMsg = String((this.lastCmdError && this.lastCmdError.message) || '');
+          if (errMsg.includes('PIN_INVALID') || errMsg.includes('HTTP 401')) {
+            this.markLocalAuthFailed('PIN_INVALID');
+            this.toast('PIN 码不匹配，请在配对页核对 PIN');
+          } else if (this.isUnsupportedClearQueueError(this.lastCmdError)) {
+            this.clearQueueConfirmOpen = false;
+            this.toast('当前设备版本暂不支持远程清空队列，请更新「拾级伴听」App');
+          } else {
+            this.toast('操作失败：' + (errMsg || '网络异常'));
+          }
+          return false;
+        }
+        this.status.playing = false;
+        this.status.track = null;
+        this.status.activeScheduleName = null;
+        this.status.queue = [];
+        this.status.queueIndex = 0;
+        this.status.queueTotal = 0;
+        this.status.sleepTimerEndAtMs = 0;
+        this.status.sleepTimerStopAfterTrack = false;
+        this.status.tempPauseUntilMs = null;
+        this.status.tempPauseMinutes = 0;
+        this.status.abLoop = { active: false, aMs: 0, bMs: 0 };
+        this._lastQueueHash = '';
+        this.clearQueueConfirmOpen = false;
+        this.playlistOpen = false;
+        this.toast('已清空播放列表');
+        return true;
+      } finally {
+        this.pending.clearQueue = false;
+      }
     },
 
     async playQueueIndex(index) {

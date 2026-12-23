@@ -1,6 +1,6 @@
 {
-  "name": "拾级伴听",
-  "short_name": "拾级伴听",
+  "name": "拾级远控",
+  "short_name": "拾级远控",
   "description": "免 VPN 远程控制拾级伴听播放端、编排多时段课表与查看熏听账本",
   "start_url": "./",
   "display": "standalone",

@@ -1,5 +1,6 @@
 package com.xunting.remote
 
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
@@ -111,5 +112,37 @@ class RemoteProtocolTest {
         assertEquals(true, com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(
             com.xunting.domain.compiler.PlanModeParams.encode(explicitTrue)
         ))
+    }
+
+    @Test
+    fun `clear queue action dispatches case insensitively and notifies state mutation`() = runBlocking {
+        val raw = """{"reqId":"r2","pin":"1234","action":"CLEAR_QUEUE","payload":null}"""
+        val req = json.decodeFromString<RemoteCommandRequest>(raw)
+        assertEquals("r2", req.reqId)
+        assertEquals("1234", req.pin)
+        assertEquals("CLEAR_QUEUE", req.action)
+        assertNull(req.payload)
+
+        for (action in listOf("CLEAR_QUEUE", "clear_queue")) {
+            var cleared = 0
+            val mutated = mutableListOf<Boolean>()
+            dispatchClearQueueAction(
+                action = action,
+                onClearQueue = { cleared++ },
+                onStateMutated = { mutated.add(it) }
+            )
+            assertEquals(1, cleared)
+            assertEquals(listOf(false), mutated)
+        }
+
+        val failed = runCatching {
+            dispatchClearQueueAction(
+                action = "UNKNOWN_ACTION",
+                onClearQueue = {},
+                onStateMutated = {}
+            )
+        }
+        assertTrue(failed.isFailure)
+        assertEquals("未知指令: UNKNOWN_ACTION", failed.exceptionOrNull()?.message)
     }
 }

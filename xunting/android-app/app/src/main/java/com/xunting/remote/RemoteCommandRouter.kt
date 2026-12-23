@@ -350,6 +350,19 @@ internal suspend fun dispatchTempPauseAction(
 }
 
 /**
+ * 远程清空播放队列分发入口（供 RemoteCommandRouter 与 JVM 单测共用，大小写兼容 CLEAR_QUEUE / clear_queue）。
+ */
+internal suspend fun dispatchClearQueueAction(
+    action: String,
+    onClearQueue: suspend () -> Unit,
+    onStateMutated: (pushSchedules: Boolean) -> Unit
+) {
+    require(action.trim().uppercase() == "CLEAR_QUEUE") { "未知指令: $action" }
+    onClearQueue()
+    onStateMutated(false)
+}
+
+/**
  * 规格书 6.3 统一指令分发中心（MQTT 与本地 Ktor 服务共用同一套逻辑）
  */
 class RemoteCommandRouter(
@@ -462,6 +475,14 @@ class RemoteCommandRouter(
                     val index = p?.int("index") ?: error("缺少 index")
                     withPlaybackService { it.playQueueItemAt(index) }
                     onStateMutated(false)
+                    null
+                }
+                "CLEAR_QUEUE" -> {
+                    dispatchClearQueueAction(
+                        action = req.action,
+                        onClearQueue = { withPlaybackService { it.clearQueue() } },
+                        onStateMutated = onStateMutated
+                    )
                     null
                 }
                 "SET_SLEEP_TIMER" -> {

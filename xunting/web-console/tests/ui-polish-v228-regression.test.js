@@ -23,10 +23,10 @@ const css = fs.readFileSync(path.join(webRoot, 'css/style.css'), 'utf8');
 const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 
-// 0. 版本号三处同步 v228
-assert.ok(html.includes('css/style.css?v=228') && html.includes('js/app.js?v=228'));
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v228'"));
-assert.ok(appSource.includes("webShellVersion: 'v228'"));
+// 0. 版本号三处同步 v229
+assert.ok(html.includes('css/style.css?v=229') && html.includes('js/app.js?v=229'));
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v229'"));
+assert.ok(appSource.includes("webShellVersion: 'v229'"));
 
 // 1. 计划 Hero 音量胶囊补齐耳机图标与文字
 assert.ok(html.includes('<symbol id="i-headphones" viewBox="0 0 24 24">'), '缺少 #i-headphones SVG 图标');
@@ -41,7 +41,7 @@ assert.ok(html.includes('远程连接超时，在家可切直连'), '超时提�
 assert.ok(!html.includes('远程连接超时，若在家中局域网可切换直连'), '不应残留旧超时长文案');
 
 // 3. 播放计划模式菜单 `···` 从顶栏下移至小标题行并与时间槽 34px 对齐
-const topbarMatch = html.match(/<header class="topbar">[\s\S]*?<\/header>/);
+const topbarMatch = html.match(/<header class="topbar"[^>]*>[\s\S]*?<\/header>/);
 assert.ok(topbarMatch && !topbarMatch[0].includes('toggleModeMenu()'), '播放计划顶栏不应再保留模式菜单 ··· 按钮');
 const secActsMatch = html.match(/<div class="sec-h-acts" x-show="!selectionMode">[\s\S]*?<\/div>/);
 assert.ok(secActsMatch && secActsMatch[0].includes('加时段') && secActsMatch[0].includes('toggleModeMenu()'), '小标题行右侧应包含 + 加时段 与 ··· 按钮');
@@ -97,6 +97,23 @@ assert.ok(!html.includes('hero-day-prefix') && !css.includes('.hero-day-prefix')
 assert.ok(css.includes('.hero-foot { display: flex; align-items: flex-end;'), '计划页 Hero 第 3 行应底边对齐 align-items: flex-end');
 assert.ok(css.includes('.hero-foot .btn.sm { height: 30px;'), '计划页 Hero 右侧暂停按钮高度应收紧至 30–32px');
 
+// 11. 顶栏与外壳 FOUC 防护及品牌元信息一致性
+const manifest = JSON.parse(fs.readFileSync(path.join(webRoot, 'manifest.json'), 'utf8'));
+assert.ok(html.includes('<meta name="apple-mobile-web-app-title" content="拾级远控" />'), '缺少 apple-mobile-web-app-title 元标签');
+assert.ok(/<div class="app-shell"[^>]*x-cloak>/.test(html), '.app-shell 必须带 x-cloak 防止 Alpine 初始化前闪烁');
+assert.ok(html.includes('<header class="topbar" x-cloak>'), '.topbar 必须带 x-cloak');
+assert.ok(html.includes('<h1 x-show="tab === \'schedules\'" x-cloak>播放计划</h1>'), '播放计划顶栏 h1 必须带 x-cloak');
+assert.ok(html.includes('<h1 x-show="tab === \'library\'" x-cloak>资源库</h1>'), '资源库顶栏 h1 必须带 x-cloak');
+assert.ok(html.includes('<h1 x-show="tab === \'stats\'" x-cloak>熏听账本</h1>'), '熏听账本顶栏 h1 必须带 x-cloak');
+assert.ok(html.includes('class="icon-pill" x-show="tab === \'stats\'" x-cloak'), '统计刷新按钮必须带 x-cloak');
+const titleMatch = html.match(/<title>([^<]+)<\/title>/);
+assert.ok(titleMatch && titleMatch[1].includes('拾级远控'), '<title> 应为拾级远控');
+['寻听', '寻播', '小寻'].forEach((oldBrand) => {
+  assert.ok(!titleMatch[1].includes(oldBrand), `<title> 不应残留旧品牌「${oldBrand}」`);
+  assert.ok(!String(manifest.name || '').includes(oldBrand), `manifest.name 不应残留旧品牌「${oldBrand}」`);
+  assert.ok(!String(manifest.short_name || '').includes(oldBrand), `manifest.short_name 不应残留旧品牌「${oldBrand}」`);
+});
+
 // 运行时行为验证
 global.window = {
   location: { href: 'https://listen.xtbox.top/', origin: 'https://listen.xtbox.top', protocol: 'https:', hostname: 'listen.xtbox.top', pathname: '/', search: '', hash: '' },
@@ -126,6 +143,7 @@ const sandbox = {
   sessionStorage: global.sessionStorage,
   confirm: global.confirm,
   Date,
+  URLSearchParams,
   console,
   setTimeout: () => 0,
   clearTimeout: () => {},
@@ -271,6 +289,25 @@ vm.runInNewContext(appSource, sandbox);
   app.scheduleState.control.isPaused = false;
   app.status.nextTrigger = null;
   assert.equal(app.scheduleHeroSubText(), '暂无下一场排期');
+
+  // C. 跨页切换第 0 帧初始态（未调用 init() 前即生效，避免首帧闪现旧顶栏）
+  sandbox.window.location.search = '?target=local';
+  const localSwitchApp = sandbox.xuntingApp();
+  assert.equal(localSwitchApp.transportMode, 'LOCAL');
+  assert.equal(localSwitchApp.switchingHandshake, true);
+  assert.equal(localSwitchApp.modeSwitchingMask, true);
+  assert.equal(localSwitchApp.pairingLabel(), '切换中…');
+
+  sandbox.window.location.search = '?target=remote';
+  const remoteSwitchApp = sandbox.xuntingApp();
+  assert.equal(remoteSwitchApp.transportMode, 'MQTT');
+  assert.equal(remoteSwitchApp.modeSwitchingMask, true);
+  assert.ok(remoteSwitchApp.modeSwitchingText.includes('外出模式'));
+
+  sandbox.window.location.search = '';
+  const normalApp = sandbox.xuntingApp();
+  assert.equal(normalApp.modeSwitchingMask, false);
+  assert.equal(normalApp.switchingHandshake, false);
 
   console.log('PASS ui-polish-v228-regression.test.js');
 })().catch((err) => {

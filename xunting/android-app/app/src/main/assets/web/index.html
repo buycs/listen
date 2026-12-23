@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <meta name="theme-color" content="#F4F0E8" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
-  <title>拾级伴听 · 拾级伴学</title>
+  <meta name="apple-mobile-web-app-title" content="拾级远控" />
+  <title>拾级远控</title>
   <script>
     if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
     (function () {
@@ -25,13 +26,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=228" />
+  <link rel="stylesheet" href="css/style.css?v=229" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=228"></script>
-  <script src="js/transport.js?v=228"></script>
-  <script src="js/qr-decoder.js?v=228"></script>
-  <script src="js/app.js?v=228"></script>
+  <script src="js/crypto.js?v=229"></script>
+  <script src="js/transport.js?v=229"></script>
+  <script src="js/qr-decoder.js?v=229"></script>
+  <script src="js/app.js?v=229"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -95,16 +96,16 @@
   <symbol id="i-book" viewBox="0 0 24 24"><path d="M4.5 5.5A2.5 2.5 0 0 1 7 3h12.5v15H7a2.5 2.5 0 0 0-2.5 2.5z"/><path d="M4.5 20.5A2.5 2.5 0 0 0 7 23h12.5v-5"/></symbol>
 </svg>
 
-<div class="app-shell" :class="appBooting ? 'app-booting' : ''" x-effect="syncModalScrollLock()">
+<div class="app-shell" :class="appBooting ? 'app-booting' : ''" x-effect="syncModalScrollLock()" x-cloak>
 
   <!-- 单条 58px 毛玻璃顶栏（配对 / 外出居家切换 / 节点全部收进全高配对弹层） -->
-  <header class="topbar">
+  <header class="topbar" x-cloak>
     <template x-if="tab === 'player'">
       <span class="brand-mark" aria-hidden="true"><svg class="i"><use href="#i-brand"/></svg></span>
     </template>
     <template x-if="tab === 'player'">
       <div class="top-id">
-        <b>拾级伴听</b>
+        <b>拾级远控</b>
         <div class="top-sub-row">
           <i class="dot" :class="pairingStateClass()"></i>
           <div class="t-sub-viewport" x-init="initSubMarquee($el)">
@@ -116,11 +117,11 @@
         </div>
       </div>
     </template>
-    <h1 x-show="tab === 'schedules'">播放计划</h1>
-    <h1 x-show="tab === 'library'">资源库</h1>
-    <h1 x-show="tab === 'stats'">熏听账本</h1>
+    <h1 x-show="tab === 'schedules'" x-cloak>播放计划</h1>
+    <h1 x-show="tab === 'library'" x-cloak>资源库</h1>
+    <h1 x-show="tab === 'stats'" x-cloak>熏听账本</h1>
 
-    <button type="button" class="icon-pill" x-show="tab === 'stats'" :disabled="isPending('stats')"
+    <button type="button" class="icon-pill" x-show="tab === 'stats'" x-cloak :disabled="isPending('stats')"
             @click="refreshStatsWithFeedback()" aria-label="刷新统计">
       <svg class="i sm" aria-hidden="true"><use href="#i-refresh"/></svg>
     </button>
@@ -1639,10 +1640,14 @@
   </div>
 
   <!-- 播放列表弹窗 -->
-  <div class="modal-backdrop" style="z-index:78;" x-show="playlistOpen" :hidden="!playlistOpen" hidden @click.self="playlistOpen = false" x-cloak>
+  <div class="modal-backdrop" style="z-index:78;" x-show="playlistOpen" :hidden="!playlistOpen" hidden @click.self="closePlaylistSheet()" x-cloak>
     <div class="modal-sheet tall">
       <div class="grab"></div>
-      <div class="sh-h"><h3 x-text="'播放列表（' + ((status.queue && status.queue.length) || 0) + '）'"></h3><button type="button" class="ibtn faint" @click="playlistOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-h">
+        <h3 x-text="'播放列表（' + ((status.queue && status.queue.length) || 0) + '）'"></h3>
+        <button type="button" class="btn ghost sm" style="color:var(--ink-3);flex-shrink:0" x-show="status.queue && status.queue.length > 0" :disabled="isPending('clearQueue')" @click="clearQueueConfirmOpen = true">清空</button>
+        <button type="button" class="ibtn faint" @click="closePlaylistSheet()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+      </div>
       <div class="sh-b">
         <div class="small muted" x-show="!status.queue || status.queue.length === 0">当前没有播放列表，可先播放专辑或计划</div>
         <template x-for="(q, i) in status.queue" :key="'pl_' + i">
@@ -1654,6 +1659,21 @@
             <span class="qt"><b class="ellipsis" x-text="q.title"></b><span x-text="Number(q.speed || 1).toFixed(2) + 'x' + (q.durationMs > 0 ? ' · ' + formatMs(q.durationMs) : '')"></span></span>
           </button>
         </template>
+      </div>
+    </div>
+  </div>
+
+  <!-- 清空播放队列确认弹窗 -->
+  <div class="modal-backdrop" style="z-index:82;" x-show="clearQueueConfirmOpen" :hidden="!clearQueueConfirmOpen" hidden @click.self="if (!isPending('clearQueue')) clearQueueConfirmOpen = false" x-cloak>
+    <div class="modal-sheet">
+      <div class="grab"></div>
+      <div class="sh-h"><h3>清空播放列表</h3><button type="button" class="ibtn faint" :disabled="isPending('clearQueue')" @click="clearQueueConfirmOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-b">
+        <p class="small muted">清空当前待播队列？</p>
+      </div>
+      <div class="sh-f">
+        <button type="button" class="btn" :disabled="isPending('clearQueue')" @click="clearQueueConfirmOpen = false">取消</button>
+        <button type="button" class="btn danger" :disabled="isPending('clearQueue')" @click="clearQueue()" x-text="isPending('clearQueue') ? '清空中…' : '清空'"></button>
       </div>
     </div>
   </div>
@@ -2353,7 +2373,7 @@
 
         <div class="info calm"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span>可添加到手机主屏幕作为独立 App 使用；公共池仅作个人家用轻量远控，高可用建议自建私有 EMQX。</span></div>
         <div class="cap faint" style="text-align:center;margin-top:6px">
-          <span>拾级伴听 · 拾级伴学 Web 控制台 </span><span x-text="webShellVersion"></span><span> · AGPL-3.0</span>
+          <span>拾级远控 </span><span x-text="webShellVersion"></span><span> · AGPL-3.0</span>
           <div style="margin-top:4px"><a href="https://github.com/buycs/listen" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none">项目主页</a> · <a href="https://github.com/buycs/listen/issues" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none">问题反馈</a></div>
         </div>
       </div>
