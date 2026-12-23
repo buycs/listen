@@ -583,7 +583,7 @@
     <template x-if="planSeg === 'lib'">
       <div class="sec" style="margin-top:20px">
         <div class="sec-h">
-          <h2>共享进度计划 · 共用进度</h2>
+          <h2>跨时段共享进度</h2>
           <button type="button" class="btn ghost sm" style="height:28px" @click="loadPlanFolders()">
             <svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>新建计划
           </button>
@@ -606,8 +606,8 @@
         </div>
         <div class="empty" x-show="scheduleState.plans.length === 0">
           <div class="e-ic"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg></div>
-          <b>还没有共享计划</b>
-          <p>新建后可被多个时间槽共同引用并共享断点进度。</p>
+          <b>暂无共享计划</b>
+          <p>可关联至多个时段，跨时段自动续播。</p>
         </div>
       </div>
     </template>

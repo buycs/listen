@@ -7,7 +7,7 @@
  * 4. 时间线节点 `.s-body::before` 呼吸断触（`z-index: 1` + `4px var(--bg)`）及 `.is-next` 高亮；
  * 5. 资源库 TTL 缓存（本地 60s / 网盘 120s）、全事件失效（手动刷新/写操作/切线路/重配对/bootId）、移除 `.lib-sync-strip` 与 `↻` 旋转态 `finally` 复位；
  * 6. 资源库外出模式提示条 `#i-info` + 新文案 + `切换`；
- * 7. 全站空状态精简文案、横向单行省略与 `text-wrap: balance;`；
+ * 7. 全站空状态精简文案（含计划库文案更新）、横向单行省略与移除 `.empty p` 的 `text-wrap: balance;`；
  * 8. 熏听账本移除 `.album-mono` 首字母方块与第 3 行 `.kid-btn`，改左侧紧凑色点按钮（保留透明热区与点击切换）；
  * 9. 精听工具抽屉改回横向单行胶囊；
  * 10. 播控页单行「下一场预告」与计划页 3 行 Hero 布局、`nextTriggerOfflineBadge` 真实字段校验（无假数据）。
@@ -73,7 +73,11 @@ assert.ok(libNotice && libNoticeBlock && libNoticeBlock[0].includes('#i-info'), 
 
 // 7. 全站空状态精简与防孤字/单行省略规则
 assert.ok(html.includes('点「+ 加时段」新建，或从其他模式导入'), '排课空状态应使用统一精简模板');
-assert.ok(css.includes('.empty p { font-size: 13.5px; color: var(--ink-3); text-wrap: balance; }'), '空状态副文案应启用 text-wrap: balance;');
+assert.ok(css.includes('.empty p { font-size: 13.5px; color: var(--ink-3); }'), '空状态副文案应恢复自然换行（移除 text-wrap: balance;）');
+assert.ok(!css.includes('text-wrap: balance'), '全站样式不应再包含 text-wrap: balance');
+assert.ok(html.includes('<h2>跨时段共享进度</h2>'), '计划库副标应更新为「跨时段共享进度」');
+assert.ok(html.includes('<b>暂无共享计划</b>') && html.includes('<p>可关联至多个时段，跨时段自动续播。</p>'), '计划库空状态应更新为精简文案');
+assert.ok(!html.includes('共享进度计划 · 共用进度') && !html.includes('新建后可被多个时间槽共同引用并共享断点进度。'), '不应残留计划库旧文案');
 assert.ok(!css.includes('.info > span { text-wrap: balance; }'), '公共 .info > span 不应再包含 text-wrap: balance;');
 assert.ok(css.includes('.info > svg { flex-shrink: 0; margin-top: 1px; }'), '公共 .info > svg 应禁止收缩并对齐首行');
 assert.ok(css.includes('.info > span { flex: 1; min-width: 0; text-wrap: wrap; }'), '公共 .info > span 应具备 flex: 1; min-width: 0; 与自然折行');

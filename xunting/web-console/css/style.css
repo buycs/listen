@@ -1409,7 +1409,7 @@ svg.i.is-spinning { animation: lib-spin .8s linear infinite; }
 .empty { padding: 48px 24px; text-align: center; color: var(--ink-2); }
 .empty .e-ic { width: 58px; height: 58px; margin: 0 auto 14px; border-radius: 50%; display: grid; place-items: center; background: var(--surface-2); color: var(--ink-2); }
 .empty b { display: block; font-size: 16px; color: var(--ink); margin-bottom: 6px; }
-.empty p { font-size: 13.5px; color: var(--ink-3); text-wrap: balance; }
+.empty p { font-size: 13.5px; color: var(--ink-3); }
 
 .toast {
   position: fixed;
