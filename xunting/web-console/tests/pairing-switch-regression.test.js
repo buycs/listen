@@ -262,7 +262,17 @@ async function clickHomeFromRemote(remoteApp) {
   assert.equal(u.origin, LAN_ORIGIN);
   assert.equal(u.searchParams.get('target'), 'local');
   assert.equal(u.searchParams.get('from'), 'remote');
-  assert.equal(u.hash, '', '切入局域网不得携带旧 #cfg 配置');
+  assert.ok(u.hash.startsWith('#cfg='), '切入局域网必须透传当前配对 #cfg= 配置');
+  const decoded = transport.parsePairingInput(u.hash);
+  assert.equal(decoded.d, remoteApp.pairForm.d);
+  assert.equal(decoded.k, remoteApp.pairForm.k);
+  assert.equal(decoded.m, remoteApp.pairForm.m);
+  assert.equal(decoded.pin, remoteApp.pairForm.pin);
+  if (remoteApp.pairForm.m === 'private') {
+    assert.equal(decoded.wss, remoteApp.pairForm.wss);
+    assert.equal(decoded.u, remoteApp.pairForm.u);
+    assert.equal(decoded.p, remoteApp.pairForm.p);
+  }
   return openPage(navUrl);
 }
 
@@ -275,39 +285,59 @@ async function clickAwayFromLan(lanApp) {
   return { navUrl, app: nextApp };
 }
 
-async function scenarioWithoutLanPin() {
+async function scenarioRemoteToLanSyncedPrivateConfig() {
   resetOrigins();
   seedPrivateFixture();
   originStorage(REMOTE_ORIGIN).local.setItem('xunting_pairing_v1', JSON.stringify(remotePrivateCfg()));
   originStorage(LAN_ORIGIN).local.setItem('xunting_pairing_v1', JSON.stringify(lanOldPoolCfg(false)));
 
   let remoteApp = await openPage(`${REMOTE_ORIGIN}/`);
-  assertPrivateCfg(remoteApp.pairForm, 'initial remote');
+  assertPrivateCfg(remoteApp.pairForm, 'synced scenario initial remote');
 
   for (let round = 1; round <= 2; round++) {
     const lanApp = await clickHomeFromRemote(remoteApp);
     assert.equal(lanApp.isLanFromRemoteSession(), true, `round ${round}: 应记录 from=remote 会话标记`);
-    assert.equal(lanApp.pairForm.m, 'private', `round ${round}: 局域网模式应校准为设备当前 private`);
-    assert.equal(lanApp.pairForm.k, '', `round ${round}: 旧池 k 应被清空`);
-    assert.equal(lanApp.pairForm.wss, '', `round ${round}: 旧池 wss 应被清空`);
-    assert.equal(lanApp.pairForm.u, '', `round ${round}: 旧池 u 应被清空`);
-    assert.equal(lanApp.pairForm.p, '', `round ${round}: 旧池 p 应被清空`);
-    assert.equal(lanApp.pairForm.d, 'dev1', `round ${round}: d 应保留`);
-    assert.equal(lanApp.pairForm.lan, LAN_ORIGIN, `round ${round}: lan 应保留`);
-    assert.equal(lanApp.pairForm.pub, REMOTE_ORIGIN, `round ${round}: pub 应保留`);
-
-    const lanSaved = JSON.parse(originStorage(LAN_ORIGIN).local.getItem('xunting_pairing_v1'));
-    assert.equal(lanSaved.m, 'private');
-    assert.equal(lanSaved.k, '');
-    assert.equal(lanSaved.wss, '');
+    assertPrivateCfg(lanApp.pairForm, `round ${round}: 局域网应经 #cfg= 同步为最新私有配置`);
+    assert.equal(lanApp.pairForm.pin, '1234', `round ${round}: 局域网应经 #cfg= 同步到 pin`);
+    assertPrivateCfg(JSON.parse(originStorage(LAN_ORIGIN).local.getItem('xunting_pairing_v1')), `round ${round} lan storage`);
 
     const away = await clickAwayFromLan(lanApp);
     assert.equal(new URL(away.navUrl).searchParams.get('target'), 'remote');
-    assert.ok(!away.navUrl.includes('#cfg='), `round ${round}: 无 PIN 且 from=remote 应裸跳远端，不携带旧缓存 hash`);
+    assert.ok(away.navUrl.includes('#cfg='), `round ${round}: 同步后的新鲜配置回远端应携带权威 hash`);
     assertPrivateCfg(away.app.pairForm, `round ${round} remote after away`);
     assertPrivateCfg(JSON.parse(originStorage(REMOTE_ORIGIN).local.getItem('xunting_pairing_v1')), `round ${round} remote storage`);
     remoteApp = away.app;
   }
+}
+
+async function scenarioWithoutLanPin() {
+  resetOrigins();
+  seedPrivateFixture();
+  originStorage(REMOTE_ORIGIN).local.setItem('xunting_pairing_v1', JSON.stringify(remotePrivateCfg()));
+  originStorage(LAN_ORIGIN).local.setItem('xunting_pairing_v1', JSON.stringify(lanOldPoolCfg(false)));
+
+  // 独立保留安全不变量：直接打开不带 #cfg= 的局域网页（且 from=remote）
+  const lanApp = await openPage(`${LAN_ORIGIN}/?target=local&from=remote`);
+  assert.equal(lanApp.isLanFromRemoteSession(), true, '应记录 from=remote 会话标记');
+  assert.equal(lanApp.pairForm.m, 'private', '局域网模式应校准为设备当前 private');
+  assert.equal(lanApp.pairForm.k, '', '旧池 k 应被清空');
+  assert.equal(lanApp.pairForm.wss, '', '旧池 wss 应被清空');
+  assert.equal(lanApp.pairForm.u, '', '旧池 u 应被清空');
+  assert.equal(lanApp.pairForm.p, '', '旧池 p 应被清空');
+  assert.equal(lanApp.pairForm.d, 'dev1', 'd 应保留');
+  assert.equal(lanApp.pairForm.lan, LAN_ORIGIN, 'lan 应保留');
+  assert.equal(lanApp.pairForm.pub, REMOTE_ORIGIN, 'pub 应保留');
+
+  const lanSaved = JSON.parse(originStorage(LAN_ORIGIN).local.getItem('xunting_pairing_v1'));
+  assert.equal(lanSaved.m, 'private');
+  assert.equal(lanSaved.k, '');
+  assert.equal(lanSaved.wss, '');
+
+  const away = await clickAwayFromLan(lanApp);
+  assert.equal(new URL(away.navUrl).searchParams.get('target'), 'remote');
+  assert.ok(!away.navUrl.includes('#cfg='), '无 PIN 且 from=remote 应裸跳远端，不携带旧缓存 hash');
+  assertPrivateCfg(away.app.pairForm, 'remote after away without cfg');
+  assertPrivateCfg(JSON.parse(originStorage(REMOTE_ORIGIN).local.getItem('xunting_pairing_v1')), 'remote storage');
 }
 
 async function scenarioWithLanPinAndPairingRefresh() {
@@ -316,11 +346,8 @@ async function scenarioWithLanPinAndPairingRefresh() {
   originStorage(REMOTE_ORIGIN).local.setItem('xunting_pairing_v1', JSON.stringify(remotePrivateCfg()));
   originStorage(LAN_ORIGIN).local.setItem('xunting_pairing_v1', JSON.stringify(lanOldPoolCfg(true)));
 
-  let remoteApp = await openPage(`${REMOTE_ORIGIN}/`);
-  assertPrivateCfg(remoteApp.pairForm, 'pin scenario initial remote');
-
-  // 第一轮：LAN 旧缓存有 PIN -> 静默 POST /api/pairing 拉取权威私有快照 -> 携带新鲜私有 #cfg= 回远端
-  let lanApp = await clickHomeFromRemote(remoteApp);
+  // 独立保留安全不变量：直接打开不带 #cfg= 的局域网页，旧缓存含 PIN -> 经 /api/pairing 刷新回远端
+  let lanApp = await openPage(`${LAN_ORIGIN}/?target=local&from=remote`);
   assert.equal(lanApp.pairForm.m, 'private');
   assert.equal(lanApp.pairForm.k, '');
   assert.equal(lanApp.pairForm.pin, '1234', '清凭据时应保留 pin');
@@ -329,10 +356,9 @@ async function scenarioWithLanPinAndPairingRefresh() {
   assertPrivateCfg(away.app.pairForm, 'round 1 remote after pairing refresh');
   assertPrivateCfg(JSON.parse(originStorage(REMOTE_ORIGIN).local.getItem('xunting_pairing_v1')), 'round 1 remote storage');
   assertPrivateCfg(JSON.parse(originStorage(LAN_ORIGIN).local.getItem('xunting_pairing_v1')), 'round 1 lan refreshed storage');
-  remoteApp = away.app;
 
   // 第二轮：LAN 刷新后的缓存 rev/mode 与设备一致 -> 快路径携带新鲜私有 hash
-  lanApp = await clickHomeFromRemote(remoteApp);
+  lanApp = await openPage(`${LAN_ORIGIN}/?target=local&from=remote`);
   assertPrivateCfg(lanApp.pairForm, 'round 2 lan fresh cache');
   away = await clickAwayFromLan(lanApp);
   assert.ok(away.navUrl.includes('#cfg='), '新鲜缓存应走快路径携带 hash');
@@ -420,11 +446,12 @@ async function scenarioEncodeAndFreshPoolSnapshot() {
 }
 
 async function main() {
+  await scenarioRemoteToLanSyncedPrivateConfig();
   await scenarioWithoutLanPin();
   await scenarioWithLanPinAndPairingRefresh();
   await scenarioRejectIncompletePrivateHash();
   await scenarioEncodeAndFreshPoolSnapshot();
-  console.log('PASS web pairing switch regression: 4 scenarios, 2-round switch preserved private config');
+  console.log('PASS web pairing switch regression: 5 scenarios, 2-round switch preserved private config');
 }
 
 main().catch((err) => {

@@ -641,7 +641,9 @@
 
   /**
    * 安全合并：残缺私有载荷（m=private 但 wss 无效/为空）绝不覆盖现有配置；
-   * 合法私有/公共快照按 incoming 生效，仅缺失的 d/k/lan/pub/pin/rev 回退沿用 existing。
+   * - 不同 deviceId：仅保留站点级 pub，绝不串用旧设备的 pin / k / lan / rev / wss / u / p；
+   * - 同 deviceId 切换 MQTT 模式：严格采用 incoming 的 m / k / rev 与节点配置，仅保留同设备 lan / pub / pin；
+   * - 同 deviceId 同模式：仅缺失的 d/k/lan/pub/pin/rev 回退沿用 existing。
    */
   function mergePairingConfig(existing, incoming) {
     const base = normalizeConfig(existing);
@@ -652,6 +654,28 @@
     if (!inc.d) {
       return { ok: false, error: '配对信息缺少设备 ID', cfg: base };
     }
+    const poolClear = inc.m === 'pool' ? { wss: '', u: '', p: '' } : {};
+    const sameDevice = !base.d || base.d === inc.d;
+    if (!sameDevice) {
+      const switched = normalizeConfig({
+        ...inc,
+        pub: inc.pub || base.pub,
+        ...poolClear
+      });
+      return { ok: true, error: '', cfg: switched };
+    }
+    const sameMode = base.m === inc.m;
+    if (!sameMode) {
+      const modeSwitched = normalizeConfig({
+        ...inc,
+        d: inc.d || base.d,
+        lan: inc.lan || base.lan,
+        pub: inc.pub || base.pub,
+        pin: inc.pin || base.pin,
+        ...poolClear
+      });
+      return { ok: true, error: '', cfg: modeSwitched };
+    }
     const merged = normalizeConfig({
       ...inc,
       d: inc.d || base.d,
@@ -659,7 +683,8 @@
       lan: inc.lan || base.lan,
       pub: inc.pub || base.pub,
       pin: inc.pin || base.pin,
-      rev: inc.rev || base.rev
+      rev: inc.rev || base.rev,
+      ...poolClear
     });
     return { ok: true, error: '', cfg: merged };
   }
@@ -717,11 +742,20 @@
       if (cfg.m === 'private' && !parsePrivateWssUrl(cfg.wss)) {
         throw new Error('私有模式缺少有效 WSS 地址');
       }
-      saveConfig(cfg);
+      const existing = loadSavedConfig();
+      let finalCfg = cfg;
+      if (existing) {
+        const merged = mergePairingConfig(existing, cfg);
+        if (!merged.ok) {
+          throw new Error(merged.error || '配对链接解析失败');
+        }
+        finalCfg = merged.cfg;
+      }
+      saveConfig(finalCfg);
       if (window.history && window.history.replaceState) {
         window.history.replaceState(null, '', window.location.pathname + window.location.search);
       }
-      return cfg;
+      return finalCfg;
     } catch (err) {
       // 解析失败也尽快清理无效 hash，避免污染地址栏
       if (window.history && window.history.replaceState) {

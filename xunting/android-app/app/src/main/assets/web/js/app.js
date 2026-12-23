@@ -2085,15 +2085,37 @@ function xuntingApp() {
       }
     },
 
+    /** 构造「外出 → 居家」跳转地址：裸局域网地址且已配对时附加完整 #cfg= 配对凭据 */
+    _buildLanSwitchTargetUrl(rawLanUrl) {
+      const raw = String(rawLanUrl || '').trim();
+      if (!raw) return '';
+      if (raw.includes('#cfg=')) return raw;
+      const baseNoHash = raw.split('#')[0].trim();
+      const cleanLan = baseNoHash.replace(/\/+$/, '');
+      const cfg = this.pairForm || {};
+      if (cfg.d && cfg.k) {
+        const pubUrl = this.savedRemoteUrl || cfg.pub ||
+          (typeof window !== 'undefined' && window.location && window.location.protocol === 'https:' ? window.location.origin : '');
+        const hash = window.XuntingTransport.encodePairingHash({
+          ...cfg,
+          lan: cleanLan || cfg.lan || '',
+          pub: pubUrl
+        });
+        if (hash) return baseNoHash + hash;
+      }
+      return raw;
+    },
+
     /** 远程控制 -> 局域网直连：按网络/协议策略决定跳过被 Mixed Content 拦截的探活或保留原有同网校验 */
     async requestSwitchToLan() {
       if (this.lanSwitchChecking) return;
-      const targetUrl = String(this.savedLanUrl || this.pairForm.lan || '').trim();
-      if (!targetUrl) {
+      const rawTargetUrl = String(this.savedLanUrl || this.pairForm.lan || '').trim();
+      if (!rawTargetUrl) {
         this.toast('尚未获取到播放端局域网地址，请确认播放端已开启局域网服务并连接过一次远程');
         if (!this.pairingOpen && !this.isPaired()) this.openPairing();
         return;
       }
+      const targetUrl = this._buildLanSwitchTargetUrl(rawTargetUrl);
       const connection = (typeof navigator !== 'undefined' && navigator && navigator.connection) || null;
       const strategy = window.XuntingTransport.decideLanSwitchStrategy({
         currentProtocol: (typeof window !== 'undefined' && window.location && window.location.protocol) || '',

@@ -205,6 +205,151 @@ function parseNavigated() {
     assert.equal(navigatedTo, null);
   }
 
+  // 6. 真实场景：savedLanUrl 为不含 #cfg= 的裸地址，已配对（含 pin 与私有 EMQX 配置）切居家必须透传 #cfg=
+  const BARE_LAN_URL = 'http://192.168.124.10:8080';
+  const PRIVATE_KEY_A = Buffer.alloc(32, 7).toString('base64');
+  const PRIVATE_KEY_B = Buffer.alloc(32, 9).toString('base64');
+  const privatePairCfg = {
+    v: 2,
+    m: 'private',
+    d: 'dev-lan-a',
+    k: PRIVATE_KEY_A,
+    lan: BARE_LAN_URL,
+    pub: REMOTE_ORIGIN,
+    wss: 'wss://emqx.home.example:8084/mqtt',
+    u: 'home_user',
+    p: 'home_pass',
+    pin: '4321',
+    rev: 'rev-a-001'
+  };
+  const assertBareLanRedirectCarriesCfg = (rawNavUrl, label) => {
+    const qIdx = rawNavUrl.indexOf('?target=local&from=remote');
+    const hIdx = rawNavUrl.indexOf('#cfg=');
+    assert.ok(qIdx > 0, `${label}: 必须包含 ?target=local&from=remote`);
+    assert.ok(hIdx > qIdx, `${label}: #cfg= 必须位于查询参数之后`);
+    const u = new URL(rawNavUrl);
+    assert.equal(u.origin, BARE_LAN_URL, `${label}: 应跳转至目标局域网 origin`);
+    assert.equal(u.searchParams.get('target'), 'local');
+    assert.equal(u.searchParams.get('from'), 'remote');
+    const decoded = transport.parsePairingInput(u.hash);
+    assert.equal(decoded.m, 'private', `${label}: m 必须保留`);
+    assert.equal(decoded.d, privatePairCfg.d, `${label}: d 必须保留`);
+    assert.equal(decoded.k, privatePairCfg.k, `${label}: k 必须保留`);
+    assert.equal(decoded.pin, privatePairCfg.pin, `${label}: pin 必须保留`);
+    assert.equal(decoded.wss, privatePairCfg.wss, `${label}: wss 必须保留`);
+    assert.equal(decoded.u, privatePairCfg.u, `${label}: 私有用户名必须保留`);
+    assert.equal(decoded.p, privatePairCfg.p, `${label}: 私有密码必须保留`);
+    assert.equal(decoded.lan, BARE_LAN_URL, `${label}: lan 必须保留`);
+    assert.equal(decoded.pub, REMOTE_ORIGIN, `${label}: pub 必须保留`);
+    assert.equal(decoded.rev, privatePairCfg.rev, `${label}: rev 必须保留`);
+  };
+
+  // 6a. HTTPS 非移动数据直跳
+  {
+    const app = resetScenario(`${REMOTE_ORIGIN}/`, '', BARE_LAN_URL);
+    app.savedRemoteUrl = REMOTE_ORIGIN;
+    app.pairForm = transport.normalizeConfig(privatePairCfg);
+    await app.requestSwitchToLan();
+    assert.equal(fetchCalls.length, 0, 'HTTPS -> HTTP 裸地址直跳不得发起探活');
+    assert.equal(app.lanSwitchConfirm.open, false);
+    assertBareLanRedirectCarriesCfg(navigatedTo, '6a HTTPS 直跳');
+  }
+
+  // 6b. HTTPS 移动数据二次确认弹窗 -> 点击「仍要切换」
+  {
+    const app = resetScenario(`${REMOTE_ORIGIN}/`, 'cellular', BARE_LAN_URL);
+    app.savedRemoteUrl = REMOTE_ORIGIN;
+    app.pairForm = transport.normalizeConfig(privatePairCfg);
+    await app.requestSwitchToLan();
+    assert.equal(fetchCalls.length, 0);
+    assert.equal(navigatedTo, null);
+    assert.equal(app.lanSwitchConfirm.open, true);
+    assert.equal(app.lanSwitchConfirm.kind, 'CELLULAR');
+    app.confirmLanSwitch();
+    assertBareLanRedirectCarriesCfg(navigatedTo, '6b CELLULAR 确认跳转');
+  }
+
+  // 6c. HTTP 同网 IP MATCH 直跳
+  {
+    const app = resetScenario(`${LAN_ORIGIN}/`, 'wifi', BARE_LAN_URL);
+    app.savedRemoteUrl = REMOTE_ORIGIN;
+    app.pairForm = transport.normalizeConfig(privatePairCfg);
+    traceResponse = { ok: true, status: 200, text: async () => 'ip=1.2.3.4\n' };
+    await app.requestSwitchToLan();
+    assert.ok(fetchCalls.includes('/cdn-cgi/trace'));
+    assert.equal(app.lanSwitchConfirm.open, false);
+    assertBareLanRedirectCarriesCfg(navigatedTo, '6c HTTP MATCH 直跳');
+  }
+
+  // 7. extractAndClearHashPairing() 同设备合并保留 pin、同设备切模式清旧节点、跨设备隔离
+  {
+    // 7a. 同设备同模式，传入空 pin 的 #cfg= 不得覆空已有 pin
+    localStorageObj.clear();
+    transport.saveConfig(privatePairCfg);
+    const sameDevNoPinHash = transport.encodePairingHash({
+      ...privatePairCfg,
+      pin: '',
+      rev: 'rev-a-002'
+    });
+    currentHref = `${BARE_LAN_URL}/${sameDevNoPinHash}`;
+    const res7a = transport.extractAndClearHashPairing();
+    assert.equal(res7a.d, 'dev-lan-a');
+    assert.equal(res7a.pin, '4321', '同设备空 pin 不得覆空既有 pin');
+    assert.equal(res7a.rev, 'rev-a-002');
+    assert.equal(res7a.wss, privatePairCfg.wss);
+    assert.equal(JSON.parse(localStorageObj.getItem('xunting_pairing_v1')).pin, '4321');
+
+    // 7b. 同设备从 private 显式切至 pool 且空 pin、空 rev：清空旧私有节点字段与 rev，保留同设备 pin
+    localStorageObj.clear();
+    transport.saveConfig(privatePairCfg);
+    const sameDevSwitchPoolHash = transport.encodePairingHash({
+      v: 2,
+      m: 'pool',
+      d: 'dev-lan-a',
+      k: PRIVATE_KEY_B,
+      lan: BARE_LAN_URL,
+      pub: REMOTE_ORIGIN,
+      pin: '',
+      rev: ''
+    });
+    currentHref = `${BARE_LAN_URL}/${sameDevSwitchPoolHash}`;
+    const res7b = transport.extractAndClearHashPairing();
+    assert.equal(res7b.m, 'pool');
+    assert.equal(res7b.k, PRIVATE_KEY_B);
+    assert.equal(res7b.wss, '', '切至 pool 必须清空旧 wss');
+    assert.equal(res7b.u, '', '切至 pool 必须清空旧用户名');
+    assert.equal(res7b.p, '', '切至 pool 必须清空旧密码');
+    assert.equal(res7b.rev, '', '切模式不得混入旧模式 rev');
+    assert.equal(res7b.pin, '4321', '同设备切模式保留已有 pin');
+
+    // 7c. 更换不同 deviceId：不得串用旧设备的 pin / k / lan / rev / wss / u / p
+    localStorageObj.clear();
+    transport.saveConfig(privatePairCfg);
+    const otherDevPoolHash = transport.encodePairingHash({
+      v: 2,
+      m: 'pool',
+      d: 'dev-lan-b',
+      k: PRIVATE_KEY_B,
+      lan: '',
+      pub: '',
+      pin: '',
+      rev: ''
+    });
+    currentHref = `${BARE_LAN_URL}/${otherDevPoolHash}`;
+    const res7c = transport.extractAndClearHashPairing();
+    assert.equal(res7c.d, 'dev-lan-b');
+    assert.equal(res7c.m, 'pool');
+    assert.equal(res7c.k, PRIVATE_KEY_B);
+    assert.equal(res7c.pin, '', '跨设备严禁串用旧设备 pin');
+    assert.equal(res7c.lan, '', '跨设备严禁串用旧设备 lan');
+    assert.equal(res7c.rev, '', '跨设备严禁串用旧设备 rev');
+    assert.equal(res7c.wss, '', '跨设备严禁串用旧设备 wss');
+    assert.equal(res7c.u, '', '跨设备严禁串用旧设备 u');
+    assert.equal(res7c.p, '', '跨设备严禁串用旧设备 p');
+    assert.equal(res7c.pub, REMOTE_ORIGIN, '站点级 pub 可沿用');
+    assert.equal(JSON.parse(localStorageObj.getItem('xunting_pairing_v1')).pin, '');
+  }
+
   console.log('PASS web LAN switch HTTPS-to-HTTP v221 regression');
 })().catch((err) => {
   console.error(err);
