@@ -1324,6 +1324,8 @@ svg.i.is-spinning { animation: lib-spin .8s linear infinite; }
 .info > span { text-wrap: balance; }
 .info.calm { background: var(--accent-soft); color: var(--on-accent-soft); }
 .info.err { background: var(--danger-soft); color: var(--danger); }
+.info.pair-foot-tip > svg { flex-shrink: 0; margin-top: 1px; }
+.info.pair-foot-tip > span { flex: 1; min-width: 0; text-wrap: wrap; }
 .risk-box { padding: 11px 13px; border-radius: 14px; background: var(--danger-soft); color: var(--danger); font-size: 12.5px; line-height: 18px; display: flex; flex-direction: column; gap: 3px; }
 .risk-box b { font-weight: 700; }
 

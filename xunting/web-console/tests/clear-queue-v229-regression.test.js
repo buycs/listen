@@ -8,6 +8,7 @@ const vm = require('vm');
 
 const webRoot = path.resolve(__dirname, '..');
 const html = fs.readFileSync(path.join(webRoot, 'index.html'), 'utf8');
+const css = fs.readFileSync(path.join(webRoot, 'css/style.css'), 'utf8');
 const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 const manifest = JSON.parse(fs.readFileSync(path.join(webRoot, 'manifest.json'), 'utf8'));
@@ -36,10 +37,21 @@ assert.ok(html.includes('清空当前待播队列？'), '确认弹窗文案不�
 assert.ok(html.includes('@click="clearQueueConfirmOpen = false">取消</button>'), '确认弹窗缺少取消按钮');
 assert.ok(html.includes('@click="clearQueue()" x-text="isPending(\'clearQueue\') ? \'清空中…\' : \'清空\'"'), '确认弹窗缺少防连点清空按钮');
 
-function createApp() {
+// 2b. 校验配对弹层底部绿框局部样式覆写与条件展示绑定（不破坏公共 .info）
+assert.ok(css.includes('.info > span { text-wrap: balance; }'), '应保留公共 .info > span 的 text-wrap: balance;');
+assert.ok(css.includes('.info.pair-foot-tip > svg { flex-shrink: 0;'), 'pair-foot-tip 左侧图标应禁止收缩');
+assert.ok(css.includes('.info.pair-foot-tip > span { flex: 1; min-width: 0; text-wrap: wrap; }'), 'pair-foot-tip 文本应铺满右侧并取消 balance 均衡折行');
+assert.ok(
+  html.includes('<div class="info calm pair-foot-tip" x-show="!!pairingFooterTipText()"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span x-text="pairingFooterTipText()"></span></div>'),
+  '配对弹层底部绿框应使用 pair-foot-tip 并绑定动态显示与文案'
+);
+
+function createApp(opts) {
+  const options = opts || {};
   const win = {
     location: { protocol: 'https:', hostname: 'listen.xtbox.top', href: 'https://listen.xtbox.top/', hash: '' },
-    navigator: {},
+    navigator: options.iosStandalone ? { standalone: true } : {},
+    matchMedia: (q) => ({ matches: q === '(display-mode: standalone)' && !!options.standaloneMedia }),
     addEventListener() {},
     removeEventListener() {},
     scrollTo() {}
@@ -173,6 +185,51 @@ function createApp() {
     assert.equal(ok, false);
     assert.equal(authFailed, 'PIN_INVALID');
     assert.ok(toasts.includes('PIN 码不匹配，请在配对页核对 PIN'));
+  }
+
+  // 7. 配对弹层底部绿框条件文案组合
+  {
+    // 非 standalone + 公共池：两条用中文分号拼接
+    const a1 = createApp({ standaloneMedia: false, iosStandalone: false });
+    a1.transportMode = 'MQTT';
+    a1.pairForm.m = 'pool';
+    assert.equal(
+      a1.pairingFooterTipText(),
+      '可添加到手机主屏幕作为独立 App 使用；公共池仅作个人家用轻量远控，高可用建议自建私有 EMQX。'
+    );
+
+    // 非 standalone + 私有 EMQX / 纯局域网：仅主屏幕引导
+    const a2 = createApp({ standaloneMedia: false, iosStandalone: false });
+    a2.transportMode = 'MQTT';
+    a2.pairForm.m = 'private';
+    assert.equal(a2.pairingFooterTipText(), '可添加到手机主屏幕作为独立 App 使用');
+
+    const a3 = createApp({ standaloneMedia: false, iosStandalone: false });
+    a3.transportMode = 'LOCAL';
+    a3.pairForm.m = 'pool';
+    assert.equal(a3.pairingFooterTipText(), '可添加到手机主屏幕作为独立 App 使用');
+
+    // standalone（matchMedia 或 iOS navigator.standalone）+ 公共池：仅公共池提示
+    const a4 = createApp({ standaloneMedia: true, iosStandalone: false });
+    a4.transportMode = 'MQTT';
+    a4.pairForm.m = 'pool';
+    assert.equal(a4.pairingFooterTipText(), '公共池仅作个人家用轻量远控，高可用建议自建私有 EMQX。');
+
+    const a5 = createApp({ standaloneMedia: false, iosStandalone: true });
+    a5.transportMode = 'MQTT';
+    a5.pairForm.m = 'pool';
+    assert.equal(a5.pairingFooterTipText(), '公共池仅作个人家用轻量远控，高可用建议自建私有 EMQX。');
+
+    // standalone + 私有 EMQX / 纯局域网：空串（整块隐藏）
+    const a6 = createApp({ standaloneMedia: true, iosStandalone: false });
+    a6.transportMode = 'MQTT';
+    a6.pairForm.m = 'private';
+    assert.equal(a6.pairingFooterTipText(), '');
+
+    const a7 = createApp({ standaloneMedia: false, iosStandalone: true });
+    a7.transportMode = 'LOCAL';
+    a7.pairForm.m = 'pool';
+    assert.equal(a7.pairingFooterTipText(), '');
   }
 
   console.log('PASS clear-queue-v229-regression.test.js');

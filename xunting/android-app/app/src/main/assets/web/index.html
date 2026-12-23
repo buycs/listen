@@ -2371,7 +2371,7 @@
         </div>
         <button type="button" class="btn danger-ghost block" x-show="pairForm.d || pairForm.k" @click="clearPairingConfig()">清除配对信息</button>
 
-        <div class="info calm"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span>可添加到手机主屏幕作为独立 App 使用；公共池仅作个人家用轻量远控，高可用建议自建私有 EMQX。</span></div>
+        <div class="info calm pair-foot-tip" x-show="!!pairingFooterTipText()"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span x-text="pairingFooterTipText()"></span></div>
         <div class="cap faint" style="text-align:center;margin-top:6px">
           <span>拾级远控 </span><span x-text="webShellVersion"></span><span> · AGPL-3.0</span>
           <div style="margin-top:4px"><a href="https://github.com/buycs/listen" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none">项目主页</a> · <a href="https://github.com/buycs/listen/issues" target="_blank" rel="noopener noreferrer" style="color:var(--accent);text-decoration:none">问题反馈</a></div>

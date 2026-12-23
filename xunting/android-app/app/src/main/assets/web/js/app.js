@@ -1797,6 +1797,40 @@ function xuntingApp() {
       return String((cfg && cfg.m) || this.pairForm.m || '').trim().toLowerCase();
     },
 
+    /** 当前是否运行在已添加到主屏幕的 PWA 独立模式 */
+    isStandalonePwa() {
+      try {
+        const byMedia = typeof window !== 'undefined' &&
+          typeof window.matchMedia === 'function' &&
+          window.matchMedia('(display-mode: standalone)').matches === true;
+        const byIos = typeof window !== 'undefined' &&
+          window.navigator &&
+          window.navigator.standalone === true;
+        return !!(byMedia || byIos);
+      } catch (_) {
+        return false;
+      }
+    },
+
+    /** 当前连接模式是否为公共池（排除纯局域网与私有 EMQX） */
+    isUsingPublicPoolMode() {
+      if (this.transportMode === 'LOCAL') return false;
+      const mode = this.mqttNodeMode();
+      return mode !== 'private' && (mode === 'pool' || !mode);
+    },
+
+    /** 配对弹层底部绿色提示文案：按 PWA 独立模式与公共池状态动态拼接，均不满足时返回空串隐藏整块提示框 */
+    pairingFooterTipText() {
+      const parts = [];
+      if (!this.isStandalonePwa()) {
+        parts.push('可添加到手机主屏幕作为独立 App 使用');
+      }
+      if (this.isUsingPublicPoolMode()) {
+        parts.push('公共池仅作个人家用轻量远控，高可用建议自建私有 EMQX。');
+      }
+      return parts.join('；');
+    },
+
     /** 顶栏通信节点短标签：局域网 / EMQX 国内 / EMQX 国际 / 自建节点，只按节点 ID 映射，不解析节点文案 */
     topbarNodeShort() {
       if (this.transportMode === 'LOCAL') return '局域网';
