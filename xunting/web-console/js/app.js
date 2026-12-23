@@ -4,7 +4,7 @@
 function xuntingApp() {
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v227',
+    webShellVersion: 'v228',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');
@@ -182,6 +182,7 @@ function xuntingApp() {
     currentParentFolder: null,
     localBreadcrumbs: [],
     localAutoScanned: false,
+    localLoading: false,
     localSyncing: false,
     dirFolders: [],
     dirTracks: [],
@@ -492,8 +493,8 @@ function xuntingApp() {
     _loadCurrentTabData(force = false) {
       const now = Date.now();
       if (this.tab === 'library') {
-        if (this.libSource === 'cloud') this.loadCloudDir(this.cloudPath || '/', !force, false, { useCache: !force });
-        else this.loadLocalDir(this.currentParentId, undefined, { force, useCache: !force });
+        if (this.libSource === 'cloud') this.loadCloudDir(this.cloudPath || '/', !force, false, { force });
+        else this.loadLocalDir(this.currentParentId, undefined, { force });
         if (force || this.hasActiveDownloadTasks() || (now - (this._lastDownloadsFetchAtMs || 0) >= 10000)) {
           this.refreshDownloads();
         }
@@ -557,6 +558,8 @@ function xuntingApp() {
         this._scheduleVer = { bootId: ver.bootId, rev: channel === 'schedules' ? ver.rev : 0, tsMs: channel === 'schedules' ? ver.tsMs : 0 };
         this._lastQueueHash = '';
         this._optimisticGuards = {};
+        // 播放端重启（bootId 变化）时清空目录 TTL 缓存，确保拿到最新目录状态
+        this.invalidateDirCache('all');
       } else {
         this[stateKey] = { bootId: ver.bootId, rev: ver.rev, tsMs: ver.tsMs };
       }
@@ -1226,6 +1229,7 @@ function xuntingApp() {
 
     startTransport() {
       this.resetBatchSelectionState();
+      this.invalidateDirCache('all');
       if (this.transport) this.transport.disconnect();
       this._clearRemoteTimeoutWatch();
       if (this.transportMode === 'LOCAL') {
@@ -1809,24 +1813,104 @@ function xuntingApp() {
       return parts.join(' · ');
     },
 
-    /** 「下一场预告」相对倒计时（依赖本地 30s 刷新时钟，不发 MQTT 包） */
-    nextTriggerCountdownText() {
-      const now = Number(this.clockMinuteTick) || Date.now();
-      const epochSec = Number(this.status && this.status.nextTrigger && this.status.nextTrigger.epochSec) || 0;
-      if (epochSec <= 0) return '';
-      const diffSec = Math.floor((epochSec * 1000 - now) / 1000);
-      if (diffSec <= 0) return '';
-      if (diffSec < 60) return '即将开始';
-      const totalMin = Math.floor(diffSec / 60);
-      if (totalMin < 60) return '还有 ' + totalMin + ' 分';
+    /** 计算下一场与当前本地日历的天数差（0=当天，1=明天，>=2=多天后） */
+    nextTriggerDayOffset(epochSec) {
+      const ep = Number(epochSec) || 0;
+      if (ep <= 0) return 0;
+      const now = new Date(Number(this.clockMinuteTick) || Date.now());
+      const target = new Date(ep * 1000);
+      const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+      const targetStart = new Date(target.getFullYear(), target.getMonth(), target.getDate()).getTime();
+      return Math.round((targetStart - todayStart) / 86400000);
+    },
+
+    /** 共用跨天日期前缀 helper（明天 / 后天 / MM-DD；当天返回空串） */
+    nextTriggerDayLabel(epochSec) {
+      const ep = Number(epochSec) || 0;
+      if (ep <= 0) return '';
+      const dayOffset = this.nextTriggerDayOffset(ep);
+      if (dayOffset === 1) return '明天';
+      if (dayOffset === 2) return '后天';
+      if (dayOffset >= 3) {
+        const d = new Date(ep * 1000);
+        const mm = String(d.getMonth() + 1).padStart(2, '0');
+        const dd = String(d.getDate()).padStart(2, '0');
+        return mm + '-' + dd;
+      }
+      return '';
+    },
+
+    /** 共用精确到分钟的时长格式化 helper（双端口径完全一致） */
+    formatCountdownDuration(diffSec) {
+      const sec = Math.floor(Number(diffSec) || 0);
+      if (sec <= 0) return '';
+      if (sec < 60) return '即将开始';
+      const totalMin = Math.floor(sec / 60);
+      if (totalMin < 60) return totalMin + '分钟';
       const totalHours = Math.floor(totalMin / 60);
       const remMin = totalMin % 60;
       if (totalHours >= 24) {
         const days = Math.floor(totalHours / 24);
         const remH = totalHours % 24;
-        return remH > 0 ? ('还有 ' + days + ' 天 ' + remH + ' 小时') : ('还有 ' + days + ' 天');
+        return remH > 0 ? (days + '天' + remH + '小时') : (days + '天');
       }
-      return remMin > 0 ? ('还有 ' + totalHours + ' 小时 ' + remMin + ' 分') : ('还有 ' + totalHours + ' 小时');
+      return remMin > 0 ? (totalHours + '小时' + remMin + '分') : (totalHours + '小时');
+    },
+
+    /** 「下一场预告」相对倒计时（统一纯粹「还有 + 精确时长」，<60s 为「即将开始」） */
+    nextTriggerCountdownText() {
+      const now = Number(this.clockMinuteTick) || Date.now();
+      const epochSec = Number(this.status && this.status.nextTrigger && this.status.nextTrigger.epochSec) || 0;
+      if (epochSec <= 0) return '';
+      const diffSec = Math.floor((epochSec * 1000 - now) / 1000);
+      const dur = this.formatCountdownDuration(diffSec);
+      if (!dur || dur === '即将开始') return dur;
+      return '还有 ' + dur;
+    },
+
+    /** 播控页单行「下一场预告」时间文字（当天 HH:mm，跨天 明天/后天/MM-DD HH:mm） */
+    playerNextTriggerTimeText() {
+      const nt = this.status && this.status.nextTrigger;
+      const epochSec = Number(nt && nt.epochSec) || 0;
+      if (epochSec <= 0) return '--:--';
+      const hhmm = this.formatEpochTime(epochSec);
+      const prefix = this.nextTriggerDayLabel(epochSec);
+      return prefix ? (prefix + ' ' + hhmm) : hhmm;
+    },
+
+    /** 播控页单行「下一场预告」右侧摘要（时段名 · 还有 X小时Y分） */
+    playerNextTriggerSummaryText() {
+      const nt = this.status && this.status.nextTrigger;
+      if (!nt) return '';
+      const name = String(nt.scheduleName || '').trim();
+      const countdown = this.nextTriggerCountdownText();
+      return [name, countdown].filter(Boolean).join(' · ');
+    },
+
+    /** 真实离线统计字段校验（仅 cachedReady 为有效 X/Y 且分母 > 0 时返回） */
+    nextTriggerOfflineBadge() {
+      const raw = String((this.status && this.status.nextTrigger && this.status.nextTrigger.cachedReady) || '').trim();
+      const m = /^(\d+)\/(\d+)$/.exec(raw);
+      if (!m || Number(m[2]) <= 0) return '';
+      return raw;
+    },
+
+    /** 计划页 Hero 第 3 行左侧倒计时文案（跨天前置日期并以 · 分隔） */
+    scheduleHeroSubText() {
+      if (this.isSchedulePaused()) return '手动点播不受影响';
+      const nt = this.status && this.status.nextTrigger;
+      if (!nt || !nt.epochSec) return '暂无下一场排期';
+      const cd = this.nextTriggerCountdownText() || '即将开始';
+      const prefix = this.nextTriggerDayLabel(nt.epochSec);
+      return prefix ? (prefix + ' · ' + cd) : cd;
+    },
+
+    /** 判断时间槽是否为下一场触发时段（用于时间线呼吸高亮） */
+    isNextSlot(slot) {
+      if (!slot || this.isSchedulePaused()) return false;
+      const nt = this.status && this.status.nextTrigger;
+      if (!nt || nt.scheduleId == null) return false;
+      return Number(nt.scheduleId) === Number(slot.id);
     },
 
     /** 播控首页底部设备体检精简摘要，避免窄屏末尾截断 */
@@ -1925,11 +2009,13 @@ function xuntingApp() {
       this.resetBatchSelectionState();
       if (target === 'away') {
         if (this.transportMode === 'MQTT') return;
+        this.invalidateDirCache('all');
         await this.switchBackToRemote();
         return;
       }
       if (target === 'home') {
         if (this.transportMode === 'LOCAL') return;
+        this.invalidateDirCache('all');
         await this.requestSwitchToLan();
       }
     },
@@ -5504,9 +5590,20 @@ onWheelScroll(e) {
 
 // ==================== Tab 3: 资源库与网盘 ====================
 
+    /** 统一失效目录 TTL 缓存（scope: 'all' | 'local' | 'cloud'） */
+    invalidateDirCache(scope = 'all') {
+      if (scope === 'all' || scope === 'local') {
+        this._localDirCache = {};
+      }
+      if (scope === 'all' || scope === 'cloud') {
+        this._cloudDirCache = {};
+      }
+    },
+
     async loadLocalDir(parentId, crumbs, opts) {
       this.libOpenKey = '';
       const options = opts || {};
+      const LOCAL_DIR_TTL_MS = 60 * 1000;
       const cacheKey = String(parentId || 0);
       this.currentParentId = parentId || null;
       if (Array.isArray(crumbs)) {
@@ -5521,25 +5618,33 @@ onWheelScroll(e) {
         this.currentParentFolder = cached.parentFolder || null;
         this.dirFolders = cached.folders || [];
         this.dirTracks = cached.tracks || [];
-        if (options.useCache && !options.force && (Date.now() - (cached.fetchedAtMs || 0) < 15000)) {
+        const cachedTs = Number(cached.ts || cached.fetchedAtMs || 0);
+        if (!options.force && cachedTs > 0 && (Date.now() - cachedTs < LOCAL_DIR_TTL_MS)) {
           return;
         }
       }
-      if (hasVisible) this.localSyncing = true;
+      if (hasVisible) {
+        this.localSyncing = true;
+      } else {
+        this.localLoading = true;
+      }
       let data = null;
       try {
         data = await this.cmd('LIST_LOCAL_DIR', { parentId: parentId || 0 }, true);
       } finally {
         this.localSyncing = false;
+        this.localLoading = false;
       }
       if (data) {
         const filteredTracks = (data.tracks || []).filter((t) => !t.remotePath && t.localPath);
+        const now = Date.now();
         if (!this._localDirCache) this._localDirCache = {};
         this._localDirCache[cacheKey] = {
           parentFolder: data.parentFolder || null,
           folders: data.folders || [],
           tracks: filteredTracks,
-          fetchedAtMs: Date.now()
+          ts: now,
+          fetchedAtMs: now
         };
         if (String(this.currentParentId || 0) === cacheKey) {
           this.currentParentFolder = data.parentFolder || null;
@@ -5702,7 +5807,8 @@ onWheelScroll(e) {
         this.localMkdirOpen = false;
         this.localMkdirName = '';
         this.toast(data.alreadyExists ? '目录已存在，已刷新当前列表' : ('已创建目录：' + (data.path || name)));
-        await this.loadLocalDir(this.currentParentId);
+        this.invalidateDirCache('local');
+        await this.loadLocalDir(this.currentParentId, undefined, { force: true });
       } catch (e) {
         this.localMkdirError = '创建失败：' + ((e && e.message) || '网络异常');
       } finally {
@@ -5939,7 +6045,8 @@ onWheelScroll(e) {
         this.localUploadRunning = false;
         this.localUploadFinished = true;
         this._localUploadXhr = null;
-        await this.loadLocalDir(this.currentParentId);
+        this.invalidateDirCache('local');
+        await this.loadLocalDir(this.currentParentId, undefined, { force: true });
         if (this.localUploadCancelled) {
           this.toast('已取消上传，已上传成功的文件已保留');
         } else if (this.localUploadFailedCount > 0) {
@@ -6019,11 +6126,12 @@ onWheelScroll(e) {
       if (this.pending.localScan) return;
       this.pending.localScan = true;
       try {
+        this.invalidateDirCache('local');
         const res = await this.cmd('SCAN_LOCAL_DIR', {}, true);
         if (showToast && res) {
           this.toast(`本地目录已刷新：${res.foldersFound || 0} 个目录，${res.tracksFound || 0} 首音频`);
         }
-        await this.loadLocalDir(this.currentParentId);
+        await this.loadLocalDir(this.currentParentId, undefined, { force: true });
       } finally {
         this.pending.localScan = false;
       }
@@ -6122,10 +6230,12 @@ onWheelScroll(e) {
         if (res) {
           this.toast(this.localDeleteToast(res));
           this.cancelLocalDelete();
-          await this.loadLocalDir(this.currentParentId);
+          this.invalidateDirCache('local');
+          await this.loadLocalDir(this.currentParentId, undefined, { force: true });
           // 删除本地缓存后同步刷新网盘“已缓存”状态与已联动清理的缓存任务列表
           if (this.cloudLoadedOnce || this.libSource === 'cloud') {
-            await this.loadCloudDir(this.cloudPath || '/', true);
+            this.invalidateDirCache('cloud');
+            await this.loadCloudDir(this.cloudPath || '/', true, false, { force: true });
           }
           await this.refreshDownloads();
         }
@@ -6141,6 +6251,7 @@ onWheelScroll(e) {
     async loadCloudDir(path, silent, forceRefresh = false, opts) {
       this.libOpenKey = '';
       const options = opts || {};
+      const CLOUD_DIR_TTL_MS = 120 * 1000;
       const targetPath = path || this.cloudPath || '/';
       this.cloudPath = targetPath;
       const cached = this._cloudDirCache && this._cloudDirCache[targetPath];
@@ -6151,14 +6262,15 @@ onWheelScroll(e) {
         this.cloudEntries = cached.entries || [];
         this.cloudLoadedOnce = true;
         this.cloudError = '';
-        if (options.useCache && (Date.now() - (cached.fetchedAtMs || 0) < 30000)) {
+        const cachedTs = Number(cached.ts || cached.fetchedAtMs || 0);
+        if (!options.force && cachedTs > 0 && (Date.now() - cachedTs < CLOUD_DIR_TTL_MS)) {
           if (!silent) this.refreshDownloads();
           return;
         }
-        // SWR：已有缓存列表时不置 cloudLoading，仅显示顶部轻同步提示条
+        // 缓存过期：保留列表可见，仅触发右上角刷新图标原地旋转
         this.cloudSyncing = true;
       } else if (hasCached && forceRefresh) {
-        // 手动刷新且已有列表时，保持列表可见并展示顶部轻同步提示
+        // 手动刷新且已有列表时，保留列表可见并触发右上角刷新图标原地旋转
         this.cloudSyncing = true;
       } else if (!hasVisible) {
         this.cloudLoading = true;
@@ -6174,11 +6286,13 @@ onWheelScroll(e) {
         if (data) {
           const entryPath = data.currentPath || targetPath;
           const entries = data.entries || [];
+          const now = Date.now();
           if (!this._cloudDirCache) this._cloudDirCache = {};
           this._cloudDirCache[entryPath] = {
             source: data.source || null,
             entries,
-            fetchedAtMs: Date.now()
+            ts: now,
+            fetchedAtMs: now
           };
           if (entryPath !== targetPath) {
             this._cloudDirCache[targetPath] = this._cloudDirCache[entryPath];
@@ -6300,8 +6414,9 @@ onWheelScroll(e) {
           if (res) {
             const added = Number(res.enqueuedCount) || 0;
             this.toast(added > 0 ? `已加入缓存队列：${entry.name}` : '该曲目已缓存或已在缓存队列');
+            this.invalidateDirCache('all');
             await this.refreshDownloads();
-            await this.loadCloudDir(this.cloudPath || '/', true);
+            await this.loadCloudDir(this.cloudPath || '/', true, false, { force: true });
           }
         } finally {
           this.pending.cacheCloudFile = false;
@@ -6328,7 +6443,8 @@ onWheelScroll(e) {
         }
         if (Number(preview.pendingCount) === 0) {
           this.toast('该目录已全部缓存');
-          await this.loadCloudDir(this.cloudPath || '/', true);
+          this.invalidateDirCache('cloud');
+          await this.loadCloudDir(this.cloudPath || '/', true, false, { force: true });
           return;
         }
         if (!preview.needsConfirm) {
@@ -6358,8 +6474,9 @@ onWheelScroll(e) {
         } else {
           this.toast(`已加入 ${Number(res.enqueuedCount) || 0} 个文件到缓存队列`);
         }
+        this.invalidateDirCache('all');
         await this.refreshDownloads();
-        await this.loadCloudDir(this.cloudPath || '/', true);
+        await this.loadCloudDir(this.cloudPath || '/', true, false, { force: true });
       } finally {
         this.pending.cacheCloudDir = false;
       }
@@ -6489,7 +6606,8 @@ onWheelScroll(e) {
           .map((t) => `${t.taskId}:${t.status}:${t.downloadedBytes}`)
           .join(',');
         if (this._taskTerminalSig !== undefined && this._taskTerminalSig !== terminalSig && this.cloudLoadedOnce) {
-          this.loadCloudDir(this.cloudPath || '/', true);
+          this.invalidateDirCache('all');
+          this.loadCloudDir(this.cloudPath || '/', true, false, { force: true });
         }
         this._taskTerminalSig = terminalSig;
       } catch (_) {
@@ -7910,6 +8028,7 @@ onWheelScroll(e) {
 
     savePairingAndConnect() {
       this.resetBatchSelectionState();
+      this.invalidateDirCache('all');
       const normalized = window.XuntingTransport.normalizeConfig(this.pairForm);
       if (normalized.m === 'private' && !window.XuntingTransport.parsePrivateWssUrl(normalized.wss)) {
         this.toast('私有模式请填写有效的 WSS 地址后再保存');
@@ -7935,6 +8054,7 @@ onWheelScroll(e) {
     clearPairingConfig() {
       if (!confirm('确定清除当前浏览器的配对密钥与配置吗？清除后需重新扫码配对。')) return;
       this.resetBatchSelectionState();
+      this.invalidateDirCache('all');
       this._clearRemoteTimeoutWatch();
       if (this.transport) this.transport.disconnect();
       this.transport = null;

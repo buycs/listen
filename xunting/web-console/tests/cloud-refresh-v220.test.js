@@ -16,8 +16,8 @@ const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
 const sw = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
 
 assert.ok(
-  html.includes('?v=227') && sw.includes('xunting-shell-v227') && appSource.includes("webShellVersion: 'v227'"),
-  'Web 壳版本应为 v227'
+  html.includes('?v=228') && sw.includes('xunting-shell-v228') && appSource.includes("webShellVersion: 'v228'"),
+  'Web 壳版本应为 v228'
 );
 assert.ok(html.includes('@click.stop="refreshCloudDir()"'), '网盘刷新按钮应调用 refreshCloudDir()');
 assert.ok(html.includes('刷新网盘目录') && html.includes('刷新状态'), '网盘刷新入口缺失');
@@ -74,7 +74,7 @@ app.cmd = async (action, payload) => {
 };
 
 (async () => {
-  assert.equal(app.webShellVersion, 'v227');
+  assert.equal(app.webShellVersion, 'v228');
 
   // 1. 显式点击刷新：发送 forceRefresh:true
   await app.refreshCloudDir();
@@ -88,7 +88,15 @@ app.cmd = async (action, payload) => {
   assert.equal(cloudCalls[1].remotePath, '/quark/music');
   assert.equal(cloudCalls[1].forceRefresh, false);
 
-  // 3. 返回上一级：forceRefresh:false
+  // 3. 新鲜期内返回上一级：命中 120s TTL 缓存秒开，不发请求
+  await app.goCloudUp();
+  assert.equal(cloudCalls.length, 2, '120s 新鲜期内返回上一级应直接命中缓存不发请求');
+  assert.equal(app.cloudPath, '/quark');
+
+  // 3b. 缓存过期后再返回上一级：仍透传 forceRefresh:false
+  app._cloudDirCache['/quark'].ts = Date.now() - 121000;
+  app._cloudDirCache['/quark'].fetchedAtMs = app._cloudDirCache['/quark'].ts;
+  app.cloudPath = '/quark/music';
   await app.goCloudUp();
   assert.equal(cloudCalls.length, 3);
   assert.equal(cloudCalls[2].remotePath, '/quark');

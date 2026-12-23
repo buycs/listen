@@ -25,13 +25,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=227" />
+  <link rel="stylesheet" href="css/style.css?v=228" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=227"></script>
-  <script src="js/transport.js?v=227"></script>
-  <script src="js/qr-decoder.js?v=227"></script>
-  <script src="js/app.js?v=227"></script>
+  <script src="js/crypto.js?v=228"></script>
+  <script src="js/transport.js?v=228"></script>
+  <script src="js/qr-decoder.js?v=228"></script>
+  <script src="js/app.js?v=228"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -70,6 +70,7 @@
   <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20h16"/><path d="M7 16.5v-5M12 16.5V7M17 16.5V10"/></symbol>
   <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 9.2a14 14 0 0 1 19 0"/><path d="M5.6 12.7a9.5 9.5 0 0 1 12.8 0"/><path d="M8.7 16.1a5 5 0 0 1 6.6 0"/><path d="M12 19.5h.01" stroke-width="2.5"/></symbol>
   <symbol id="i-speaker" viewBox="0 0 24 24"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6"/><path d="M18.2 6.5a8 8 0 0 1 0 11"/></symbol>
+  <symbol id="i-headphones" viewBox="0 0 24 24"><path d="M4.5 14v-2a7.5 7.5 0 0 1 15 0v2"/><rect x="3.5" y="13" width="4" height="6" rx="1.8"/><rect x="16.5" y="13" width="4" height="6" rx="1.8"/></symbol>
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11"/></symbol>
   <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 4.2L2.9 17.5a2 2 0 0 0 1.7 3h14.8a2 2 0 0 0 1.7-3L13.7 4.2a2 2 0 0 0-3.4 0z"/><path d="M12 9.5v4.5"/><path d="M12 17.2h.01" stroke-width="2.5"/></symbol>
@@ -119,11 +120,6 @@
     <h1 x-show="tab === 'library'">资源库</h1>
     <h1 x-show="tab === 'stats'">熏听账本</h1>
 
-    <button type="button" class="icon-pill" x-show="tab === 'schedules' && planSeg === 'sched' && !selectionMode"
-            title="更多模式操作" aria-label="更多模式操作"
-            :aria-expanded="modeMenuOpen ? 'true' : 'false'"
-            @click="toggleModeMenu()"><svg class="i sm" aria-hidden="true"><use href="#i-more"/></svg></button>
-
     <button type="button" class="icon-pill" x-show="tab === 'stats'" :disabled="isPending('stats')"
             @click="refreshStatsWithFeedback()" aria-label="刷新统计">
       <svg class="i sm" aria-hidden="true"><use href="#i-refresh"/></svg>
@@ -143,9 +139,9 @@
   <!-- ==================== TAB 1: 播控首页（无框声学主角区） ==================== -->
   <main class="page" x-show="tab === 'player'" x-cloak>
     <!-- 远程超时轻提醒（收进内容流，不撑高顶栏） -->
-    <div class="notice-pill" x-show="transportMode === 'MQTT' && remoteTimeoutBanner && !!savedLanUrl" x-cloak>
+    <div class="notice-pill single-line" x-show="transportMode === 'MQTT' && remoteTimeoutBanner && !!savedLanUrl" x-cloak>
       <svg class="i sm" aria-hidden="true"><use href="#i-wifi"/></svg>
-      <div class="n-body"><span>远程连接超时，若在家中局域网可切换直连</span></div>
+      <div class="n-body"><span class="ellipsis">远程连接超时，在家可切直连</span></div>
       <button type="button" class="n-act" :disabled="lanSwitchChecking" @click="requestSwitchToLan()"
               x-text="lanSwitchChecking ? '检测中…' : '切直连'"></button>
     </div>
@@ -344,31 +340,19 @@
           <span class="cap" :class="isGloballyPaused() ? 'amber' : 'faint'" x-text="isGloballyPaused() ? '已暂停' : (status.nextTrigger ? '排课中' : '空闲')"></span>
         </div>
         <template x-if="status.nextTrigger && !isGloballyPaused()">
-          <div>
-            <div class="next-main">
-              <span class="big num" x-text="formatEpochTime(status.nextTrigger.epochSec)"></span>
-              <b x-text="status.nextTrigger.scheduleName"></b>
-            </div>
-            <div class="next-meta">
-              <span x-show="!!status.nextTrigger.label" x-text="status.nextTrigger.label"></span>
-              <span class="nm-sep" aria-hidden="true" x-show="!!status.nextTrigger.label && !!nextTriggerCountdownText()">·</span>
-              <span class="num" x-show="!!nextTriggerCountdownText()" x-text="nextTriggerCountdownText()"></span>
-              <span class="nm-sep" aria-hidden="true" x-show="!!status.nextTrigger.label || !!nextTriggerCountdownText()">·</span>
-              <span><svg class="i xs" aria-hidden="true"><use href="#i-download"/></svg><span x-text="'离线 ' + status.nextTrigger.cachedReady"></span></span>
-            </div>
+          <div class="next-inline">
+            <span class="next-t num" x-text="playerNextTriggerTimeText()"></span>
+            <span class="next-s ellipsis" x-text="playerNextTriggerSummaryText()"></span>
           </div>
         </template>
         <template x-if="!status.nextTrigger || isGloballyPaused()">
-          <div>
-            <div class="next-main">
-              <b style="font-size:18px" x-text="isGloballyPaused() ? '排课已暂停' : '暂无待播计划'"></b>
-            </div>
-            <div class="next-meta"><span x-text="isGloballyPaused() ? '手动点播不受影响，可随时恢复' : '可前往「计划」添加时间槽'"></span></div>
+          <div class="next-inline">
+            <span class="next-s muted ellipsis" x-text="isGloballyPaused() ? '排课已暂停 · 手动点播不受影响' : '暂无待播计划'"></span>
           </div>
         </template>
         <div class="next-acts">
           <button type="button" class="btn surface" @click="switchTab('schedules')"><svg class="i sm" aria-hidden="true"><use href="#i-calendar"/></svg>查看计划</button>
-          <button type="button" class="btn surface" @click="toggleGlobalPause()"><svg class="i sm" aria-hidden="true"><use :href="isGloballyPaused() ? '#i-play-o' : '#i-pause-c'"/></svg><span x-text="isGloballyPaused() ? '恢复课表' : '暂停排课'"></span></button>
+          <button type="button" class="btn surface" @click="toggleGlobalPause()"><svg class="i sm" aria-hidden="true"><use :href="isGloballyPaused() ? '#i-play-o' : '#i-pause-c'"/></svg><span x-text="isGloballyPaused() ? '恢复排课' : '暂停排课'"></span></button>
         </div>
       </div>
     </div>
@@ -414,10 +398,18 @@
         <i class="dot" :class="isSchedulePaused() ? 'amber' : ''"></i>
         <span x-text="scheduleBadge()"></span>
       </div>
-      <div class="hero-row">
-        <div class="hm">
-          <span class="big num" x-text="isSchedulePaused() ? '已暂停' : (status.nextTrigger ? formatEpochTime(status.nextTrigger.epochSec) : '--:--')"></span>
-          <div class="hero-sub ellipsis" x-text="isSchedulePaused() ? '手动点播不受影响' : scheduleNextLabel()"></div>
+      <div class="hero-main-line">
+        <span class="big num" x-text="isSchedulePaused() ? '已暂停' : (status.nextTrigger ? formatEpochTime(status.nextTrigger.epochSec) : '--:--')"></span>
+        <b class="hero-slot-name ellipsis" x-show="!isSchedulePaused() && status.nextTrigger && !!status.nextTrigger.scheduleName" x-text="status.nextTrigger ? status.nextTrigger.scheduleName : ''"></b>
+      </div>
+      <div class="hero-foot">
+        <div class="hero-sub-line">
+          <span class="hero-sub-txt num" x-text="scheduleHeroSubText()"></span>
+          <span class="hero-sub-off num" x-show="!isSchedulePaused() && !!nextTriggerOfflineBadge()">
+            <span class="nm-sep" aria-hidden="true">·</span>
+            <svg class="i xs" aria-hidden="true"><use href="#i-download"/></svg>
+            <span x-text="'离线 ' + nextTriggerOfflineBadge()"></span>
+          </span>
         </div>
         <button type="button" class="btn sm" :class="isSchedulePaused() ? 'primary' : 'surface'"
                 @click="isSchedulePaused() ? setSchedulePaused(false, 0) : openPauseSheet()">
@@ -432,7 +424,10 @@
         </button>
         <button type="button" class="chip surface hero-vol-chip" @click="schedVolSheetOpen = true">
           <svg class="i xs" aria-hidden="true"><use href="#i-speaker"/></svg>
-          <span class="num" x-text="'外放 ' + (status.settings.speakerDefaultVol == null ? 50 : status.settings.speakerDefaultVol) + '% / 耳机 ' + (status.settings.scheduleHeadsetVol == null ? 60 : status.settings.scheduleHeadsetVol) + '%'"></span>
+          <span class="num" x-text="'外放 ' + (status.settings.speakerDefaultVol == null ? 50 : status.settings.speakerDefaultVol) + '%'"></span>
+          <span class="vol-sep" aria-hidden="true">/</span>
+          <svg class="i xs" aria-hidden="true"><use href="#i-headphones"/></svg>
+          <span class="num" x-text="'耳机 ' + (status.settings.scheduleHeadsetVol == null ? 60 : status.settings.scheduleHeadsetVol) + '%'"></span>
         </button>
       </div>
     </div>
@@ -496,22 +491,30 @@
         <div class="sec" style="margin-top:22px">
           <div class="sec-h">
             <h2 x-text="modeLabel(schedMode) + ' · ' + modeSlots().length + ' 个时段'"></h2>
-            <button type="button" class="btn ghost sm" style="height:28px" x-show="!selectionMode" @click="addSlotSheetOpen = true">
-              <svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>加时段
-            </button>
+            <div class="sec-h-acts" x-show="!selectionMode">
+              <button type="button" class="btn ghost sm" style="height:28px" @click="addSlotSheetOpen = true">
+                <svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>加时段
+              </button>
+              <button type="button" class="ibtn faint mode-more-btn"
+                      title="更多模式操作" aria-label="更多模式操作"
+                      :aria-expanded="modeMenuOpen ? 'true' : 'false'"
+                      @click="toggleModeMenu()">
+                <svg class="i sm" aria-hidden="true"><use href="#i-more"/></svg>
+              </button>
+            </div>
           </div>
         </div>
 
         <div class="empty" x-show="modeSlots().length === 0 && !selectionMode">
           <div class="e-ic"><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg></div>
           <b>暂无时间槽</b>
-          <p x-text="'点击右上角加时段，或从其他模式导入到「' + modeLabel(schedMode) + '」。'"></p>
+          <p>点「+ 加时段」新建，或从其他模式导入</p>
           <button type="button" class="btn tonal sm" style="margin-top:14px" @click="openCopyModeFromEmpty()">从其他模式复制排课</button>
         </div>
 
         <div class="tl" x-show="modeSlots().length > 0">
           <template x-for="slot in modeSlots()" :key="'slot_' + slot.id">
-            <div class="slot" :class="[slot.enabled === false ? 'off' : '', selectionMode ? 'batch' : '']"
+            <div class="slot" :class="[slot.enabled === false ? 'off' : '', selectionMode ? 'batch' : '', isNextSlot(slot) ? 'is-next' : '']"
                  @click="selectionMode ? toggleSlotSelected(slot.id) : null">
               <button type="button" class="chk" :class="isSlotSelected(slot.id) ? 'on' : ''" x-show="!!selectionMode"
                       @click.stop="toggleSlotSelected(slot.id)" aria-label="选择时间槽">
@@ -524,7 +527,7 @@
                   <label class="sw" x-show="!selectionMode" @click.stop title="启用时间槽">
                     <input type="checkbox" :checked="slot.enabled" @change="toggleSlotEnabled(slot, $event.target.checked)" />
                   </label>
-                  <button type="button" class="ibtn faint" style="width:32px;height:32px" x-show="!selectionMode"
+                  <button type="button" class="ibtn faint" style="width:34px;height:34px" x-show="!selectionMode"
                           @click.stop="openSchedSlotMenu(slot)" aria-label="时间槽操作">
                     <svg class="i sm" aria-hidden="true"><use href="#i-more"/></svg>
                   </button>
@@ -1087,21 +1090,22 @@
             </template>
           </div>
           <button type="button" class="ibtn faint" style="width:36px;height:36px" :disabled="isPending('localScan')" @click.stop="refreshLocalLibrary()" aria-label="刷新本地目录">
-            <svg class="i sm" aria-hidden="true"><use href="#i-refresh"/></svg>
+            <svg class="i sm" :class="(localSyncing || isPending('localScan')) ? 'is-spinning' : ''" aria-hidden="true"><use href="#i-refresh"/></svg>
           </button>
         </div>
 
         <div class="notice-pill single-line" style="margin-top:10px" x-show="transportMode !== 'LOCAL'">
-          <svg class="i sm" aria-hidden="true"><use href="#i-wifi"/></svg>
-          <div class="n-body"><span class="ellipsis">外出仅可浏览，切居家可新建/上传</span></div>
-          <button type="button" class="n-act" x-show="!!savedLanUrl" @click="switchTopMode('home')">切居家</button>
+          <svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg>
+          <div class="n-body"><span class="ellipsis">外出模式仅浏览，居家模式可新建/上传</span></div>
+          <button type="button" class="n-act" x-show="!!savedLanUrl" @click="switchTopMode('home')">切换</button>
         </div>
 
-        <div class="lib-sync-strip" x-show="localSyncing && (dirFolders.length > 0 || dirTracks.length > 0)" x-cloak>
-          <span class="lib-spinner" aria-hidden="true"></span><span>正在同步目录…</span>
+        <div class="empty" x-show="localLoading && dirFolders.length === 0 && dirTracks.length === 0">
+          <span class="lib-spinner" style="width:24px;height:24px;border-width:2.5px;margin-bottom:12px" aria-hidden="true"></span>
+          <p>正在读取本地目录…</p>
         </div>
 
-        <div class="empty" x-show="dirFolders.length === 0 && dirTracks.length === 0">
+        <div class="empty" x-show="!localLoading && dirFolders.length === 0 && dirTracks.length === 0">
           <div class="e-ic"><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg></div>
           <b>暂无本地音频</b>
           <p>居家 Wi-Fi 下点击右上角 + 上传音频或新建目录。</p>
@@ -1172,12 +1176,8 @@
             </template>
           </div>
           <button type="button" class="ibtn faint" style="width:36px;height:36px" title="刷新网盘目录" aria-label="刷新网盘目录" @click.stop="refreshCloudDir()">
-            <svg class="i sm" aria-hidden="true"><use href="#i-refresh"/></svg>
+            <svg class="i sm" :class="(cloudSyncing || cloudLoading) ? 'is-spinning' : ''" aria-hidden="true"><use href="#i-refresh"/></svg>
           </button>
-        </div>
-
-        <div class="lib-sync-strip" x-show="cloudSyncing && cloudEntries.length > 0" x-cloak>
-          <span class="lib-spinner" aria-hidden="true"></span><span>正在同步网盘目录…</span>
         </div>
 
         <div class="empty" x-show="cloudLoading && cloudEntries.length === 0">
@@ -1291,9 +1291,8 @@
         <div x-show="statsTodayAlbums().length > 0">
           <div class="sec"><div class="sec-h"><h2 x-text="'今日听过专辑（' + statsTodayAlbums().length + '）'"></h2><span class="cap faint">横向滑动</span></div></div>
           <div class="album-scroll">
-            <template x-for="(al, idx) in statsTodayAlbums()" :key="'ta_' + al.name">
+            <template x-for="al in statsTodayAlbums()" :key="'ta_' + al.name">
               <div class="album-tile">
-                <span class="album-mono" :class="idx % 2 ? 'alt' : ''" x-text="String(al.name || '').slice(0, 1)"></span>
                 <b class="ellipsis" x-text="al.name"></b>
                 <span class="num" x-text="(al.minutes > 0 ? (al.minutes + ' 分钟') : '<1 分钟') + ' · ' + al.playCount + ' 首'"></span>
               </div>
@@ -1309,24 +1308,31 @@
           <div class="group">
             <template x-for="rec in statsTodayVisibleRecords()" :key="'tr_' + rec.logId">
               <div class="log-item">
-                <span class="log-time num" x-text="formatRecordTime(rec.playedAt)"></span>
+                <div class="log-left">
+                  <span class="log-time num" x-text="formatRecordTime(rec.playedAt)"></span>
+                  <template x-if="isMultiRoleEnabled()">
+                    <button type="button" class="log-role-btn"
+                            :class="recordValidRoles(rec).length === 0 ? 'none' : (recordValidRoles(rec).length === 1 ? 'single' : 'multi')"
+                            @click.stop="openRecordRolePicker(rec)"
+                            :title="'归属孩子：' + (recordValidRoles(rec).map(r => r.name).join('、') || '未归属（点击标记）')"
+                            :aria-label="'标记听众角色：' + (recordValidRoles(rec).map(r => r.name).join('、') || '未归属')">
+                      <span class="log-role-pill">
+                        <template x-if="recordValidRoles(rec).length === 0">
+                          <i class="dot hollow"></i>
+                        </template>
+                        <template x-for="r in recordValidRoles(rec)" :key="'rr_' + rec.logId + '_' + r.id">
+                          <i class="kid-dot" :style="'background:' + (r.colorHex || '#B45F3E')"></i>
+                        </template>
+                      </span>
+                    </button>
+                  </template>
+                </div>
                 <div class="log-main">
                   <b class="ellipsis" x-text="rec.title"></b>
                   <div class="log-sub">
                     <span class="ellipsis" x-text="rec.folderName"></span>
                     <span class="tag" :class="rec.scheduleId ? 'ok' : 'mut'" style="margin-left:0" x-text="rec.scheduleId ? (rec.slotName || '课表') : '手动'"></span>
                     <span class="tag mut" x-show="Math.abs((Number(rec.speed) || 1) - 1) >= 0.03" x-text="Number(rec.speed).toFixed(2).replace(/0$/, '') + 'x'"></span>
-                    <template x-if="isMultiRoleEnabled()">
-                      <span style="display:inline-flex;gap:4px;flex-wrap:wrap">
-                        <template x-for="r in recordValidRoles(rec)" :key="'rr_' + rec.logId + '_' + r.id">
-                          <button type="button" class="kid-btn" @click.stop="openRecordRolePicker(rec)">
-                            <i class="kid-dot" :style="'width:7px;height:7px;background:' + (r.colorHex || '#B45F3E')"></i>
-                            <span x-text="r.name"></span>
-                          </button>
-                        </template>
-                        <button type="button" class="kid-btn" x-show="recordValidRoles(rec).length === 0" @click.stop="openRecordRolePicker(rec)">+ 标角色</button>
-                      </span>
-                    </template>
                   </div>
                 </div>
                 <span class="cap muted num nowrap" x-text="formatRecordDuration(rec.durationSec)"></span>

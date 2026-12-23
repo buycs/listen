@@ -17,7 +17,7 @@ const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
 const sw = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
 const css = fs.readFileSync(path.join(webDir, 'css/style.css'), 'utf8');
 
-assert.ok(html.includes('?v=227') && sw.includes('xunting-shell-v227') && appSource.includes("webShellVersion: 'v227'"), 'Web 壳版本应为 v227');
+assert.ok(html.includes('?v=228') && sw.includes('xunting-shell-v228') && appSource.includes("webShellVersion: 'v228'"), 'Web 壳版本应为 v228');
 assert.ok(html.includes('>设备本地</button>') && !html.includes('>本地资源</button>'), 'Web 资源库本地标签应统一为「设备本地」');
 assert.ok(html.includes('class="back-btn"') && html.includes('goLocalUp()') && html.includes('goCloudUp()'), '设备本地/网盘缺少返回上一级入口');
 assert.ok(css.includes('.back-btn') && css.includes('height: 36px'), '返回上一级药丸样式缺失');
@@ -92,7 +92,7 @@ app.cmd = async (action, payload) => {
 };
 
 (async () => {
-  assert.equal(app.webShellVersion, 'v227');
+  assert.equal(app.webShellVersion, 'v228');
 
   // 1. 本地逐级进入：每次仅 push 轻量状态且不改变 URL
   await app.openLocalFolder({ id: 11, name: 'A', relativePath: 'A' });
@@ -113,7 +113,7 @@ app.cmd = async (action, payload) => {
   assert.equal(app.localParentLabel(), '全部目录');
   assert.equal(pushCalls.length, 2);
 
-  // 3. popstate 逐级回退：B -> A -> 根，根层级不误触发加载
+  // 3. popstate 逐级回退：B -> A（命中 60s 新鲜缓存不发请求） -> 根（冷路径触发拉取），根层级不误触发加载
   app.localBreadcrumbs = [
     { id: 11, name: 'A', relativePath: 'A' },
     { id: 12, name: 'B', relativePath: 'A/B' }
@@ -121,7 +121,20 @@ app.cmd = async (action, payload) => {
   const beforePop = localLoads.length;
   await app._handleLibraryPopState();
   assert.deepEqual(app.localBreadcrumbs.map((c) => c.id), [11]);
-  assert.equal(localLoads.length, beforePop + 1);
+  assert.equal(localLoads.length, beforePop, '60s 新鲜期内回退 A 应直接命中缓存秒开');
+
+  // 缓存过期后再进入 B 并回退 A：正常触发 LIST_LOCAL_DIR
+  app._localDirCache['11'].ts = Date.now() - 61000;
+  app._localDirCache['11'].fetchedAtMs = app._localDirCache['11'].ts;
+  app.localBreadcrumbs = [
+    { id: 11, name: 'A', relativePath: 'A' },
+    { id: 12, name: 'B', relativePath: 'A/B' }
+  ];
+  await app._handleLibraryPopState();
+  assert.deepEqual(app.localBreadcrumbs.map((c) => c.id), [11]);
+  assert.equal(localLoads.length, beforePop + 1, '过期缓存回退应触发 LIST_LOCAL_DIR');
+
+  // 回退到冷路径根目录 0：触发 LIST_LOCAL_DIR
   await app._handleLibraryPopState();
   assert.deepEqual(app.localBreadcrumbs, []);
   assert.equal(localLoads.length, beforePop + 2);

@@ -13,15 +13,15 @@ const js = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 const css = fs.readFileSync(path.join(webRoot, 'css/style.css'), 'utf8');
 const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 
-// 1. 三处版本号必须同步递增为 v227
-assert.ok(html.includes('css/style.css?v=227'), 'index.html style.css 版本未更新至 v227');
-assert.ok(html.includes('js/crypto.js?v=227'), 'index.html crypto.js 版本未更新至 v227');
-assert.ok(html.includes('js/transport.js?v=227'), 'index.html transport.js 版本未更新至 v227');
-assert.ok(html.includes('js/qr-decoder.js?v=227'), 'index.html qr-decoder.js 版本未更新至 v227');
-assert.ok(html.includes('js/app.js?v=227'), 'index.html app.js 版本未更新至 v227');
-assert.ok(js.includes("webShellVersion: 'v227'"), 'app.js webShellVersion 未更新至 v227');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v227';"), 'sw.js CACHE_NAME 未更新至 v227');
-assert.ok(sw.includes('./js/app.js?v=227'), 'sw.js SHELL_ASSETS 未更新至 v227');
+// 1. 三处版本号必须同步递增为 v228
+assert.ok(html.includes('css/style.css?v=228'), 'index.html style.css 版本未更新至 v228');
+assert.ok(html.includes('js/crypto.js?v=228'), 'index.html crypto.js 版本未更新至 v228');
+assert.ok(html.includes('js/transport.js?v=228'), 'index.html transport.js 版本未更新至 v228');
+assert.ok(html.includes('js/qr-decoder.js?v=228'), 'index.html qr-decoder.js 版本未更新至 v228');
+assert.ok(html.includes('js/app.js?v=228'), 'index.html app.js 版本未更新至 v228');
+assert.ok(js.includes("webShellVersion: 'v228'"), 'app.js webShellVersion 未更新至 v228');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v228';"), 'sw.js CACHE_NAME 未更新至 v228');
+assert.ok(sw.includes('./js/app.js?v=228'), 'sw.js SHELL_ASSETS 未更新至 v228');
 
 // 2. 计划编辑弹窗已收口为 1x4 单行 4 模式且下线 continueDaily / 播完到尾循环 开关
 assert.ok(html.includes("['SEQUENTIAL', 'SLIDING_WINDOW', 'SHUFFLE', 'EBBINGHAUS']"), '计划编辑弹窗应为 4 模式');
