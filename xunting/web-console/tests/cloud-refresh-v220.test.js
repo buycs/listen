@@ -16,8 +16,8 @@ const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
 const sw = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
 
 assert.ok(
-  html.includes('?v=231') && sw.includes('xunting-shell-v231') && appSource.includes("webShellVersion: 'v231'"),
-  'Web 壳版本应为 v231'
+  html.includes('?v=232') && sw.includes('xunting-shell-v232') && appSource.includes("webShellVersion: 'v232'"),
+  'Web 壳版本应为 v232'
 );
 assert.ok(html.includes('@click.stop="refreshCloudDir()"'), '网盘刷新按钮应调用 refreshCloudDir()');
 assert.ok(html.includes('刷新网盘目录') && html.includes('刷新状态'), '网盘刷新入口缺失');
@@ -74,7 +74,7 @@ app.cmd = async (action, payload) => {
 };
 
 (async () => {
-  assert.equal(app.webShellVersion, 'v231');
+  assert.equal(app.webShellVersion, 'v232');
 
   // 1. 显式点击刷新：发送 forceRefresh:true
   await app.refreshCloudDir();

@@ -26,13 +26,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=231" />
+  <link rel="stylesheet" href="css/style.css?v=232" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=231"></script>
-  <script src="js/transport.js?v=231"></script>
-  <script src="js/qr-decoder.js?v=231"></script>
-  <script src="js/app.js?v=231"></script>
+  <script src="js/crypto.js?v=232"></script>
+  <script src="js/transport.js?v=232"></script>
+  <script src="js/qr-decoder.js?v=232"></script>
+  <script src="js/app.js?v=232"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -212,9 +212,9 @@
         <button type="button" class="c-aux" @click="playlistOpen = true" aria-label="播放列表"><svg class="i" aria-hidden="true"><use href="#i-list"/></svg></button>
         <button type="button" class="c-skip" :disabled="isPending('prev')" @click="runCmd('prev', 'PREV_TRACK', null, { success: '已切换上一首' })" aria-label="上一首"><svg class="i" aria-hidden="true"><use href="#i-prev"/></svg></button>
         <button type="button" class="c-play" @click="togglePlayPause()" :aria-label="status.playing ? '暂停' : '播放'">
-          <svg class="ring" viewBox="0 0 86 86" x-show="sleepTimerActive()" aria-hidden="true">
+          <svg class="ring" viewBox="0 0 86 86" aria-hidden="true">
             <circle class="rt" cx="43" cy="43" r="40"/>
-            <circle class="rv" cx="43" cy="43" r="40" stroke-dasharray="251.327" :stroke-dashoffset="sleepTimerRingOffset()"/>
+            <circle class="rv" :class="playRingActive() ? '' : 'empty'" cx="43" cy="43" r="40" stroke-dasharray="251.327" :stroke-dashoffset="playRingOffset()"/>
           </svg>
           <span class="pb"><svg viewBox="0 0 24 24" aria-hidden="true"><use :href="status.playing && !tempPauseActive() ? '#f-pause' : '#f-play'"/></svg></span>
         </button>

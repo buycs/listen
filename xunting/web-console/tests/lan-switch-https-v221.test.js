@@ -22,8 +22,8 @@ const REMOTE_ORIGIN = 'https://listen.xtbox.top';
 const CELLULAR_TEXT = '检测到当前手机正在使用移动数据，切到局域网可能无法打开，是否仍要切换？';
 
 assert.ok(
-  html.includes('?v=231') && sw.includes('xunting-shell-v231') && appSource.includes("webShellVersion: 'v231'"),
-  'Web 壳版本应为 v231'
+  html.includes('?v=232') && sw.includes('xunting-shell-v232') && appSource.includes("webShellVersion: 'v232'"),
+  'Web 壳版本应为 v232'
 );
 assert.ok(html.includes(CELLULAR_TEXT), '缺少移动数据二次确认精确文案');
 assert.ok(html.includes("lanSwitchConfirm.kind === 'CELLULAR'"), '缺少 CELLULAR 弹窗分支');

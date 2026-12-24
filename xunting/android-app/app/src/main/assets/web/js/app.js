@@ -33,7 +33,7 @@ function xuntingApp() {
 
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v231',
+    webShellVersion: 'v232',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');
@@ -2896,6 +2896,20 @@ function xuntingApp() {
       const next = Math.min(max, Math.max(10, Math.round(cur + Number(delta || 0))));
       if (isHeadset) return this.updateScheduleHeadsetVol(next);
       return this.updateScheduleSpeakerVol(next);
+    },
+
+    /** 主播放按钮外圈圆形进度环：复用当前曲目进度比例，空队列或 0% 时隐藏圆弧防冒点 */
+    playRingActive() {
+      const t = this.status && this.status.track;
+      return !!(t && Number(t.durMs) > 0 && Number(this.seekSliderValue()) > 0);
+    },
+
+    playRingOffset() {
+      const C = 251.327;
+      const t = this.status && this.status.track;
+      if (!t || !(Number(t.durMs) > 0)) return C;
+      const ratio = Math.min(1, Math.max(0, Number(this.seekSliderValue()) || 0));
+      return +(C * (1 - ratio)).toFixed(2);
     },
 
     sleepTimerRingOffset() {

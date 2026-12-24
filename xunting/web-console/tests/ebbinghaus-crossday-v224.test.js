@@ -34,7 +34,7 @@ function loadApp() {
 }
 
 const app = loadApp();
-assert.equal(app.webShellVersion, 'v231');
+assert.equal(app.webShellVersion, 'v232');
 app.todayIso = () => '2026-12-22';
 
 // 1. 全新计划：两日期均为空 -> 不误报跨日待推进，展示第 1 天

@@ -728,7 +728,8 @@ button.row:disabled { opacity: .45; cursor: not-allowed; }
 .c-play .ring { position: absolute; inset: 0; transform: rotate(-90deg); pointer-events: none; }
 .c-play .ring circle { fill: none; stroke-width: 2.5; stroke-linecap: round; }
 .c-play .ring .rt { stroke: var(--line-strong); }
-.c-play .ring .rv { stroke: var(--accent); transition: stroke-dashoffset 1s linear; }
+.c-play .ring .rv { stroke: var(--accent); transition: stroke-dashoffset 220ms linear, opacity 180ms ease; }
+.c-play .ring .rv.empty { opacity: 0; }
 
 /* 单行不折行状态芯片 */
 .st-chips { display: flex; justify-content: center; flex-wrap: nowrap; gap: 6px; margin-top: 14px; padding: 0 2px; overflow-x: auto; scrollbar-width: none; }

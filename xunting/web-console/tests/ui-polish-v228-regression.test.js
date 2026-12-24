@@ -23,10 +23,10 @@ const css = fs.readFileSync(path.join(webRoot, 'css/style.css'), 'utf8');
 const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 
-// 0. 版本号三处同步 v231
-assert.ok(html.includes('css/style.css?v=231') && html.includes('js/app.js?v=231'));
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v231'"));
-assert.ok(appSource.includes("webShellVersion: 'v231'"));
+// 0. 版本号三处同步 v232
+assert.ok(html.includes('css/style.css?v=232') && html.includes('js/app.js?v=232'));
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v232'"));
+assert.ok(appSource.includes("webShellVersion: 'v232'"));
 
 // 1. 计划 Hero 音量胶囊补齐耳机图标与文字
 assert.ok(html.includes('<symbol id="i-headphones" viewBox="0 0 24 24">'), '缺少 #i-headphones SVG 图标');

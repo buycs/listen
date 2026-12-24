@@ -13,15 +13,15 @@ const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 const manifest = JSON.parse(fs.readFileSync(path.join(webRoot, 'manifest.json'), 'utf8'));
 
-// 1. 三处版本号同步为 v231 + 品牌更名为「拾级远控」（保留手机端「拾级伴听」）
-assert.ok(html.includes('css/style.css?v=231'), 'index.html style.css 版本应为 v231');
-assert.ok(html.includes('js/crypto.js?v=231'), 'index.html crypto.js 版本应为 v231');
-assert.ok(html.includes('js/transport.js?v=231'), 'index.html transport.js 版本应为 v231');
-assert.ok(html.includes('js/qr-decoder.js?v=231'), 'index.html qr-decoder.js 版本应为 v231');
-assert.ok(html.includes('js/app.js?v=231'), 'index.html app.js 版本应为 v231');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v231';"), 'sw.js CACHE_NAME 应为 xunting-shell-v231');
-assert.ok(sw.includes('./js/app.js?v=231'), 'sw.js SHELL_ASSETS 应为 v231');
-assert.ok(appSource.includes("webShellVersion: 'v231'"), 'app.js webShellVersion 应为 v231');
+// 1. 三处版本号同步为 v232 + 品牌更名为「拾级远控」（保留手机端「拾级伴听」）
+assert.ok(html.includes('css/style.css?v=232'), 'index.html style.css 版本应为 v232');
+assert.ok(html.includes('js/crypto.js?v=232'), 'index.html crypto.js 版本应为 v232');
+assert.ok(html.includes('js/transport.js?v=232'), 'index.html transport.js 版本应为 v232');
+assert.ok(html.includes('js/qr-decoder.js?v=232'), 'index.html qr-decoder.js 版本应为 v232');
+assert.ok(html.includes('js/app.js?v=232'), 'index.html app.js 版本应为 v232');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v232';"), 'sw.js CACHE_NAME 应为 xunting-shell-v232');
+assert.ok(sw.includes('./js/app.js?v=232'), 'sw.js SHELL_ASSETS 应为 v232');
+assert.ok(appSource.includes("webShellVersion: 'v232'"), 'app.js webShellVersion 应为 v232');
 assert.ok(html.includes('<meta name="apple-mobile-web-app-title" content="拾级远控" />'), 'apple-mobile-web-app-title 应为拾级远控');
 assert.ok(html.includes('<title>拾级远控</title>'), '<title> 应为拾级远控');
 assert.ok(html.includes('<b>拾级远控</b>'), '顶栏标题应为拾级远控');
@@ -86,7 +86,7 @@ function createApp(opts) {
   // 3. 正常发送 CLEAR_QUEUE 并同步为空闲态
   {
     const app = createApp();
-    assert.equal(app.webShellVersion, 'v231');
+    assert.equal(app.webShellVersion, 'v232');
     const sent = [];
     const toasts = [];
     app.toast = (msg) => toasts.push(msg);
