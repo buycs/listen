@@ -3,31 +3,20 @@ package com.xunting.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -36,22 +25,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.xunting.AppBrandConfig
 import com.xunting.BuildConfig
-import com.xunting.ui.theme.XuntingDimens
+import com.xunting.ui.theme.LocalHearthColors
 import com.xunting.update.UpdateCheckResult
 import com.xunting.update.UpdateCheckUiState
 
 /**
- * 系统设置 → 关于：
- * - 应用名称、当前版本号（versionName (versionCode)）、开源协议；
- * - 项目主页 / 使用说明 / 问题反馈入口、第三方开源声明查看入口；
- * - 手动「检查更新」：拉取静态 version.json 对比 versionCode，有新版本展示更新要点与下载链接，
- *   网络失败或离线时只给出友好提示，绝不强制弹窗阻塞、绝不抛崩溃异常。
+ * 系统设置 → 关于（L2，1:1 对齐 hearth-app-flagship.html）。
  */
 @Composable
 internal fun AboutSection(viewModel: MainViewModel) {
@@ -60,223 +48,193 @@ internal fun AboutSection(viewModel: MainViewModel) {
     var showNotices by remember { mutableStateOf(false) }
     val noticesText = remember { loadThirdPartyNotices(context) }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SettingsCardBackground),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(XuntingDimens.CardPadding),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Text(
-                text = "家庭熏听机",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = "开源协议：${AppBrandConfig.APP_LICENSE_NAME}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+    AboutBrandHero()
+
+    SettingsGroupCard {
+        SettingsListRow(
+            title = "项目主页",
+            desc = "github.com/buycs/listen",
+            onClick = { openExternalUrl(context, AppBrandConfig.PROJECT_HOME_URL) }
+        )
+        SettingsDivider(start = 15.dp)
+        SettingsListRow(
+            title = "使用说明",
+            desc = "旧手机部署、配对与常见问题",
+            onClick = { openExternalUrl(context, AppBrandConfig.PROJECT_README_URL) }
+        )
+        SettingsDivider(start = 15.dp)
+        SettingsListRow(
+            title = "问题反馈",
+            desc = "提交问题或功能建议",
+            onClick = { openExternalUrl(context, AppBrandConfig.PROJECT_ISSUES_URL) }
+        )
+        SettingsDivider(start = 15.dp)
+        SettingsListRow(
+            title = "第三方开源声明",
+            desc = "ExoPlayer / Ktor / OpenList 等",
+            onClick = { showNotices = true }
+        )
     }
 
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SettingsCardBackground),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = XuntingDimens.CardPadding, vertical = 4.dp)
-        ) {
-            AboutLinkRow(
-                title = "项目主页",
-                desc = "github.com/buycs/listen",
-                onClick = { openExternalUrl(context, AppBrandConfig.PROJECT_HOME_URL) }
-            )
-            AboutLinkRow(
-                title = "使用说明",
-                desc = "旧手机部署、配对与常见问题",
-                onClick = { openExternalUrl(context, AppBrandConfig.PROJECT_README_URL) }
-            )
-            AboutLinkRow(
-                title = "问题反馈",
-                desc = "提交 Issue",
-                onClick = { openExternalUrl(context, AppBrandConfig.PROJECT_ISSUES_URL) }
-            )
-            AboutLinkRow(
-                title = "第三方开源声明",
-                desc = "查看组件名称、用途与许可证",
-                onClick = { showNotices = true }
-            )
-        }
-    }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SettingsCardBackground),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column(
-            modifier = Modifier.padding(XuntingDimens.CardPadding),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 10.dp)
-                ) {
-                    Text(
-                        text = "检查更新",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "从 ${AppBrandConfig.VERSION_MANIFEST_URL} 获取最新版本信息",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                OutlinedButton(
-                    onClick = { viewModel.checkAppUpdate() },
-                    enabled = updateState !is UpdateCheckUiState.Checking,
-                    modifier = Modifier.heightIn(min = 36.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
-                ) {
-                    Text(
-                        text = if (updateState is UpdateCheckUiState.Checking) "检查中…" else "检查更新",
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            }
-            when (val state = updateState) {
-                is UpdateCheckUiState.Idle -> Unit
-                is UpdateCheckUiState.Checking -> Text(
-                    text = "正在检查更新…",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                is UpdateCheckUiState.Done -> when (val result = state.result) {
-                    is UpdateCheckResult.UpToDate -> Text(
-                        text = "当前已是最新版本",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    is UpdateCheckResult.Failed -> Text(
-                        text = result.reason,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                    is UpdateCheckResult.UpdateAvailable -> Column(
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "发现新版本 ${result.latestVersionName}（${result.latestVersionCode}）",
-                            style = MaterialTheme.typography.bodySmall,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        result.releaseNotes.forEach { note ->
-                            Text(
-                                text = "• $note",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Button(
-                            onClick = { openExternalUrl(context, result.downloadUrl) },
-                            modifier = Modifier.heightIn(min = 36.dp),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                        ) {
-                            Text("前往下载", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
-        }
-    }
+    AboutUpdateFooter(
+        updateState = updateState,
+        onCheckUpdate = { viewModel.checkAppUpdate() },
+        onDownload = { url -> openExternalUrl(context, url) }
+    )
 
     if (showNotices) {
-        AlertDialog(
+        HearthDialog(
+            title = "第三方开源声明",
             onDismissRequest = { showNotices = false },
-            title = { Text("第三方开源声明") },
-            text = {
+            confirmLabel = "关闭",
+            dismissLabel = null,
+            confirmVariant = HearthButtonVariant.Secondary,
+            onConfirm = { showNotices = false }
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 360.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
                 Text(
                     text = noticesText,
-                    style = MaterialTheme.typography.bodySmall,
-                    modifier = Modifier.verticalScroll(rememberScrollState())
+                    fontSize = 12.5.sp,
+                    lineHeight = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-            },
-            confirmButton = {
-                TextButton(onClick = { showNotices = false }) { Text("关闭") }
             }
+        }
+    }
+}
+
+@Composable
+private fun AboutBrandHero() {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 18.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(58.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(colors.primary, extended.accentDeep)
+                    )
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = HearthIcons.BrandMark,
+                contentDescription = null,
+                tint = colors.onPrimary,
+                modifier = Modifier.size(32.dp)
+            )
+        }
+        Text(
+            text = AppBrandConfig.APP_DISPLAY_NAME,
+            fontSize = 20.sp,
+            lineHeight = 26.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 4.dp)
+        )
+        Text(
+            text = "拾级伴学 · 版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${AppBrandConfig.APP_LICENSE_NAME}",
+            fontSize = 12.5.sp,
+            lineHeight = 17.sp,
+            color = extended.ink3,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
 
 @Composable
-private fun AboutLinkRow(
-    title: String,
-    desc: String,
-    onClick: () -> Unit
+private fun AboutUpdateFooter(
+    updateState: UpdateCheckUiState,
+    onCheckUpdate: () -> Unit,
+    onDownload: (String) -> Unit
 ) {
-    Row(
+    val colors = MaterialTheme.colorScheme
+    val buttonLabel = when (val state = updateState) {
+        is UpdateCheckUiState.Checking -> "正在检查更新…"
+        is UpdateCheckUiState.Done -> when (state.result) {
+            is UpdateCheckResult.UpToDate -> "当前已是最新版本（v${BuildConfig.VERSION_NAME}）"
+            else -> "检查更新"
+        }
+        is UpdateCheckUiState.Idle -> "检查更新"
+    }
+
+    Column(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 50.dp)
-            .clickable(onClick = onClick),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(top = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 10.dp)
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = desc,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Icon(
-            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(20.dp)
+        HearthPillButton(
+            text = buttonLabel,
+            icon = HearthIcons.Refresh,
+            onClick = onCheckUpdate,
+            variant = HearthButtonVariant.Primary,
+            enabled = updateState !is UpdateCheckUiState.Checking,
+            height = 46.dp,
+            fontSize = 15f,
+            modifier = Modifier.fillMaxWidth()
         )
+
+        if (updateState is UpdateCheckUiState.Done) {
+            when (val result = updateState.result) {
+                is UpdateCheckResult.UpToDate -> Unit
+                is UpdateCheckResult.Failed -> HearthNoticeBanner(
+                    text = result.reason,
+                    tone = HearthChipTone.DangerSoft
+                )
+                is UpdateCheckResult.UpdateAvailable -> SettingsGroupCard {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 15.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "发现新版本 ${result.latestVersionName}（${result.latestVersionCode}）",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
+                        )
+                        result.releaseNotes.forEach { note ->
+                            Text(
+                                text = "• $note",
+                                fontSize = 12.5.sp,
+                                lineHeight = 18.sp,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                        HearthPillButton(
+                            text = "前往下载",
+                            icon = HearthIcons.Download,
+                            onClick = { onDownload(result.downloadUrl) },
+                            variant = HearthButtonVariant.Primary,
+                            height = 40.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
     }
 }
 

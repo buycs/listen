@@ -4,51 +4,34 @@ import android.Manifest
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.unit.sp
 import com.xunting.permissions.PermissionChecklistItem
 import com.xunting.permissions.PermissionChecklistPolicy
 import com.xunting.permissions.PermissionItemId
-import com.xunting.ui.theme.XuntingDimens
+import com.xunting.ui.theme.LocalHearthColors
 
 /**
- * 权限与保活体检统一动作分发：
- * - Android 11+ 存储权限：准确跳转「所有文件访问权限」系统开关页（ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION，
- *   带 package:$packageName，失败回退 ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION）；
- * - Android 10 及以下：弹 READ_EXTERNAL_STORAGE/WRITE_EXTERNAL_STORAGE 传统存储授权，拒绝后回落应用详情；
- * - Android 13+ 通知：优先弹 POST_NOTIFICATIONS 系统授权，拒绝后回落通知设置页；
- * - 电池优化 / 精确闹钟：直接跳对应系统设置页。
- * 每次返回或授权结果都会刷新状态并触发目录确保/扫描刷新。
+ * 权限与保活体检统一动作分发。
  */
 @Composable
 fun rememberPermissionChecklistActionHandler(viewModel: MainViewModel): (PermissionItemId) -> Unit {
@@ -91,7 +74,7 @@ fun rememberPermissionChecklistActionHandler(viewModel: MainViewModel): (Permiss
 }
 
 /**
- * 灰底白卡 + 体检清单行（状态点 + 简短文案 + 右侧操作按钮）的统一「权限与保活体检」卡片。
+ * Hearth 统一「权限与保活体检」清单卡片（1:1 对齐 Demo 文案：体检清单（x/4 通过）+ 重检 + 开启）。
  */
 @Composable
 fun PermissionChecklistCard(
@@ -102,58 +85,49 @@ fun PermissionChecklistCard(
     showHeader: Boolean = true,
     showRefresh: Boolean = true
 ) {
-    val missingCount = PermissionChecklistPolicy.missingRequiredCount(items)
-    Card(
+    val colors = MaterialTheme.colorScheme
+    val passed = items.count { it.passed }
+
+    Column(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SettingsCardBackground),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(modifier = Modifier.padding(XuntingDimens.CardPadding)) {
-            if (showHeader) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 40.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "权限与保活体检",
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = PermissionChecklistPolicy.summaryText(items),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (missingCount == 0) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.error
-                        },
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    if (showRefresh) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        OutlinedButton(
-                            onClick = onRefresh,
-                            modifier = Modifier.heightIn(min = 32.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
+        if (showHeader) {
+            SettingsGroupLabel(
+                text = "体检清单（$passed/${items.size} 通过）",
+                trailing = if (showRefresh) {
+                    {
+                        HearthCompactPill(
+                            height = 28.dp,
+                            containerColor = Color.Transparent,
+                            horizontalPadding = 8.dp,
+                            contentGap = 4.dp,
+                            onClick = onRefresh
                         ) {
+                            Icon(
+                                imageVector = HearthIcons.Refresh,
+                                contentDescription = null,
+                                tint = colors.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
                             Text(
-                                text = "重新检测",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "重检",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
                                 maxLines = 1,
                                 softWrap = false
                             )
                         }
                     }
+                } else {
+                    null
                 }
-            }
-            items.forEach { item ->
+            )
+        }
+        SettingsGroupCard {
+            items.forEachIndexed { idx, item ->
+                if (idx > 0) SettingsDivider(start = 32.dp)
                 PermissionChecklistRow(item = item, onAction = { onAction(item.id) })
             }
         }
@@ -165,76 +139,67 @@ private fun PermissionChecklistRow(
     item: PermissionChecklistItem,
     onAction: () -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 50.dp)
-            .padding(vertical = 2.dp),
+            .heightIn(min = 54.dp)
+            .padding(horizontal = 15.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(
-                    if (item.passed) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.error.copy(alpha = 0.8f)
-                    }
-                )
+        SettingsStatusDot(
+            color = if (item.passed) colors.primary else colors.tertiary,
+            size = 7.dp
         )
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(10.dp))
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 10.dp)
+                .padding(end = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
             Text(
                 text = item.title,
-                style = MaterialTheme.typography.bodyMedium,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 15.sp,
+                lineHeight = 21.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = item.desc,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                color = extended.ink3,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
         if (item.passed) {
-            Text(
+            HearthChip(
                 text = "已就绪",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                softWrap = false
+                tone = HearthChipTone.AccentSoft,
+                height = 28.dp,
+                horizontalPadding = 10.dp,
+                fontSize = 12f
             )
         } else {
-            Button(
+            HearthPillButton(
+                text = "开启",
                 onClick = onAction,
-                modifier = Modifier.heightIn(min = 34.dp),
-                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = item.actionLabel,
-                    style = MaterialTheme.typography.labelMedium,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
+                variant = HearthButtonVariant.Primary,
+                height = 34.dp,
+                fontSize = 12.5f,
+                horizontalPadding = 13.dp
+            )
         }
     }
 }
 
 /**
- * 首次全新安装启动时的轻量权限向导：
- * - 只在存在关键权限缺失时弹出；
- * - 底部始终提供「跳过，稍后在设置里处理」，绝不强锁阻塞使用；
- * - 授权后返回自动回刷状态，全部就绪后按钮变为「完成」。
+ * 首次全新安装启动时的轻量权限向导（HearthDialog 版）。
  */
 @Composable
 fun PermissionWizardDialog(
@@ -244,50 +209,27 @@ fun PermissionWizardDialog(
     onDismiss: () -> Unit
 ) {
     val allReady = PermissionChecklistPolicy.missingRequiredCount(items) == 0
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(16.dp)) {
-                Text(
-                    text = "权限与保活体检",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "开启以下权限后，定时熏听、锁屏播控与自动备份才能稳定运行。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                PermissionChecklistCard(
-                    items = items,
-                    onAction = onAction,
-                    onRefresh = onRefresh,
-                    showHeader = false,
-                    showRefresh = false
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (allReady) {
-                        Button(onClick = onDismiss) {
-                            Text("完成", maxLines = 1, softWrap = false)
-                        }
-                    } else {
-                        TextButton(onClick = onDismiss) {
-                            Text("跳过，稍后在设置里处理", maxLines = 1, softWrap = false)
-                        }
-                    }
-                }
-            }
-        }
+    val colors = MaterialTheme.colorScheme
+    HearthDialog(
+        title = "权限与保活体检",
+        onDismissRequest = onDismiss,
+        confirmLabel = if (allReady) "完成" else "跳过，稍后处理",
+        dismissLabel = null,
+        confirmVariant = if (allReady) HearthButtonVariant.Primary else HearthButtonVariant.Secondary,
+        onConfirm = onDismiss
+    ) {
+        Text(
+            text = "开启以下权限后，定时熏听与自动备份才能稳定运行。",
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            color = colors.onSurfaceVariant
+        )
+        PermissionChecklistCard(
+            items = items,
+            onAction = onAction,
+            onRefresh = onRefresh,
+            showHeader = false,
+            showRefresh = false
+        )
     }
 }

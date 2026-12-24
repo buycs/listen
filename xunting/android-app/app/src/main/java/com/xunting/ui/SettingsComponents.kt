@@ -7,32 +7,25 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.outlined.Info
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -48,119 +41,173 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.xunting.ui.theme.LocalHearthColors
+import com.xunting.ui.theme.XuntingDimens
 
-/** 设置页统一视觉：极浅灰底 + 圆角纯白卡片 + 分组小标题 + 细分割线 */
-val SettingsPageBackground = Color(0xFFF4F5F7)
-val SettingsCardBackground = Color(0xFFFFFFFF)
-val SettingsDividerColor = Color(0xFFECEEF1)
-val SettingsGroupLabelColor = Color(0xFF6B7280)
+/**
+ * 设置页 Hearth 公共组件库（1:1 对齐 hearth-app-flagship.html `.group` / `.row` / `.s-ic`）：
+ * 全站等宽数字（tnum）、零 Emoji、零 M3 粗边 Switch / OutlinedTextField / AlertDialog。
+ */
+
+enum class SettingsBadgeTone {
+    Accent,
+    Amber,
+    Danger,
+    Neutral
+}
 
 @Composable
-fun SettingsGroupLabel(text: String, modifier: Modifier = Modifier) {
-    Text(
-        text = text,
-        modifier = modifier.padding(start = 8.dp, bottom = 2.dp),
-        style = MaterialTheme.typography.labelMedium,
-        fontWeight = FontWeight.SemiBold,
-        color = SettingsGroupLabelColor,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis
+fun SettingsGroupLabel(
+    text: String,
+    modifier: Modifier = Modifier,
+    trailing: (@Composable RowScope.() -> Unit)? = null
+) {
+    HearthSectionHeader(
+        title = text,
+        modifier = modifier.padding(top = 6.dp, bottom = 2.dp),
+        trailing = trailing
     )
 }
 
-/** 圆角纯白卡片容器（Inset Grouped List 风格） */
+/** 炉边 Hearth 轻浮圆角卡片容器 */
 @Composable
-fun SettingsGroupCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
-    Card(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = SettingsCardBackground),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
-    ) {
-        Column(modifier = Modifier.fillMaxWidth(), content = content)
-    }
+fun SettingsGroupCard(
+    modifier: Modifier = Modifier,
+    onClick: (() -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    HearthSurfaceCard(
+        modifier = modifier,
+        cornerRadius = XuntingDimens.CardRadius,
+        onClick = onClick,
+        content = content
+    )
 }
 
 @Composable
-fun SettingsDivider(start: Dp = 16.dp) {
+fun SettingsDivider(start: Dp = 15.dp) {
     HorizontalDivider(
         modifier = Modifier.padding(start = start),
         thickness = 1.dp,
-        color = SettingsDividerColor
+        color = LocalHearthColors.current.line
     )
 }
 
+/** 语义状态色点（替代一切圆点 Emoji） */
 @Composable
-private fun SettingsIconBadge(icon: ImageVector, tint: Color) {
+fun SettingsStatusDot(
+    color: Color,
+    modifier: Modifier = Modifier,
+    size: Dp = 7.dp
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(color)
+    )
+}
+
+/** 对齐 Demo .s-ic（34×34dp、11dp 圆角） */
+@Composable
+fun SettingsIconBadge(
+    icon: ImageVector,
+    tone: SettingsBadgeTone = SettingsBadgeTone.Accent,
+    enabled: Boolean = true,
+    size: Dp = 34.dp
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    val (bg, fg) = when (tone) {
+        SettingsBadgeTone.Accent -> colors.primaryContainer to (if (extended.isDark) colors.primary else colors.onPrimaryContainer)
+        SettingsBadgeTone.Amber -> extended.amberSoft to colors.tertiary
+        SettingsBadgeTone.Danger -> extended.dangerSoft to colors.error
+        SettingsBadgeTone.Neutral -> colors.surfaceVariant to colors.onSurfaceVariant
+    }
     Box(
         modifier = Modifier
-            .size(32.dp)
-            .background(tint.copy(alpha = 0.12f), RoundedCornerShape(9.dp)),
+            .size(size)
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (enabled) bg else bg.copy(alpha = 0.45f)),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = tint,
+            tint = if (enabled) fg else fg.copy(alpha = 0.45f),
             modifier = Modifier.size(18.dp)
         )
     }
 }
 
 /**
- * 通用设置列表行：`[图标] 标题（+副标题） ... 右侧当前值摘要 >`
- * - 带 onClick 即整行可点击跳转 / 打开编辑弹窗；
- * - 只读展示时传 onClick = null 且 showChevron = false。
+ * 通用设置列表行（对齐 Demo .row）：`[可选图标徽章] 标题（+可选单行副标） ... 右侧值 >`
  */
 @Composable
 fun SettingsListRow(
     title: String,
     modifier: Modifier = Modifier,
     value: String? = null,
+    valueColor: Color? = null,
     desc: String? = null,
     icon: ImageVector? = null,
-    iconTint: Color = MaterialTheme.colorScheme.primary,
+    iconTone: SettingsBadgeTone = SettingsBadgeTone.Accent,
     enabled: Boolean = true,
     showChevron: Boolean = true,
+    isDestructive: Boolean = false,
     onClick: (() -> Unit)? = null,
     infoTitle: String? = null,
     infoBody: String? = null,
     onShowInfo: ((String, String) -> Unit)? = null
 ) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
     val clickable = if (onClick != null && enabled) Modifier.clickable(onClick = onClick) else Modifier
+    val titleColor = when {
+        !enabled -> colors.onSurface.copy(alpha = 0.42f)
+        isDestructive -> colors.error
+        else -> colors.onSurface
+    }
     Row(
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 54.dp)
             .then(clickable)
-            .padding(horizontal = 14.dp, vertical = 2.dp),
+            .padding(horizontal = 15.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (icon != null) {
-            SettingsIconBadge(icon = icon, tint = if (enabled) iconTint else iconTint.copy(alpha = 0.35f))
-            Spacer(modifier = Modifier.width(10.dp))
+            SettingsIconBadge(icon = icon, tone = iconTone, enabled = enabled)
+            Spacer(modifier = Modifier.width(12.dp))
         }
-        Column(modifier = Modifier.weight(1f)) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = title,
                     modifier = Modifier.weight(1f, fill = false),
-                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 15.sp,
+                    lineHeight = 21.sp,
                     fontWeight = FontWeight.Medium,
-                    color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f),
+                    color = titleColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (infoTitle != null && infoBody != null && onShowInfo != null) {
-                    Spacer(modifier = Modifier.width(2.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     InfoHelpButton(onClick = { onShowInfo(infoTitle, infoBody) })
                 }
             }
             if (!desc.isNullOrBlank()) {
                 Text(
                     text = desc,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = extended.ink3,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -171,8 +218,11 @@ fun SettingsListRow(
             Text(
                 text = value,
                 modifier = Modifier.widthIn(max = 150.dp),
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.5.sp,
+                lineHeight = 18.sp,
+                fontWeight = FontWeight.Normal,
+                color = valueColor ?: colors.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis,
@@ -180,45 +230,63 @@ fun SettingsListRow(
             )
         }
         if (showChevron && onClick != null) {
-            Spacer(modifier = Modifier.width(2.dp))
+            Spacer(modifier = Modifier.width(4.dp))
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                imageVector = HearthIcons.ChevronRight,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
-                modifier = Modifier.size(20.dp)
+                tint = extended.ink3,
+                modifier = Modifier.size(16.dp)
             )
         }
     }
 }
 
+/**
+ * 统一「左标题/可选单行副标 + 右侧自定义控件（按钮/复制图标/分段器/开关）」行。
+ */
 @Composable
-fun SettingsSwitchRow(
+fun SettingsActionRow(
     title: String,
-    desc: String,
-    checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    desc: String? = null,
+    leadingDotColor: Color? = null,
+    isDestructive: Boolean = false,
+    onClick: (() -> Unit)? = null,
     infoTitle: String? = null,
     infoBody: String? = null,
-    onShowInfo: ((String, String) -> Unit)? = null
+    onShowInfo: ((String, String) -> Unit)? = null,
+    trailing: @Composable RowScope.() -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    val clickable = if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 64.dp)
-            .padding(horizontal = 14.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .heightIn(min = 54.dp)
+            .then(clickable)
+            .padding(horizontal = 15.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Column(
             modifier = Modifier
                 .weight(1f)
-                .padding(end = 10.dp)
+                .padding(end = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (leadingDotColor != null) {
+                    SettingsStatusDot(color = leadingDotColor, size = 7.dp)
+                    Spacer(modifier = Modifier.width(6.dp))
+                }
                 Text(
                     text = title,
                     modifier = Modifier.weight(1f, fill = false),
-                    style = MaterialTheme.typography.bodyMedium,
+                    fontSize = 15.sp,
+                    lineHeight = 21.sp,
                     fontWeight = FontWeight.Medium,
+                    color = if (isDestructive) colors.error else colors.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -227,68 +295,181 @@ fun SettingsSwitchRow(
                     InfoHelpButton(onClick = { onShowInfo(infoTitle, infoBody) })
                 }
             }
-            Text(
-                text = desc,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
-}
-
-/** 底部可折叠「高级设置」卡片（默认收起） */
-@Composable
-fun SettingsAdvancedCard(
-    expanded: Boolean,
-    onToggle: () -> Unit,
-    subtitle: String? = null,
-    content: @Composable ColumnScope.() -> Unit
-) {
-    SettingsGroupCard {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 54.dp)
-                .clickable(onClick = onToggle)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
+            if (!desc.isNullOrBlank()) {
                 Text(
-                    text = "高级设置",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
+                    text = desc,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = extended.ink3,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (!subtitle.isNullOrBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+            }
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            content = trailing
+        )
+    }
+}
+
+/** Hearth 开关列表行（desc 可为空，非空严格单行） */
+@Composable
+fun SettingsSwitchRow(
+    title: String,
+    desc: String? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    infoTitle: String? = null,
+    infoBody: String? = null,
+    onShowInfo: ((String, String) -> Unit)? = null
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .clickable(enabled = enabled) { onCheckedChange(!checked) }
+            .padding(horizontal = 15.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = title,
+                    modifier = Modifier.weight(1f, fill = false),
+                    fontSize = 15.sp,
+                    lineHeight = 21.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.45f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (infoTitle != null && infoBody != null && onShowInfo != null) {
+                    Spacer(modifier = Modifier.width(4.dp))
+                    InfoHelpButton(onClick = { onShowInfo(infoTitle, infoBody) })
                 }
             }
-            Icon(
-                imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                contentDescription = if (expanded) "收起高级设置" else "展开高级设置",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp)
-            )
+            if (!desc.isNullOrBlank()) {
+                Text(
+                    text = desc,
+                    fontSize = 12.5.sp,
+                    lineHeight = 17.sp,
+                    color = extended.ink3,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
-        if (expanded) {
-            SettingsDivider(start = 14.dp)
-            content()
+        HearthSwitch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            enabled = enabled
+        )
+    }
+}
+
+/** 行内小复制图标按钮（禁用 M3 48dp 最小热区撑高，严格 36dp） */
+@Composable
+fun SettingsCopyIconButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Box(
+            modifier = modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = HearthIcons.Copy,
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(17.dp)
+            )
         }
     }
 }
 
-/** 紧凑编辑弹窗：只读行点击后弹出，校验通过才保存 */
+@Composable
+internal fun SettingsStepperIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(CircleShape)
+                .clickable(enabled = enabled, onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (enabled) colors.onSurfaceVariant else colors.onSurface.copy(alpha = 0.3f),
+                modifier = Modifier.size(16.dp)
+            )
+        }
+    }
+}
+
+/** 极简柔绿说明条（严格仅在 Demo 保留的位置使用，对齐 .info.calm） */
+@Composable
+fun SettingsCalmNote(
+    text: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    val bg = colors.primaryContainer.copy(alpha = if (extended.isDark) 0.42f else 0.65f)
+    val fg = if (extended.isDark) colors.onSurfaceVariant else colors.onPrimaryContainer
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(bg)
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(9.dp),
+        verticalAlignment = Alignment.Top
+    ) {
+        Icon(
+            imageVector = HearthIcons.Info,
+            contentDescription = null,
+            tint = if (extended.isDark) colors.primary else colors.onPrimaryContainer,
+            modifier = Modifier
+                .padding(top = 1.dp)
+                .size(16.dp)
+        )
+        Text(
+            text = text,
+            fontSize = 12.5.sp,
+            lineHeight = 18.sp,
+            color = fg,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+        )
+    }
+}
+
+/** 统一单字段底部输入弹层（HearthBottomSheet + HearthTextField + imePadding + 全宽保存按钮） */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsEditDialog(
     title: String,
@@ -304,78 +485,64 @@ fun SettingsEditDialog(
 ) {
     var draft by remember(initialValue) { mutableStateOf(initialValue) }
     var error by remember { mutableStateOf<String?>(null) }
-    AlertDialog(
+
+    HearthBottomSheet(
+        title = title,
         onDismissRequest = onDismiss,
-        modifier = Modifier.imePadding(),
-        title = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { raw ->
-                        draft = raw.take(maxLength)
-                        error = null
-                    },
-                    label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    placeholder = if (placeholder.isNotBlank()) {
-                        { Text(placeholder, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                    } else null,
-                    singleLine = true,
-                    isError = error != null,
-                    keyboardOptions = KeyboardOptions(keyboardType = keyboardType),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                val message = error
-                if (message != null) {
-                    Text(
-                        text = message,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                } else if (!hint.isNullOrBlank()) {
-                    Text(
-                        text = hint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val invalid = validate(draft)
-                if (invalid != null) {
-                    error = invalid
-                } else {
-                    onSave(draft)
-                }
-            }) {
-                Text("保存")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+        footer = {
+            HearthPillButton(
+                text = "保存",
+                onClick = {
+                    val invalid = validate(draft)
+                    if (invalid != null) {
+                        error = invalid
+                    } else {
+                        onSave(draft)
+                    }
+                },
+                variant = HearthButtonVariant.Primary,
+                height = 44.dp,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
-    )
+    ) {
+        HearthTextField(
+            value = draft,
+            onValueChange = { raw ->
+                draft = raw.take(maxLength)
+                error = null
+            },
+            label = label,
+            placeholder = placeholder.ifBlank { null },
+            supportingText = error ?: hint,
+            isError = error != null,
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = keyboardType)
+        )
+    }
 }
 
+/** 行内小问号提示按钮（禁用 M3 48dp 最小热区撑高，严格 24dp 不顶开行高） */
 @Composable
 fun InfoHelpButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    Box(
-        modifier = modifier
-            .size(44.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.Info,
-            contentDescription = "查看说明",
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.size(16.dp)
-        )
+    val extended = LocalHearthColors.current
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Box(
+            modifier = modifier
+                .size(24.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onClick),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = HearthIcons.Info,
+                contentDescription = "查看说明",
+                tint = extended.ink3,
+                modifier = Modifier.size(14.dp)
+            )
+        }
     }
 }

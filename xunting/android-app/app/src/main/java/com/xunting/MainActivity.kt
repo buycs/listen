@@ -7,37 +7,20 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
-import androidx.core.content.ContextCompat
-import com.xunting.media.XuntingPlaybackService
-import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.PlayCircle
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -47,20 +30,30 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import com.xunting.media.HardwareKeyHandler
+import com.xunting.media.XuntingPlaybackService
 import com.xunting.permissions.PermissionChecklistPolicy
 import com.xunting.ui.CloudLoginWebViewDialog
+import com.xunting.ui.HearthButtonVariant
+import com.xunting.ui.HearthDialog
+import com.xunting.ui.HearthFloatingBottomNav
 import com.xunting.ui.HomeScreen
+import com.xunting.ui.LedgerScreen
 import com.xunting.ui.LibraryScreen
 import com.xunting.ui.MainViewModel
 import com.xunting.ui.PermissionWizardDialog
 import com.xunting.ui.ScheduleScreen
 import com.xunting.ui.SettingsScreen
 import com.xunting.ui.rememberPermissionChecklistActionHandler
-import com.xunting.ui.toPermissionSnapshot
+import com.xunting.ui.theme.HearthThemeStore
 import com.xunting.ui.theme.XuntingTheme
+import com.xunting.ui.toPermissionSnapshot
 
 class MainActivity : ComponentActivity() {
 
@@ -80,9 +73,30 @@ class MainActivity : ComponentActivity() {
             }
             ContextCompat.startForegroundService(this, daemonIntent)
         }
+        val initialDark = HearthThemeStore.readDarkMode(this)
         setContent {
-            XuntingTheme {
-                XuntingMainApp(viewModel = viewModel)
+            var isDarkTheme by remember { mutableStateOf(initialDark) }
+            XuntingTheme(darkTheme = isDarkTheme) {
+                val view = LocalView.current
+                val bgArgb = MaterialTheme.colorScheme.background.toArgb()
+                SideEffect {
+                    val controller = WindowCompat.getInsetsController(window, view)
+                    @Suppress("DEPRECATION")
+                    window.statusBarColor = bgArgb
+                    @Suppress("DEPRECATION")
+                    window.navigationBarColor = bgArgb
+                    controller.isAppearanceLightStatusBars = !isDarkTheme
+                    controller.isAppearanceLightNavigationBars = !isDarkTheme
+                }
+                XuntingMainApp(
+                    viewModel = viewModel,
+                    isDarkTheme = isDarkTheme,
+                    onToggleTheme = {
+                        val next = !isDarkTheme
+                        isDarkTheme = next
+                        HearthThemeStore.writeDarkMode(this, next)
+                    }
+                )
             }
         }
     }
@@ -101,10 +115,23 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun XuntingMainApp(viewModel: MainViewModel) {
+private fun XuntingMainApp(
+    viewModel: MainViewModel,
+    isDarkTheme: Boolean,
+    onToggleTheme: () -> Unit
+) {
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
-    // 二级设置页时再次点击「系统设置」Tab，回到分组入口
+    var scheduleSelectionActive by remember { mutableStateOf(false) }
+    var settingsSubPageActive by remember { mutableStateOf(false) }
+    var ledgerOpen by rememberSaveable { mutableStateOf(false) }
+    var ledgerInitialRoleId by rememberSaveable { mutableStateOf<String?>(null) }
+    var openAudioRouteSignal by rememberSaveable { mutableIntStateOf(0) }
+    // 二级设置页时再次点击「设置」Tab，回到分组入口
     var settingsResetSignal by rememberSaveable { mutableIntStateOf(0) }
+    val openLedger: (String?) -> Unit = { roleId ->
+        ledgerInitialRoleId = roleId
+        ledgerOpen = true
+    }
     val snackbarHostState = remember { SnackbarHostState() }
     val toastMsg by viewModel.toastMessage.collectAsState()
     val pendingRestore by viewModel.pendingRestoreDialog.collectAsState()
@@ -125,61 +152,99 @@ private fun XuntingMainApp(viewModel: MainViewModel) {
         }
     }
 
-    // 一级 Tab 返回键：非播控首页先回首页；设置二级页的 BackHandler 在子页面中后注册，优先处理
+    // 一级 Tab 返回键：非播控首页先回首页；设置二级页与计划选择态的 BackHandler 在子页面中后注册，优先处理
     BackHandler(enabled = selectedTab != 0) { selectedTab = 0 }
+    LaunchedEffect(selectedTab) {
+        if (selectedTab != 1) scheduleSelectionActive = false
+        if (selectedTab != 3) settingsSubPageActive = false
+    }
 
-    Scaffold(
-        modifier = Modifier.imePadding(),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
-        bottomBar = {
-            // 全局底栏永远只保留 4 标签主导航；批量选择操作栏收口在播放计划页内部渲染，避免跨页/模式切换闪现残留
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.PlayCircle, contentDescription = "播控") },
-                    label = { Text("播控首页") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.Default.DateRange, contentDescription = "播放计划") },
-                    label = { Text("播放计划") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.Folder, contentDescription = "资源库") },
-                    label = { Text("资源库") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = {
-                        if (selectedTab == 3) settingsResetSignal++
+    val colors = MaterialTheme.colorScheme
+    val showBottomNav = !ledgerOpen &&
+        !(selectedTab == 1 && scheduleSelectionActive) &&
+        !(selectedTab == 3 && settingsSubPageActive)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.background)
+            .imePadding()
+    ) {
+        // 4 个 Tab 均由各自固定不透明 HearthTopBar 承接 statusBarsPadding() 与正文底部安全区
+        Box(modifier = Modifier.fillMaxSize()) {
+            when (selectedTab) {
+                0 -> HomeScreen(
+                    viewModel = viewModel,
+                    isDarkTheme = isDarkTheme,
+                    onToggleTheme = onToggleTheme,
+                    onOpenSchedules = { selectedTab = 1 },
+                    onNavigateToSettings = { selectedTab = 3 },
+                    onNavigateToAudioSettings = {
+                        openAudioRouteSignal++
                         selectedTab = 3
                     },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = "系统设置") },
-                    label = { Text("系统设置") }
+                    onOpenLedger = { openLedger(null) },
+                    onOpenRoleLedger = { role -> openLedger(role.id) }
+                )
+                1 -> ScheduleScreen(
+                    viewModel = viewModel,
+                    isDarkTheme = isDarkTheme,
+                    onToggleTheme = onToggleTheme,
+                    onSelectionModeChange = { scheduleSelectionActive = it }
+                )
+                2 -> LibraryScreen(
+                    viewModel = viewModel,
+                    isDarkTheme = isDarkTheme,
+                    onToggleTheme = onToggleTheme
+                )
+                else -> SettingsScreen(
+                    viewModel = viewModel,
+                    isDarkTheme = isDarkTheme,
+                    onToggleTheme = onToggleTheme,
+                    resetToRootSignal = settingsResetSignal,
+                    openAudioRouteSignal = openAudioRouteSignal,
+                    onConsumeAudioRoute = { openAudioRouteSignal = 0 },
+                    onSubPageChange = { settingsSubPageActive = it },
+                    onOpenLedger = { openLedger(null) }
                 )
             }
         }
-    ) { innerPadding ->
-        Box(modifier = Modifier.padding(innerPadding)) {
-            when (selectedTab) {
-                0 -> HomeScreen(
-                    viewModel,
-                    onOpenSchedules = { selectedTab = 1 },
-                    onNavigateToSettings = { selectedTab = 3 }
-                )
-                1 -> ScheduleScreen(
-                    viewModel = viewModel
-                )
-                2 -> LibraryScreen(viewModel)
-                else -> SettingsScreen(
-                    viewModel = viewModel,
-                    resetToRootSignal = settingsResetSignal
-                )
-            }
+
+        // 悬浮 4-Tab 底部导航栏（计划批量选择态、设置二级页、独立熏听账本页自动隐藏）
+        if (showBottomNav) {
+            HearthFloatingBottomNav(
+                selectedIndex = selectedTab,
+                onSelect = { index ->
+                    if (index == 3 && selectedTab == 3) settingsResetSignal++
+                    selectedTab = index
+                },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        }
+
+        // 独立全屏「熏听账本」二级页（覆盖在顶层，按返回键精准回到来源 Tab）
+        if (ledgerOpen) {
+            LedgerScreen(
+                viewModel = viewModel,
+                initialRoleId = ledgerInitialRoleId,
+                isDarkTheme = isDarkTheme,
+                onToggleTheme = onToggleTheme,
+                onBack = { ledgerOpen = false }
+            )
+        }
+
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = if (showBottomNav) 86.dp else 20.dp, start = 16.dp, end = 16.dp)
+        ) { data ->
+            Snackbar(
+                snackbarData = data,
+                containerColor = colors.inverseSurface,
+                contentColor = colors.inverseOnSurface,
+                shape = RoundedCornerShape(14.dp)
+            )
         }
     }
 
@@ -210,38 +275,29 @@ private fun XuntingMainApp(viewModel: MainViewModel) {
                 java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").format(dt)
             }.getOrDefault("")
         }
-        AlertDialog(
+        HearthDialog(
+            title = "发现外置进度备份",
             onDismissRequest = { if (!restoreBusy) viewModel.dismissPendingRestore() },
-            title = { Text("发现外置进度备份") },
-            text = {
-                Text(
-                    buildString {
-                        append("检测到共享目录中的自动备份")
-                        if (timeText.isNotBlank()) append("（$timeText）")
-                        append("：\n")
-                        append("• 播放计划：${summary.planCount} 个，时间槽：${summary.slotCount} 个\n")
-                        append("• 曲目/目录进度：${summary.progressFolderCount} 个目录，${summary.progressTrackCount} 首曲目\n")
-                        append("• 熏听账本：${summary.playLogCount} 条（今日 ${summary.todayMinutes} 分钟）\n\n")
-                        append("是否立即按路径与文件名还原全部进度、计划与账本？")
-                    }
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = { viewModel.confirmRestoreFromAutoBackup() },
-                    enabled = !restoreBusy
-                ) {
-                    Text(if (restoreBusy) "恢复中…" else "立即恢复进度")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { viewModel.dismissPendingRestore() },
-                    enabled = !restoreBusy
-                ) {
-                    Text("暂不恢复")
-                }
-            }
-        )
+            confirmLabel = if (restoreBusy) "恢复中…" else "立即恢复进度",
+            dismissLabel = "暂不恢复",
+            confirmVariant = HearthButtonVariant.Primary,
+            confirmEnabled = !restoreBusy,
+            onConfirm = { viewModel.confirmRestoreFromAutoBackup() }
+        ) {
+            Text(
+                text = buildString {
+                    append("检测到共享目录中的自动备份")
+                    if (timeText.isNotBlank()) append("（$timeText）")
+                    append("：\n")
+                    append("• 播放计划：${summary.planCount} 个，时间槽：${summary.slotCount} 个\n")
+                    append("• 曲目/目录进度：${summary.progressFolderCount} 个目录，${summary.progressTrackCount} 首曲目\n")
+                    append("• 熏听账本：${summary.playLogCount} 条（今日 ${summary.todayMinutes} 分钟）\n\n")
+                    append("是否立即按路径与文件名还原全部进度、计划与账本？")
+                },
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+                color = colors.onSurfaceVariant
+            )
+        }
     }
 }

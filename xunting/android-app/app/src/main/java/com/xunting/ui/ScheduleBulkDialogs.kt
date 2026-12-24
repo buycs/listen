@@ -1,33 +1,29 @@
 package com.xunting.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -37,12 +33,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.xunting.data.db.ScheduleMode
 import com.xunting.data.db.ScheduleSlotEntity
 import com.xunting.data.db.ScheduleStepEntity
@@ -50,6 +47,7 @@ import com.xunting.domain.schedule.ConflictPolicy
 import com.xunting.domain.schedule.CopyStrategy
 import com.xunting.domain.schedule.ScheduleModeResolver
 import com.xunting.domain.schedule.normalizeSlotTimeKey
+import com.xunting.ui.theme.LocalHearthColors
 
 /** 播放计划页内部批量选择底部操作栏状态（不再上抛到全局 MainActivity / Scaffold） */
 data class ScheduleSelectionBarState(
@@ -80,7 +78,7 @@ private fun bulkModeLabel(mode: ScheduleMode, customModeName: String): String =
 private fun slotCountText(count: Int): String =
     if (count <= 0) "空" else "已有 $count 个时段"
 
-/** 选择态顶栏：[取消] | 已选 N 个时段 | [全选 / 取消全选] */
+/** 选择态顶栏（对齐 Web .select-banner）：[取消] | 已选 N 个时段 | [全选 / 取消全选] */
 @Composable
 fun ScheduleSelectionTopBar(
     selectedCount: Int,
@@ -89,41 +87,71 @@ fun ScheduleSelectionTopBar(
     onToggleSelectAll: () -> Unit
 ) {
     val allSelected = totalCount > 0 && selectedCount == totalCount
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 42.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-            .padding(horizontal = 4.dp),
+            .shadow(
+                elevation = if (extended.isDark) 4.dp else 2.dp,
+                shape = CircleShape,
+                clip = false,
+                ambientColor = Color.Black.copy(alpha = if (extended.isDark) 0.30f else 0.06f),
+                spotColor = Color.Black.copy(alpha = if (extended.isDark) 0.30f else 0.06f)
+            )
+            .clip(CircleShape)
+            .background(colors.surface)
+            .border(1.dp, extended.lineStrong, CircleShape)
+            .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        TextButton(
-            onClick = onCancel,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+        HearthCompactPill(
+            height = 30.dp,
+            containerColor = Color.Transparent,
+            horizontalPadding = 8.dp,
+            onClick = onCancel
         ) {
-            Text("取消", maxLines = 1)
+            Text(
+                text = "取消",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.primary,
+                maxLines = 1,
+                softWrap = false
+            )
         }
         Text(
             text = "已选 $selectedCount 个时段",
             modifier = Modifier.weight(1f),
-            fontSize = 13.sp,
+            fontSize = 13.5.sp,
             fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface,
+            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
             textAlign = TextAlign.Center,
             maxLines = 1,
+            softWrap = false,
             overflow = TextOverflow.Ellipsis
         )
-        TextButton(
-            onClick = onToggleSelectAll,
+        HearthCompactPill(
+            height = 30.dp,
+            containerColor = Color.Transparent,
+            horizontalPadding = 8.dp,
             enabled = totalCount > 0,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+            onClick = onToggleSelectAll
         ) {
-            Text(if (allSelected) "取消全选" else "全选", maxLines = 1)
+            Text(
+                text = if (allSelected) "取消全选" else "全选",
+                fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = if (totalCount > 0) colors.primary else extended.ink3.copy(alpha = 0.45f),
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
 
-/** 清空当前模式二次确认 */
+/** 清空当前模式二次确认（HearthDialog 饱满实心按钮） */
 @Composable
 fun ClearModeConfirmDialog(
     modeLabel: String,
@@ -132,30 +160,29 @@ fun ClearModeConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    AlertDialog(
+    val colors = MaterialTheme.colorScheme
+    HearthDialog(
+        title = "清空当前模式",
         onDismissRequest = onDismiss,
-        title = { Text("清空当前模式") },
-        text = {
-            Text(
-                if (slotCount > 0) {
-                    "确认清空「$modeLabel」的全部 $slotCount 个时间槽（共 $stepCount 个步骤）？清空后不可恢复。"
-                } else {
-                    "「$modeLabel」当前没有时间槽。"
-                }
-            )
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm, enabled = slotCount > 0) {
-                Text("清空", color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        }
-    )
+        confirmLabel = "清空",
+        dismissLabel = "取消",
+        confirmVariant = HearthButtonVariant.Danger,
+        confirmEnabled = slotCount > 0,
+        onConfirm = onConfirm
+    ) {
+        Text(
+            text = if (slotCount > 0) {
+                "确认清空「$modeLabel」的全部 $slotCount 个时间槽（共 $stepCount 个步骤）？清空后不可恢复。"
+            } else {
+                "「$modeLabel」当前没有时间槽。"
+            },
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.onSurfaceVariant
+        )
+    }
 }
 
-/** 批量删除已选时间槽二次确认 */
+/** 批量删除已选时间槽二次确认（HearthDialog 饱满实心按钮） */
 @Composable
 fun BatchDeleteSlotsConfirmDialog(
     selectedCount: Int,
@@ -163,30 +190,31 @@ fun BatchDeleteSlotsConfirmDialog(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit
 ) {
-    AlertDialog(
+    val colors = MaterialTheme.colorScheme
+    HearthDialog(
+        title = "批量删除时间槽",
         onDismissRequest = onDismiss,
-        title = { Text("批量删除时间槽") },
-        text = {
-            Text("确认删除已选的 $selectedCount 个时间槽（共 $stepCount 个步骤）？删除后不可恢复。")
-        },
-        confirmButton = {
-            TextButton(onClick = onConfirm, enabled = selectedCount > 0) {
-                Text("删除", color = MaterialTheme.colorScheme.error)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        }
-    )
+        confirmLabel = "删除",
+        dismissLabel = "取消",
+        confirmVariant = HearthButtonVariant.Danger,
+        confirmEnabled = selectedCount > 0,
+        onConfirm = onConfirm
+    ) {
+        Text(
+            text = "确认删除已选的 $selectedCount 个时间槽（共 $stepCount 个步骤）？删除后不可恢复。",
+            style = MaterialTheme.typography.bodyMedium,
+            color = colors.onSurfaceVariant
+        )
+    }
 }
 
 /**
- * 统一复制配置弹窗：承接
+ * 统一跨模式复制排课底部弹层（HearthBottomSheet）：
  * 1) 模式菜单「复制到其他模式…」/ 长按模式标签（锁定源模式，默认全选源槽）
  * 2) 批量选择后「复制到其他模式」（锁定源模式，预选已勾选槽）
- * 3) 模式菜单「从其他模式导入…」/ 空态复制（锁定目标模式，默认第一个非空源模式）
+ * 3) 模式菜单「从其他模式导入…」/ 空态复制（锁定目标模式为当前模式，默认第一个非空源模式）
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun UnifiedCopySlotsDialog(
     request: BulkCopyDialogRequest,
@@ -202,6 +230,10 @@ fun UnifiedCopySlotsDialog(
         conflictPolicy: ConflictPolicy
     ) -> Unit
 ) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+
     val allModes = ScheduleMode.entries
     val sourceLocked = request.entry != BulkCopyDialogEntry.IMPORT_TO_CURRENT
     val targetLocked = request.entry == BulkCopyDialogEntry.IMPORT_TO_CURRENT
@@ -268,8 +300,8 @@ fun UnifiedCopySlotsDialog(
     val willOverwrite = !targetEmpty && effectiveStrategy == CopyStrategy.OVERWRITE
     val willReplace = showConflictBlock && conflictPolicy == ConflictPolicy.REPLACE
     val warningHint = when {
-        willOverwrite -> "将覆盖目标现有排课"
-        willReplace -> "将替换同时段原排课"
+        willOverwrite -> "将覆盖目标模式现有排课"
+        willReplace -> "将替换目标模式同时段原排课"
         else -> null
     }
     val canConfirm = selectedCount > 0 && sourceMode != targetMode
@@ -291,211 +323,273 @@ fun UnifiedCopySlotsDialog(
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(20.dp),
-            tonalElevation = 6.dp,
-            color = MaterialTheme.colorScheme.surface
+    HearthBottomSheet(
+        title = "跨模式复制排课",
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        footer = {
+            HearthPillButton(
+                text = "取消",
+                onClick = onDismiss,
+                variant = HearthButtonVariant.Secondary,
+                height = 44.dp,
+                modifier = Modifier.weight(1f)
+            )
+            HearthPillButton(
+                text = "确认复制 ($selectedCount)",
+                onClick = {
+                    if (canConfirm) {
+                        onConfirm(
+                            sourceMode,
+                            targetMode,
+                            selectedSlots.map { it.id },
+                            effectiveStrategy,
+                            effectiveConflictPolicy
+                        )
+                    }
+                },
+                variant = if (warningHint != null) HearthButtonVariant.Danger else HearthButtonVariant.Primary,
+                height = 44.dp,
+                enabled = canConfirm,
+                modifier = Modifier.weight(1.3f)
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 500.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(modifier = Modifier.fillMaxWidth()) {
+            // 1. 来源模式
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "复制排课",
-                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 6.dp),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
+                    text = "来源模式${if (sourceLocked) "（锁定）" else ""}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.5.sp,
+                    color = extended.ink3
                 )
-                Column(
-                    modifier = Modifier
-                        .weight(1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(horizontal = 20.dp)
-                        .padding(bottom = 6.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // 1. 来源与目标
-                    Text(
-                        text = "来源与目标",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                if (sourceLocked) {
+                    ModeSummaryPill(
+                        text = bulkModeLabel(sourceMode, customModeName),
+                        count = sourceSlots.size
                     )
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("来源模式${if (sourceLocked) "（锁定）" else ""}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (sourceLocked) {
-                            ModeSummaryPill(
-                                text = bulkModeLabel(sourceMode, customModeName),
-                                count = sourceSlots.size
-                            )
-                        } else {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                allModes.filter { it != targetMode }.forEach { mode ->
-                                    val count = allSlots.count { it.mode == mode }
-                                    FilterChip(
-                                        selected = sourceMode == mode,
-                                        onClick = {
-                                            sourceMode = mode
-                                            selectedSlotIds = allSlots.filter { it.mode == mode }.map { it.id }.toSet()
-                                            conflictPolicy = ConflictPolicy.SKIP
-                                        },
-                                        label = {
-                                            Text(
-                                                "${bulkModeLabel(mode, customModeName)}（${slotCountText(count)}）",
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        allModes.filter { it != targetMode }.forEach { mode ->
+                            val count = allSlots.count { it.mode == mode }
+                            HearthChip(
+                                text = "${bulkModeLabel(mode, customModeName)}（${slotCountText(count)}）",
+                                tone = if (sourceMode == mode) {
+                                    HearthChipTone.AccentSoft
+                                } else {
+                                    HearthChipTone.SurfaceVariant
+                                },
+                                height = 32.dp,
+                                horizontalPadding = 12.dp,
+                                fontSize = 12f,
+                                onClick = {
+                                    sourceMode = mode
+                                    selectedSlotIds = allSlots.filter { it.mode == mode }.map { it.id }.toSet()
+                                    conflictPolicy = ConflictPolicy.SKIP
                                 }
-                            }
+                            )
                         }
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("目标模式${if (targetLocked) "（锁定）" else ""}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        if (targetLocked) {
-                            ModeSummaryPill(
-                                text = bulkModeLabel(targetMode, customModeName),
-                                count = targetSlots.size
-                            )
-                        } else {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                allModes.filter { it != sourceMode }.forEach { mode ->
-                                    val count = allSlots.count { it.mode == mode }
-                                    FilterChip(
-                                        selected = targetMode == mode,
-                                        onClick = {
-                                            targetMode = mode
-                                            conflictPolicy = ConflictPolicy.SKIP
-                                        },
-                                        label = {
-                                            Text(
-                                                "${bulkModeLabel(mode, customModeName)}（${slotCountText(count)}）",
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    )
+                }
+            }
+
+            // 2. 目标模式
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "目标模式${if (targetLocked) "（锁定）" else ""}",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.5.sp,
+                    color = extended.ink3
+                )
+                if (targetLocked) {
+                    ModeSummaryPill(
+                        text = bulkModeLabel(targetMode, customModeName),
+                        count = targetSlots.size
+                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        allModes.filter { it != sourceMode }.forEach { mode ->
+                            val count = allSlots.count { it.mode == mode }
+                            HearthChip(
+                                text = "${bulkModeLabel(mode, customModeName)}（${slotCountText(count)}）",
+                                tone = if (targetMode == mode) {
+                                    HearthChipTone.AccentSoft
+                                } else {
+                                    HearthChipTone.SurfaceVariant
+                                },
+                                height = 32.dp,
+                                horizontalPadding = 12.dp,
+                                fontSize = 12f,
+                                onClick = {
+                                    targetMode = mode
+                                    conflictPolicy = ConflictPolicy.SKIP
                                 }
-                            }
+                            )
                         }
                     }
+                }
+            }
 
-                    HorizontalDivider()
-
-                    // 2. 要复制的时间槽
+            // 3. 要复制的时间槽
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "要复制的时间槽",
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 0.5.sp,
+                    color = extended.ink3
+                )
+                Text(
+                    text = selectionSummary,
+                    fontSize = 13.sp,
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (sourceSlots.isEmpty()) {
                     Text(
-                        text = "要复制的时间槽",
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = "源模式暂无可复制时间槽",
+                        fontSize = 12.5.sp,
+                        color = extended.ink3
                     )
-                    Text(
-                        text = selectionSummary,
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (sourceSlots.isEmpty()) {
-                        Text(
-                            text = "源模式暂无可复制时间槽",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        HearthChip(
+                            text = if (slotsExpanded) "收起列表" else "展开选择",
+                            tone = HearthChipTone.SurfaceVariant,
+                            height = 30.dp,
+                            horizontalPadding = 11.dp,
+                            fontSize = 12f,
+                            onClick = { slotsExpanded = !slotsExpanded }
                         )
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TextButton(
-                                onClick = { slotsExpanded = !slotsExpanded },
-                                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
-                                modifier = Modifier.height(30.dp)
-                            ) {
-                                Text(if (slotsExpanded) "收起列表" else "展开选择", fontSize = 12.sp)
-                            }
-                            Spacer(modifier = Modifier.weight(1f))
-                            if (slotsExpanded) {
-                                TextButton(
-                                    onClick = { selectedSlotIds = sourceIds },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(30.dp)
-                                ) { Text("全选", fontSize = 12.sp) }
-                                TextButton(
-                                    onClick = { selectedSlotIds = emptySet() },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                    modifier = Modifier.height(30.dp)
-                                ) { Text("清空", fontSize = 12.sp) }
-                            }
-                        }
+                        Spacer(modifier = Modifier.weight(1f))
                         if (slotsExpanded) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 180.dp)
-                                    .verticalScroll(rememberScrollState()),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                sourceSlots.forEach { slot ->
-                                    val checked = slot.id in selectedValidIds
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable {
-                                                selectedSlotIds = if (checked) {
-                                                    selectedValidIds - slot.id
-                                                } else {
-                                                    selectedValidIds + slot.id
-                                                }
+                            HearthChip(
+                                text = "全选",
+                                tone = HearthChipTone.AccentSoft,
+                                height = 28.dp,
+                                horizontalPadding = 10.dp,
+                                fontSize = 11.5f,
+                                onClick = { selectedSlotIds = sourceIds }
+                            )
+                            HearthChip(
+                                text = "清空",
+                                tone = HearthChipTone.SurfaceVariant,
+                                height = 28.dp,
+                                horizontalPadding = 10.dp,
+                                fontSize = 11.5f,
+                                onClick = { selectedSlotIds = emptySet() }
+                            )
+                        }
+                    }
+                    if (slotsExpanded) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(colors.background)
+                                .border(1.dp, extended.line, RoundedCornerShape(16.dp))
+                        ) {
+                            sourceSlots.forEachIndexed { idx, slot ->
+                                if (idx > 0) {
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(start = 44.dp),
+                                        thickness = 1.dp,
+                                        color = extended.line
+                                    )
+                                }
+                                val checked = slot.id in selectedValidIds
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 46.dp)
+                                        .clickable {
+                                            selectedSlotIds = if (checked) {
+                                                selectedValidIds - slot.id
+                                            } else {
+                                                selectedValidIds + slot.id
                                             }
-                                            .padding(vertical = 2.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Checkbox(checked = checked, onCheckedChange = null)
-                                        Text(
-                                            text = buildString {
-                                                append(slot.startTime)
-                                                if (slot.label.isNotBlank()) append(" ").append(slot.label)
-                                            },
-                                            modifier = Modifier.weight(1f),
-                                            fontSize = 13.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${stepsBySlot[slot.id].orEmpty().size} 步",
-                                            fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                        }
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    HearthCheckCircle(checked = checked)
+                                    Text(
+                                        text = buildString {
+                                            append(slot.startTime)
+                                            if (slot.label.isNotBlank()) append(" · ").append(slot.label)
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                        fontSize = 14.sp,
+                                        fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = colors.onSurface,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${stepsBySlot[slot.id].orEmpty().size} 步",
+                                        fontSize = 12.sp,
+                                        color = extended.ink3,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
                                 }
                             }
                         }
                     }
+                }
+            }
 
-                    // 3. 写入方式（目标为空时隐藏）
-                    if (!targetEmpty) {
-                        HorizontalDivider()
-                        Text(
-                            text = "写入方式",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+            // 4. 写入方式（目标为空时隐藏）
+            if (!targetEmpty) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "写入方式",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.5.sp,
+                        color = extended.ink3
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(colors.background)
+                            .border(1.dp, extended.line, RoundedCornerShape(16.dp))
+                    ) {
                         StrategyOptionRow(
                             title = "合并到目标模式",
                             desc = "保留目标原有排课，仅按冲突策略合入",
                             selected = effectiveStrategy == CopyStrategy.MERGE,
                             onClick = { manualStrategy = CopyStrategy.MERGE }
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 44.dp),
+                            thickness = 1.dp,
+                            color = extended.line
                         )
                         StrategyOptionRow(
                             title = "覆盖目标模式",
@@ -504,90 +598,62 @@ fun UnifiedCopySlotsDialog(
                             onClick = { manualStrategy = CopyStrategy.OVERWRITE }
                         )
                     }
-
-                    // 4. 同时段冲突处理（仅目标非空 + 合并 + 实际冲突时显示）
-                    if (showConflictBlock) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f))
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "检测到 ${conflictTimes.size} 个同时段冲突：${conflictTimes.joinToString("、")}",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.error
-                            )
-                            ConflictPolicyChoice(
-                                title = "跳过同时段",
-                                desc = "保留目标原时段不动",
-                                selected = conflictPolicy == ConflictPolicy.SKIP,
-                                onClick = { conflictPolicy = ConflictPolicy.SKIP }
-                            )
-                            ConflictPolicyChoice(
-                                title = "替换同时段",
-                                desc = "用源时段覆盖目标同时段",
-                                selected = conflictPolicy == ConflictPolicy.REPLACE,
-                                onClick = { conflictPolicy = ConflictPolicy.REPLACE }
-                            )
-                            ConflictPolicyChoice(
-                                title = "追加步骤",
-                                desc = "将源步骤追加到目标同时段末尾",
-                                selected = conflictPolicy == ConflictPolicy.APPEND_STEPS,
-                                onClick = { conflictPolicy = ConflictPolicy.APPEND_STEPS }
-                            )
-                        }
-                    }
                 }
+            }
 
-                HorizontalDivider()
-                if (warningHint != null) {
-                    Text(
-                        text = warningHint,
-                        modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 6.dp),
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.error,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+            // 5. 同时段冲突处理（仅目标非空 + 合并 + 实际冲突时显示）
+            if (showConflictBlock) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    HearthNoticeBanner(
+                        text = "检测到 ${conflictTimes.size} 个同时段冲突：${conflictTimes.joinToString("、")}",
+                        tone = HearthChipTone.DangerSoft,
+                        icon = HearthIcons.AlertCircle
                     )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = onDismiss) { Text("取消") }
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Button(
-                        onClick = {
-                            if (canConfirm) {
-                                onConfirm(
-                                    sourceMode,
-                                    targetMode,
-                                    selectedSlots.map { it.id },
-                                    effectiveStrategy,
-                                    effectiveConflictPolicy
-                                )
-                            }
-                        },
-                        enabled = canConfirm,
-                        colors = if (warningHint != null) {
-                            ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.error,
-                                contentColor = MaterialTheme.colorScheme.onError
-                            )
-                        } else {
-                            ButtonDefaults.buttonColors()
-                        }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(colors.background)
+                            .border(1.dp, extended.line, RoundedCornerShape(16.dp))
                     ) {
-                        Text("确认复制 ($selectedCount)", maxLines = 1, softWrap = false)
+                        ConflictPolicyChoice(
+                            title = "跳过同时段",
+                            desc = "保留目标原时段不动",
+                            selected = conflictPolicy == ConflictPolicy.SKIP,
+                            onClick = { conflictPolicy = ConflictPolicy.SKIP }
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 44.dp),
+                            thickness = 1.dp,
+                            color = extended.line
+                        )
+                        ConflictPolicyChoice(
+                            title = "替换同时段",
+                            desc = "用源时段覆盖目标同时段",
+                            selected = conflictPolicy == ConflictPolicy.REPLACE,
+                            onClick = { conflictPolicy = ConflictPolicy.REPLACE }
+                        )
+                        HorizontalDivider(
+                            modifier = Modifier.padding(start = 44.dp),
+                            thickness = 1.dp,
+                            color = extended.line
+                        )
+                        ConflictPolicyChoice(
+                            title = "追加步骤",
+                            desc = "将源步骤追加到目标同时段末尾",
+                            selected = conflictPolicy == ConflictPolicy.APPEND_STEPS,
+                            onClick = { conflictPolicy = ConflictPolicy.APPEND_STEPS }
+                        )
                     }
                 }
+            }
+
+            if (warningHint != null) {
+                HearthNoticeBanner(
+                    text = warningHint,
+                    tone = HearthChipTone.AmberSoft,
+                    icon = HearthIcons.AlertCircle
+                )
             }
         }
     }
@@ -595,22 +661,70 @@ fun UnifiedCopySlotsDialog(
 
 @Composable
 private fun ModeSummaryPill(text: String, count: Int) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    val fg = if (extended.isDark) colors.primary else colors.onPrimaryContainer
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.primaryContainer)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = "$text（${slotCountText(count)}）",
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Medium,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
     }
+}
+
+@Composable
+private fun HearthCheckCircle(checked: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    Box(
+        modifier = Modifier
+            .size(20.dp)
+            .clip(CircleShape)
+            .background(if (checked) colors.primary else Color.Transparent)
+            .border(
+                width = if (checked) 0.dp else 1.5.dp,
+                color = if (checked) Color.Transparent else extended.lineStrong,
+                shape = CircleShape
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (checked) {
+            Icon(
+                imageVector = HearthIcons.Check,
+                contentDescription = null,
+                tint = colors.onPrimary,
+                modifier = Modifier.size(12.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun HearthRadioCircle(selected: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    Box(
+        modifier = Modifier
+            .size(20.dp)
+            .clip(CircleShape)
+            .border(
+                width = if (selected) 6.dp else 1.5.dp,
+                color = if (selected) colors.primary else extended.lineStrong,
+                shape = CircleShape
+            )
+    )
 }
 
 @Composable
@@ -620,18 +734,29 @@ private fun StrategyOptionRow(
     selected: Boolean,
     onClick: () -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
-            .padding(vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        RadioButton(selected = selected, onClick = onClick)
+        HearthRadioCircle(selected = selected)
         Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(desc, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = title,
+                fontSize = 14.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface
+            )
+            Text(
+                text = desc,
+                fontSize = 12.sp,
+                color = extended.ink3
+            )
         }
     }
 }
@@ -643,18 +768,10 @@ private fun ConflictPolicyChoice(
     selected: Boolean,
     onClick: () -> Unit
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 1.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        RadioButton(selected = selected, onClick = onClick)
-        Column(modifier = Modifier.weight(1f)) {
-            Text(title, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(desc, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-    }
+    StrategyOptionRow(
+        title = title,
+        desc = desc,
+        selected = selected,
+        onClick = onClick
+    )
 }

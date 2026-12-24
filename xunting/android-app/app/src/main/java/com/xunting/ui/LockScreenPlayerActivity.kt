@@ -51,6 +51,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.xunting.AppBrandConfig
 import com.xunting.XuntingApplication
 import com.xunting.media.LockScreenTriggerPolicy
 import com.xunting.media.PlaybackControlReceiver
@@ -329,7 +330,7 @@ private fun LockScreenPlayerContent(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "家庭熏听机",
+                text = AppBrandConfig.APP_DISPLAY_NAME,
                 color = textMuted,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
@@ -368,6 +369,7 @@ private fun LockScreenPlayerContent(
                 fontSize = 54.sp,
                 fontWeight = FontWeight.Light,
                 letterSpacing = 1.5.sp,
+                style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
                 maxLines = 1,
                 softWrap = false
             )

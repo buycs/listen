@@ -2,6 +2,7 @@ package com.xunting.ui
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -19,10 +20,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalMinimumInteractiveComponentSize
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
@@ -43,20 +46,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xunting.ui.theme.LocalHearthColors
 
 /*
- * 参照远端网页控制台（web-console/css/style.css）的基础控件与配色，
- * 让本地播放器与网页端观感一致；轨道底色按本地的灰紫卡片底色相应加深。
+ * 炉边 Hearth 统一基础滑块与倍速刻度控件（全面适配日夜双主题，完整保留 SliderTouchPolicy 防误触算法）。
  */
-
-/** 网页 --primary-dark */
-private val WebPrimaryDark = Color(0xFF1B5E20)
-/** 网页 --primary-soft */
-private val WebPrimarySoft = Color(0xFFE3F2E4)
-/** 网页 --muted */
-private val WebMuted = Color(0xFF5A665C)
-/** 网页 --border */
-private val WebBorder = Color(0xFFDCE4DD)
 
 /** 与网页等距 7 点细刻度一致（0.5 ~ 2.0，每 0.25 一格） */
 private val speedScaleMarks = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
@@ -169,7 +163,8 @@ internal object SliderTouchPolicy {
 }
 
 /**
- * 与网页防误触滑块同款的滑动条：8dp 圆角轨道 + 主色进度填充 + 22dp 主色圆点滑块（白色 2dp 描边）。
+ * 与网页 v230 防误触滑块同款的滑动条：6dp 圆角轨道 + 主色进度填充 + 20dp 空心圆环滑块
+ * （内部 surface 填充 + 2.5dp accent 描边 + 轻投影）。
  * 滑块圆心可移动范围与网页一致：两端各留一个滑块半径。
  *
  * @param step > 0 时按该步进离散吸附（如倍速 0.05f、音量 5f）
@@ -192,10 +187,11 @@ fun WebSlider(
     val currentOnValueChange by rememberUpdatedState(onValueChange)
     val currentOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
     val primary = MaterialTheme.colorScheme.primary
-    // 网页轨道是按白底设计的浅绿，本地卡片为灰紫底，需加深才能看清
-    val trackColor = primary.copy(alpha = 0.28f)
-    val trackHeight = 8.dp
-    val thumbSize = 22.dp
+    val surface = MaterialTheme.colorScheme.surface
+    val trackColor = MaterialTheme.colorScheme.surfaceVariant
+    val extended = LocalHearthColors.current
+    val trackHeight = 6.dp
+    val thumbSize = 20.dp
     val thumbRadius = thumbSize / 2
     val thumbHitRadius = 24.dp
     val resolvedHeight = containerHeight.coerceAtLeast(trackHeight)
@@ -205,7 +201,7 @@ fun WebSlider(
     val currentFraction by rememberUpdatedState(fraction)
 
     BoxWithConstraints(
-        // 默认 8dp 轨道高度保持兼容；播控倍速/音量等场景传入 28dp 完整包裹 22dp 拇指且无多余上下空白
+        // 默认 8dp 轨道高度保持兼容；播控倍速/音量等场景传入 32dp 完整包裹 20dp 空心圆环手柄且无多余上下空白
         // 横向必须左对齐：滑块以左端为起点按比例偏移；纵向居中于轨道
         modifier = modifier
             .fillMaxWidth()
@@ -228,18 +224,17 @@ fun WebSlider(
         Box(
             modifier = Modifier
                 .offset(x = travel * fraction)
-                // 滑块 22dp 高于 8dp 的布局高度，必须用 requiredSize 才不会被父约束压扁
+                // 滑块 20dp 高于 8dp 的布局高度，必须用 requiredSize 才不会被父约束压扁
                 .requiredSize(thumbSize)
                 .shadow(
-                    elevation = 2.dp,
+                    elevation = 3.dp,
                     shape = CircleShape,
                     clip = false,
-                    ambientColor = Color.Black.copy(alpha = 0.25f),
-                    spotColor = Color.Black.copy(alpha = 0.25f)
+                    ambientColor = Color.Black.copy(alpha = if (extended.isDark) 0.36f else 0.18f),
+                    spotColor = Color.Black.copy(alpha = if (extended.isDark) 0.36f else 0.18f)
                 )
-                .background(Color.White, CircleShape)
-                .padding(2.dp)
-                .background(primary, CircleShape)
+                .background(surface, CircleShape)
+                .border(2.5.dp, primary, CircleShape)
         )
         // 触控区：至少 28dp 方便捏住拇指，不额外撑高布局
         Box(
@@ -335,45 +330,50 @@ fun WebSlider(
  */
 @Composable
 fun WebSmallButton(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, tonal: Boolean = false) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(9.dp),
-        color = if (tonal) WebPrimarySoft else Color.Transparent,
-        contentColor = WebPrimaryDark,
-        border = if (tonal) null else BorderStroke(1.dp, WebBorder)
-    ) {
-        Text(
-            text = label,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-            fontSize = 12.sp,
-            lineHeight = 17.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            softWrap = false
-        )
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Surface(
+            onClick = onClick,
+            modifier = modifier,
+            shape = RoundedCornerShape(999.dp),
+            color = if (tonal) colors.primaryContainer else colors.surface,
+            contentColor = if (tonal) colors.onPrimaryContainer else colors.onSurfaceVariant,
+            border = if (tonal) null else BorderStroke(1.dp, extended.lineStrong)
+        ) {
+            Text(
+                text = label,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 
 /**
- * 与网页 .scale-ruler 同款的等距 7 点细刻度标尺（每 0.25 一格：0.5 / 0.75 / 1.0 / 1.25 / 1.5 / 1.75 / 2.0）：
- * 1dp 短竖线 + 11sp 标签，当前倍速附近的刻度高亮并加粗竖线为 2dp，点击任意刻度直达。
+ * 等距 7 点细刻度标尺（每 0.25 一格：0.5 / 0.75 / 1.0 / 1.25 / 1.5 / 1.75 / 2.0）：
+ * 1dp 短竖线 + 11sp 等宽数字标签，当前倍速附近的刻度高亮并加粗竖线为 2dp，点击任意刻度直达。
  */
 @Composable
 fun SpeedScaleRuler(speed: Float, onPick: (Float) -> Unit, modifier: Modifier = Modifier) {
     val primary = MaterialTheme.colorScheme.primary
+    val muted = LocalHearthColors.current.ink3
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp)
-            .height(22.dp)
+            .height(24.dp)
     ) {
         val innerWidth = maxWidth
         val markWidth = 36.dp
         speedScaleMarks.forEach { mark ->
             val fraction = (mark - 0.5f) / 1.5f
             val isNear = kotlin.math.abs(speed - mark) < 0.03f
-            // 与网页一致：0.75 / 1.25 / 1.75 保留两位小数，其余一位
             val label = if (mark % 0.25f == 0f && mark % 0.5f != 0f) {
                 "%.2f".format(mark)
             } else {
@@ -390,15 +390,16 @@ fun SpeedScaleRuler(speed: Float, onPick: (Float) -> Unit, modifier: Modifier = 
                     modifier = Modifier
                         .width(if (isNear) 2.dp else 1.dp)
                         .height(6.dp)
-                        .background(if (isNear) primary else WebMuted.copy(alpha = 0.45f))
+                        .background(if (isNear) primary else muted.copy(alpha = 0.45f))
                 )
                 Spacer(modifier = Modifier.height(2.dp))
                 Text(
                     text = label,
                     fontSize = 11.sp,
                     lineHeight = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = if (isNear) primary else WebMuted,
+                    fontWeight = if (isNear) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (isNear) primary else muted,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     softWrap = false
                 )

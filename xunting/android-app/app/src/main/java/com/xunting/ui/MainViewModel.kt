@@ -6,7 +6,9 @@ import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
@@ -55,11 +57,14 @@ import com.xunting.media.PlaybackHub
 import com.xunting.media.PlaybackUiState
 import com.xunting.media.TrackedBluetoothDevice
 import com.xunting.media.XuntingPlaybackService
+import com.xunting.data.model.ChildRolePolicy
 import com.xunting.remote.DeviceEnv
 import com.xunting.remote.LocalFallbackServer
 import com.xunting.remote.LocalWebState
 import com.xunting.remote.MqttBridgeState
 import com.xunting.remote.PairingQrPayload
+import com.xunting.remote.PlayRecordDto
+import com.xunting.remote.StatsResponseDto
 import com.xunting.sync.CloudAuthAlertItem
 import com.xunting.sync.CloudCachePreviewDto
 import com.xunting.sync.OpenListApiException
@@ -124,6 +129,14 @@ data class LocalDeleteDialogState(
 data class CloudCachePreviewDialogState(
     val entry: WebDavEntry,
     val preview: CloudCachePreviewDto
+)
+
+/** 播控首页设备体检只读 UI 状态（电量、温度、充电态与本机剩余存储） */
+data class DeviceHealthUiState(
+    val batteryPct: Int = 0,
+    val batteryTempC: Double = 0.0,
+    val charging: Boolean = false,
+    val freeStorageGb: Double = 0.0
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -298,6 +311,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val keepAliveStatus: StateFlow<KeepAliveStatus> = _keepAliveStatus.asStateFlow()
     private var lastCanScheduleExactAlarms: Boolean = _keepAliveStatus.value.canScheduleExactAlarms
 
+    // 设备体检只读 UI 状态（后台 IO 刷新，严禁阻塞主线程）
+    private val _deviceHealthUi = MutableStateFlow(DeviceHealthUiState())
+    val deviceHealthUi: StateFlow<DeviceHealthUiState> = _deviceHealthUi.asStateFlow()
+
+    // 本地熏听账本二级页只读状态（复用 RemoteCommandRouter 聚合口，不改 Room Schema v15）
+    private val _ledgerStats = MutableStateFlow<StatsResponseDto?>(null)
+    val ledgerStats: StateFlow<StatsResponseDto?> = _ledgerStats.asStateFlow()
+    private val _ledgerLoading = MutableStateFlow(false)
+    val ledgerLoading: StateFlow<Boolean> = _ledgerLoading.asStateFlow()
+    private val _ledgerDayLogs = MutableStateFlow<List<PlayRecordDto>>(emptyList())
+    val ledgerDayLogs: StateFlow<List<PlayRecordDto>> = _ledgerDayLogs.asStateFlow()
+    private val _ledgerDayLogsLoading = MutableStateFlow(false)
+    val ledgerDayLogsLoading: StateFlow<Boolean> = _ledgerDayLogsLoading.asStateFlow()
+
     // 首次全新安装且关键权限缺失时弹出一次的轻量权限向导（可选择跳过，不强锁）
     private val _permissionWizardVisible = MutableStateFlow(false)
     val permissionWizardVisible: StateFlow<Boolean> = _permissionWizardVisible.asStateFlow()
@@ -416,6 +443,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching { app.preferences.ensurePin() }
         }
+        refreshDeviceHealth()
         maybeShowPermissionWizardOnFirstRun()
         viewModelScope.launch(Dispatchers.IO) {
             app.slotScheduler.scheduleNext()
@@ -548,6 +576,112 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (exactAlarmNewlyGranted) {
             viewModelScope.launch(Dispatchers.IO) {
                 runCatching { app.slotScheduler.scheduleNext() }
+            }
+        }
+    }
+
+    /** 异步刷新本机电量、温度、充电态与剩余存储，供播控页设备体检卡展示 */
+    fun refreshDeviceHealth() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val batteryIntent = runCatching {
+                app.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            }.getOrNull()
+            val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
+            val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
+            val pct = if (level >= 0 && scale > 0) (level * 100) / scale else 0
+            val status = batteryIntent?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
+            val charging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+            val tempRaw = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
+            val tempC = tempRaw / 10.0
+            val freeGb = runCatching { app.telemetryBuilder.readFreeStorageGb() }.getOrDefault(0.0)
+            _deviceHealthUi.value = DeviceHealthUiState(
+                batteryPct = pct.coerceIn(0, 100),
+                batteryTempC = tempC,
+                charging = charging,
+                freeStorageGb = freeGb
+            )
+        }
+    }
+
+    // ==================== 本地熏听账本桥接（批次 3 二级页复用） ====================
+
+    fun loadLedgerStats(roleFilter: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _ledgerLoading.value = true
+            try {
+                _ledgerStats.value = app.commandRouter.computeStatsForApi(roleFilter)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _toastMessage.value = "加载账本失败：${t.message ?: "请稍后重试"}"
+            } finally {
+                _ledgerLoading.value = false
+            }
+        }
+    }
+
+    fun loadLedgerDayLogs(dateStr: String, roleFilter: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            _ledgerDayLogsLoading.value = true
+            try {
+                _ledgerDayLogs.value = app.commandRouter.computeDayLogsForApi(dateStr, roleFilter)
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                _toastMessage.value = "加载当日明细失败：${t.message ?: "请稍后重试"}"
+            } finally {
+                _ledgerDayLogsLoading.value = false
+            }
+        }
+    }
+
+    /** 与 RemoteCommandRouter UPDATE_PLAY_LOG_ROLES 严格同口径 */
+    fun updatePlayLogRoles(
+        logId: Long,
+        roleIds: List<String>,
+        onUpdated: (() -> Unit)? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val normalized = ChildRolePolicy.normalizeRoleIds(roleIds)
+                app.database.playLogDao().getById(logId) ?: error("账本记录不存在")
+                app.database.playLogDao().updateRoleIds(logId, ChildRolePolicy.encodeRoleIds(normalized))
+                app.notifyRemoteChannels(pushSchedules = false)
+                app.autoBackupManager.requestAutoBackup("local_play_log_roles")
+            }.onSuccess {
+                withContext(Dispatchers.Main.immediate) { onUpdated?.invoke() }
+            }.onFailure { err ->
+                _toastMessage.value = "更新归属失败：${err.message ?: "请稍后重试"}"
+            }
+        }
+    }
+
+    /** 与 RemoteCommandRouter deletePlayLogSafely 严格同口径：仅已完播记录删后才减 playCount */
+    fun deletePlayLog(
+        logId: Long,
+        onDeleted: (() -> Unit)? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                app.database.withTransaction {
+                    val existing = app.database.playLogDao().getById(logId) ?: return@withTransaction false
+                    val affected = app.database.playLogDao().deleteById(logId)
+                    if (affected > 0 && existing.completed == 1) {
+                        app.database.trackDao().decrementPlayCountSafely(existing.trackId)
+                    }
+                    affected > 0
+                }
+            }.onSuccess { deleted ->
+                if (deleted) {
+                    app.notifyRemoteChannels(pushSchedules = false)
+                    app.autoBackupManager.requestAutoBackup("local_delete_play_log")
+                    withContext(Dispatchers.Main.immediate) { onDeleted?.invoke() }
+                } else {
+                    _toastMessage.value = "记录不存在或已被删除"
+                }
+            }.onFailure { err ->
+                _toastMessage.value = "删除记录失败：${err.message ?: "请稍后重试"}"
             }
         }
     }
@@ -729,6 +863,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun onAppForegrounded() {
         refreshKeepAliveStatus()
+        refreshDeviceHealth()
         // 前台恢复时旁路触发一次低频网盘凭证巡检（受 30 分钟冷却与 OpenList 就绪保护）
         app.triggerCloudAuthActiveInspectAsync()
         val hasAccess = KeepAliveHelper.hasAllFilesAccess(app)
@@ -838,9 +973,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         forceRefresh: Boolean = false
     ) {
         val normalized = com.xunting.sync.WebDavXmlParser.normalizeRemotePath(path.ifBlank { "/" })
+        val isSamePath = normalized == _netdiskLibrary.value.path
         _netdiskLibrary.value = _netdiskLibrary.value.copy(
             path = normalized,
             loading = true,
+            entries = if (isSamePath) _netdiskLibrary.value.entries else emptyList(),
             error = null
         )
         viewModelScope.launch(Dispatchers.IO) {

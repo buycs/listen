@@ -1,9 +1,9 @@
 <resources>
-    <string name="app_name">家庭熏听机</string>
+    <string name="app_name">拾级伴听</string>
     <string name="notification_channel_playback">熏听播放服务</string>
     <string name="notification_channel_playback_desc">用于保持后台音频播放与定时课表唤醒</string>
     <string name="notification_channel_lockscreen">锁屏快捷播控</string>
     <string name="notification_channel_lockscreen_desc">锁屏播放或临时暂停时用于呼出快捷播控界面（静默无提示音）</string>
-    <string name="widget_playback_label">家庭熏听机播控</string>
+    <string name="widget_playback_label">拾级伴听播控</string>
     <string name="widget_playback_description">桌面快速切歌、播放暂停与 5/10 分钟临时暂停</string>
 </resources>
