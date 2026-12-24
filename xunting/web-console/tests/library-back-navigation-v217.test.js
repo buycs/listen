@@ -17,7 +17,7 @@ const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
 const sw = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
 const css = fs.readFileSync(path.join(webDir, 'css/style.css'), 'utf8');
 
-assert.ok(html.includes('?v=230') && sw.includes('xunting-shell-v230') && appSource.includes("webShellVersion: 'v230'"), 'Web 壳版本应为 v230');
+assert.ok(html.includes('?v=231') && sw.includes('xunting-shell-v231') && appSource.includes("webShellVersion: 'v231'"), 'Web 壳版本应为 v231');
 assert.ok(html.includes('>设备本地</button>') && !html.includes('>本地资源</button>'), 'Web 资源库本地标签应统一为「设备本地」');
 assert.ok(html.includes('class="back-btn"') && html.includes('goLocalUp()') && html.includes('goCloudUp()'), '设备本地/网盘缺少返回上一级入口');
 assert.ok(css.includes('.back-btn') && css.includes('height: 36px'), '返回上一级药丸样式缺失');
@@ -92,7 +92,7 @@ app.cmd = async (action, payload) => {
 };
 
 (async () => {
-  assert.equal(app.webShellVersion, 'v230');
+  assert.equal(app.webShellVersion, 'v231');
 
   // 1. 本地逐级进入：每次仅 push 轻量状态且不改变 URL
   await app.openLocalFolder({ id: 11, name: 'A', relativePath: 'A' });

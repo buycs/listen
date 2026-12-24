@@ -33,7 +33,7 @@ function xuntingApp() {
 
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v230',
+    webShellVersion: 'v231',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');

@@ -17,7 +17,11 @@ assert.ok(!html.includes('扫描本地'), '本地页不得保留扫描按钮');
 assert.ok(!html.includes('网盘配置'), '网盘页不得保留网盘配置入口');
 assert.ok(!html.includes('cloudConfigOpen') && !js.includes('cloudConfigOpen'), '网盘配置状态应移除');
 assert.ok(!html.includes('cloudForm') && !js.includes('saveCloudSourceConfig'), '网盘配置表单/保存逻辑应移除');
-assert.ok(!html.includes('加入排课计划'), '顶部加入排课计划文字按钮行应移除');
+const folderMenuStart = html.indexOf('<!-- 资源库：目录更多操作菜单 -->');
+assert.ok(folderMenuStart > 0, '缺少目录更多操作菜单');
+assert.ok(!html.slice(0, folderMenuStart).includes('加入排课计划'), '顶部加入排课计划文字按钮行应移除');
+assert.ok(html.slice(folderMenuStart).includes('<div class="r-t">加入排课计划</div>'), '目录操作菜单文案应补全为「加入排课计划」');
+assert.ok(!html.includes('>入排课计划<') && !html.includes('加加入'), '不应残留残缺文案或重复字');
 assert.ok(!html.includes('缓存本目录'), '顶部缓存本目录文字按钮行应移除');
 assert.ok(!html.includes('download-strip'), '顶部旧下载进度条应移除');
 assert.ok(!html.includes('\u70b9\u51fb\u8fdb\u5165\u76ee\u5f55'), '不得保留「点击进入目录」占位副标题');
@@ -97,7 +101,7 @@ assert.ok(js.includes('_recordLibraryHistoryEntry') && js.includes("addEventList
 assert.ok(css.includes('.back-btn') && css.includes('.pathbar'), '返回上一级药丸与路径栏样式缺失');
 
 // 6. 版本号
-assert.ok(html.includes('?v=230') && sw.includes('xunting-shell-v230') && js.includes("webShellVersion: 'v230'"), 'Web 壳版本未升级至 v230');
+assert.ok(html.includes('?v=231') && sw.includes('xunting-shell-v231') && js.includes("webShellVersion: 'v231'"), 'Web 壳版本未升级至 v231');
 
 // 7. 设备本地新建目录 / 上传入口（收口至 Hearth + 写操作弹层）
 assert.ok(html.includes('libWriteSheetOpen = true'), '设备本地顶栏缺少 + 写操作入口');

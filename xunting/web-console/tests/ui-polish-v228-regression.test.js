@@ -23,10 +23,10 @@ const css = fs.readFileSync(path.join(webRoot, 'css/style.css'), 'utf8');
 const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 
-// 0. 版本号三处同步 v230
-assert.ok(html.includes('css/style.css?v=230') && html.includes('js/app.js?v=230'));
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v230'"));
-assert.ok(appSource.includes("webShellVersion: 'v230'"));
+// 0. 版本号三处同步 v231
+assert.ok(html.includes('css/style.css?v=231') && html.includes('js/app.js?v=231'));
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v231'"));
+assert.ok(appSource.includes("webShellVersion: 'v231'"));
 
 // 1. 计划 Hero 音量胶囊补齐耳机图标与文字
 assert.ok(html.includes('<symbol id="i-headphones" viewBox="0 0 24 24">'), '缺少 #i-headphones SVG 图标');
@@ -314,6 +314,16 @@ vm.runInNewContext(appSource, sandbox);
   const normalApp = sandbox.xuntingApp();
   assert.equal(normalApp.modeSwitchingMask, false);
   assert.equal(normalApp.switchingHandshake, false);
+
+  // D. v231 三处克制微调校验
+  assert.ok(html.includes('<div class="r-t">加入排课计划</div>') && !html.includes('>入排课计划<') && !html.includes('加加入'), '目录操作菜单应补全为「加入排课计划」且无重复字');
+  assert.ok(css.includes('.sh-b:has(> .q-item) { gap: 2px; }'), '播放列表弹层条目间距应收紧至 2px');
+  const qItemBlock = css.match(/\.q-item \{[\s\S]*?\}/);
+  assert.ok(qItemBlock && qItemBlock[0].includes('padding: 8px 10px 8px 6px;') && !qItemBlock[0].includes('border-bottom'), '播放列表单项 padding 应收紧且不得新增分隔线');
+  assert.ok(css.includes('.q-item .qt b { display: block; font-size: 14.5px; line-height: 20px; font-weight: 500; }') && css.includes('.q-item .qt span { display: block; font-size: 12px; line-height: 16px; color: var(--ink-3); }'), '播放列表曲名与元信息应收紧行高');
+  const gbtnBlock = css.match(/\.gbtn \{[\s\S]*?\}/);
+  assert.ok(gbtnBlock && gbtnBlock[0].includes('flex-direction: row;') && gbtnBlock[0].includes('min-height: 48px;') && gbtnBlock[0].includes('align-items: baseline;') && gbtnBlock[0].includes('gap: 3px;'), '定时停止预设按钮应改为单行基线对齐且高度约 48px');
+  assert.ok(html.includes('class="gbtn gbtn-custom"') && html.includes('<use href="#i-edit"/>'), '定时停止自定义按钮应保留原 SVG 细线图标');
 
   console.log('PASS ui-polish-v228-regression.test.js');
 })().catch((err) => {

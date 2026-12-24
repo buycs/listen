@@ -26,13 +26,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=230" />
+  <link rel="stylesheet" href="css/style.css?v=231" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=230"></script>
-  <script src="js/transport.js?v=230"></script>
-  <script src="js/qr-decoder.js?v=230"></script>
-  <script src="js/app.js?v=230"></script>
+  <script src="js/crypto.js?v=231"></script>
+  <script src="js/transport.js?v=231"></script>
+  <script src="js/qr-decoder.js?v=231"></script>
+  <script src="js/app.js?v=231"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -1687,9 +1687,9 @@
       <div class="sh-b">
         <div class="grid3">
           <template x-for="m in [10, 20, 30, 60, 90]" :key="'st_' + m">
-            <button type="button" class="gbtn" @click="startSleepTimer(m)"><b class="num" x-text="m"></b>分钟</button>
+            <button type="button" class="gbtn" @click="startSleepTimer(m)"><b class="num" x-text="m"></b><span>分钟</span></button>
           </template>
-          <button type="button" class="gbtn" @click="openSleepTimerWheel()"><b><svg class="i sm" aria-hidden="true"><use href="#i-edit"/></svg></b>自定义</button>
+          <button type="button" class="gbtn gbtn-custom" @click="openSleepTimerWheel()"><b><svg class="i sm" aria-hidden="true"><use href="#i-edit"/></svg></b><span>自定义</span></button>
         </div>
         <div class="group plain">
           <button type="button" class="row" @click="startSleepTimerFinishTrack()">
@@ -1989,7 +1989,7 @@
             <span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-play-o"/></svg></span><div class="r-main"><div class="r-t">播放整个目录</div></div>
           </button>
           <button type="button" class="row" @click="const t = libFolderMenuTarget; closeLibFolderMenu(); t.source === 'local' ? addLocalFolderToPlan(t.item) : addCloudEntryToPlan(t.item)">
-            <span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-cal-plus"/></svg></span><div class="r-main"><div class="r-t">入排课计划</div></div>
+            <span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-cal-plus"/></svg></span><div class="r-main"><div class="r-t">加入排课计划</div></div>
           </button>
           <button type="button" class="row" x-show="libFolderMenuTarget && libFolderMenuTarget.source === 'local'" @click="const t = libFolderMenuTarget; closeLibFolderMenu(); previewDeleteLocalPath(t.item.relativePath, t.item.name, true)">
             <span class="r-ic" style="color:var(--danger)"><svg class="i sm" aria-hidden="true"><use href="#i-trash"/></svg></span><div class="r-main"><div class="r-t" style="color:var(--danger)">删除本地目录</div></div>
