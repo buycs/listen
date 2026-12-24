@@ -131,8 +131,8 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
 
     /**
      * 更换步骤的音频目录：
-     * - 计划被多条步骤共用 → 新建独立计划并重指当前步骤（进度归零）
-     * - 仅当前步骤独享 → 原地更新并重置进度
+     * - 计划被多条步骤共用 → 新建独立计划并重指当前步骤（进度与选曲归零，不动原共享计划状态）
+     * - 仅当前步骤独享 → 原地更新、重置进度与选曲，并清理 strategy_states / continue_daily_snapshots
      * 返回最终生效的 planId。
      */
     suspend fun changeStepSource(
@@ -140,22 +140,12 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
         newSourceUri: String,
         newSource: String? = null
     ): Long? = db.withTransaction {
-        val step = db.scheduleStepDao().getById(stepId) ?: return@withTransaction null
-        val plan = db.listeningPlanDao().getById(step.planId) ?: return@withTransaction null
-        val refCount = db.listeningPlanDao().countReferences(plan.id)
-        val change = PlanBinding.sourceChange(plan, refCount, newSourceUri, newSource)
-        when (change.action) {
-            SourceChangeAction.REBIND_NEW_PLAN -> {
-                val newId = db.listeningPlanDao().insert(change.newPlan!!)
-                db.scheduleStepDao().update(step.copy(planId = newId))
-                newId
-            }
-
-            SourceChangeAction.UPDATE_IN_PLACE -> {
-                db.listeningPlanDao().update(change.updatedPlan!!)
-                plan.id
-            }
-        }
+        PlanSourceChangeExecutor.changeStepSource(
+            store = RoomPlanSourceStore(db),
+            stepId = stepId,
+            newSourceUri = newSourceUri,
+            newSource = newSource
+        )
     }
 
     /** 计划编辑落库（精准 Diff，避免误清进度），返回实际落库后的计划 */
@@ -163,10 +153,12 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
         val old = db.listeningPlanDao().getById(edited.id) ?: return@withTransaction null
         val applied = PlanBinding.applyPlanEdit(old, edited)
         db.listeningPlanDao().update(applied)
+        val sourceChanged = old.sourceUri.trim('/') != applied.sourceUri.trim('/') ||
+            com.xunting.data.model.LibrarySource.normalize(old.source) !=
+            com.xunting.data.model.LibrarySource.normalize(applied.source)
         val contentChanged = old.playMode != applied.playMode ||
             old.cursorIndex != applied.cursorIndex ||
-            old.sourceUri != applied.sourceUri ||
-            old.source != applied.source ||
+            sourceChanged ||
             PlanBinding.isSelectionChanged(old, applied)
         val involvesSlidingWindow = old.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW ||
             applied.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW
@@ -231,32 +223,19 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
         updated
     }
 
-    /** 更换计划目录：内容选择与进度全部重置，返回更新后的计划 */
+    /** 更换计划目录：内容选择与进度全部重置（含 windowPlayedDays），返回更新后的计划 */
     suspend fun changePlanSource(
         planId: Long,
         sourceUri: String,
         newSource: String? = null
     ): ListeningPlanEntity? =
         db.withTransaction {
-            val plan = db.listeningPlanDao().getById(planId) ?: return@withTransaction null
-            val updated = plan.copy(
-                sourceUri = sourceUri.trim('/'),
-                source = newSource?.let { com.xunting.data.model.LibrarySource.normalize(it) }
-                    ?: com.xunting.data.model.LibrarySource.normalize(plan.source),
-                targetType = TargetType.FOLDER,
-                rangeStart = null,
-                rangeEnd = null,
-                trackIdsJson = null,
-                cursorIndex = 0,
-                positionMs = 0L,
-                ebbinghausDayIndex = 0,
-                lastPlayedDate = null,
-                updatedAt = System.currentTimeMillis()
+            PlanSourceChangeExecutor.changePlanSource(
+                store = RoomPlanSourceStore(db),
+                planId = planId,
+                sourceUri = sourceUri,
+                newSource = newSource
             )
-            db.listeningPlanDao().update(updated)
-            db.strategyStateDao().deleteByItemId(updated.id)
-            db.continueDailySnapshotDao().deleteByPlan(updated.id)
-            updated
         }
 
     /** 手动推进/修改起始集数后清空打卡日期与策略运行态，防止下一场被跨日逻辑多推一步或残留旧窗口遍数 */
@@ -289,4 +268,76 @@ private class RoomScheduleBulkStore(private val db: XuntingDatabase) : ScheduleB
     override suspend fun deleteStepsBySlot(slotId: Long) = stepDao.deleteBySlot(slotId)
 
     override suspend fun deleteSlot(slotId: Long) = slotDao.deleteById(slotId)
+}
+
+/** 换目录存储抽象：支持纯 JVM 单元测试验证 strategy_states 与 continue_daily_snapshots 清理 */
+internal interface PlanSourceStore {
+    suspend fun getStepById(stepId: Long): ScheduleStepEntity?
+    suspend fun getPlanById(planId: Long): ListeningPlanEntity?
+    suspend fun countPlanReferences(planId: Long): Int
+    suspend fun insertPlan(plan: ListeningPlanEntity): Long
+    suspend fun updatePlan(plan: ListeningPlanEntity)
+    suspend fun updateStep(step: ScheduleStepEntity)
+    suspend fun deleteStrategyState(planId: Long)
+    suspend fun deleteContinueDailySnapshot(planId: Long)
+}
+
+internal object PlanSourceChangeExecutor {
+    suspend fun changeStepSource(
+        store: PlanSourceStore,
+        stepId: Long,
+        newSourceUri: String,
+        newSource: String? = null
+    ): Long? {
+        val step = store.getStepById(stepId) ?: return null
+        val plan = store.getPlanById(step.planId) ?: return null
+        val refCount = store.countPlanReferences(plan.id)
+        val change = PlanBinding.sourceChange(plan, refCount, newSourceUri, newSource)
+        return when (change.action) {
+            SourceChangeAction.REBIND_NEW_PLAN -> {
+                val newId = store.insertPlan(change.newPlan!!)
+                store.updateStep(step.copy(planId = newId))
+                newId
+            }
+
+            SourceChangeAction.UPDATE_IN_PLACE -> {
+                store.updatePlan(change.updatedPlan!!)
+                store.deleteStrategyState(plan.id)
+                store.deleteContinueDailySnapshot(plan.id)
+                plan.id
+            }
+        }
+    }
+
+    suspend fun changePlanSource(
+        store: PlanSourceStore,
+        planId: Long,
+        sourceUri: String,
+        newSource: String? = null
+    ): ListeningPlanEntity? {
+        val plan = store.getPlanById(planId) ?: return null
+        val updated = PlanBinding.resetForSourceChange(
+            plan.copy(
+                sourceUri = sourceUri.trim('/'),
+                source = newSource?.let { com.xunting.data.model.LibrarySource.normalize(it) }
+                    ?: com.xunting.data.model.LibrarySource.normalize(plan.source),
+                updatedAt = System.currentTimeMillis()
+            )
+        )
+        store.updatePlan(updated)
+        store.deleteStrategyState(updated.id)
+        store.deleteContinueDailySnapshot(updated.id)
+        return updated
+    }
+}
+
+private class RoomPlanSourceStore(private val db: XuntingDatabase) : PlanSourceStore {
+    override suspend fun getStepById(stepId: Long) = db.scheduleStepDao().getById(stepId)
+    override suspend fun getPlanById(planId: Long) = db.listeningPlanDao().getById(planId)
+    override suspend fun countPlanReferences(planId: Long) = db.listeningPlanDao().countReferences(planId)
+    override suspend fun insertPlan(plan: ListeningPlanEntity) = db.listeningPlanDao().insert(plan)
+    override suspend fun updatePlan(plan: ListeningPlanEntity) = db.listeningPlanDao().update(plan)
+    override suspend fun updateStep(step: ScheduleStepEntity) = db.scheduleStepDao().update(step)
+    override suspend fun deleteStrategyState(planId: Long) = db.strategyStateDao().deleteByItemId(planId)
+    override suspend fun deleteContinueDailySnapshot(planId: Long) = db.continueDailySnapshotDao().deleteByPlan(planId)
 }

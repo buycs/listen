@@ -1726,8 +1726,31 @@ class XuntingPlaybackService : MediaSessionService() {
         val planId: Long,
         val cursorIndex: Int,
         val positionMs: Long,
-        val slidingRoundsRuntime: SlidingRoundsRuntime? = null
+        val slidingRoundsRuntime: SlidingRoundsRuntime? = null,
+        val sourceUri: String = "",
+        val source: String = ""
     )
+
+    /** 校验库内最新计划与当前运行态/快照源标识一致；不一致时打日志并拒绝反写 */
+    private fun verifyPlanSourceMatches(
+        plan: com.xunting.data.db.ListeningPlanEntity,
+        expectedSourceUri: String,
+        expectedSource: String,
+        scene: String
+    ): Boolean {
+        val matched = com.xunting.domain.schedule.PlanBinding.isSamePlanSource(
+            plan = plan,
+            expectedSourceUri = expectedSourceUri,
+            expectedSource = expectedSource
+        )
+        if (!matched) {
+            Log.w(
+                TAG,
+                "跳过陈旧运行态进度写回($scene): plan=${plan.id} expected=[$expectedSource:$expectedSourceUri] actual=[${plan.source}:${plan.sourceUri}]"
+            )
+        }
+        return matched
+    }
 
     /** 消费指定队列下标的起播偏移（仅首次有效，后续同场循环回到同一 index 归 0L） */
     private fun consumeUnitStartPositionMs(targetIndex: Int): Long {
@@ -1848,6 +1871,9 @@ class XuntingPlaybackService : MediaSessionService() {
         withContext(Dispatchers.IO) {
             val dao = app.database.listeningPlanDao()
             val plan = dao.getById(binding.planId) ?: return@withContext
+            if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "seq_resume")) {
+                return@withContext
+            }
             dao.update(
                 plan.copy(
                     cursorIndex = savedIndex,
@@ -1890,6 +1916,9 @@ class XuntingPlaybackService : MediaSessionService() {
                 withContext(Dispatchers.IO) {
                     val dao = app.database.listeningPlanDao()
                     val plan = dao.getById(binding.planId) ?: return@withContext
+                    if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "sliding_rounds")) {
+                        return@withContext
+                    }
                     dao.update(
                         plan.copy(
                             cursorIndex = targetCursor,
@@ -1930,6 +1959,9 @@ class XuntingPlaybackService : MediaSessionService() {
         withContext(Dispatchers.IO) {
             val dao = app.database.listeningPlanDao()
             val plan = dao.getById(binding.planId) ?: return@withContext
+            if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "sliding_rounds")) {
+                return@withContext
+            }
             dao.update(
                 plan.copy(
                     cursorIndex = targetCursor,
@@ -1959,7 +1991,13 @@ class XuntingPlaybackService : MediaSessionService() {
                 durationMs = safeDurationMs,
                 totalTracks = binding.trackCount
             )
-            return SeqResumeSnapshot(binding.planId, savedIndex, savedPos)
+            return SeqResumeSnapshot(
+                planId = binding.planId,
+                cursorIndex = savedIndex,
+                positionMs = savedPos,
+                sourceUri = binding.sourceUri,
+                source = binding.source
+            )
         }
         if (isSlidingByRounds(binding)) {
             val mark = resolveSlidingMark(unit, currentIndex, binding) ?: return null
@@ -1975,7 +2013,9 @@ class XuntingPlaybackService : MediaSessionService() {
                         currentRound = mark.nextRound,
                         trackIndexInWindow = mark.nextTrackIndexInWindow,
                         windowCursorIndex = mark.nextCursorIndex
-                    )
+                    ),
+                    sourceUri = binding.sourceUri,
+                    source = binding.source
                 )
             } else {
                 SeqResumeSnapshot(
@@ -1987,7 +2027,9 @@ class XuntingPlaybackService : MediaSessionService() {
                         currentRound = mark.currentRound,
                         trackIndexInWindow = mark.trackIndexInWindow,
                         windowCursorIndex = mark.cursorIndex
-                    )
+                    ),
+                    sourceUri = binding.sourceUri,
+                    source = binding.source
                 )
             }
         }
@@ -1997,6 +2039,9 @@ class XuntingPlaybackService : MediaSessionService() {
     private suspend fun writeSeqResumeSnapshot(snapshot: SeqResumeSnapshot) {
         val dao = app.database.listeningPlanDao()
         val plan = dao.getById(snapshot.planId) ?: return
+        if (!verifyPlanSourceMatches(plan, snapshot.sourceUri, snapshot.source, "final_snapshot")) {
+            return
+        }
         dao.update(
             plan.copy(
                 cursorIndex = snapshot.cursorIndex,
@@ -2167,6 +2212,26 @@ class XuntingPlaybackService : MediaSessionService() {
                         headsetSafetyCap = settings.headsetMaxVolPercent
                     ).compile(slotId = slotId, onlyStepId = null, deferDailyAdvance = true)
                         ?.steps
+                        ?.filter { step ->
+                            val sampleUnit = restoredUnits.firstOrNull { it.sourceStepId == step.stepId }
+                            if (sampleUnit == null) {
+                                false
+                            } else {
+                                val matched = com.xunting.domain.schedule.PlanBinding.isSamePlanSource(
+                                    planSourceUri = step.sourceUri,
+                                    planSource = step.source,
+                                    expectedSourceUri = sampleUnit.folderName,
+                                    expectedSource = sampleUnit.source
+                                )
+                                if (!matched) {
+                                    Log.w(
+                                        TAG,
+                                        "冷启动恢复跳过已换目录步骤: step=${step.stepId} plan=${step.planId} snapshot=[${sampleUnit.source}:${sampleUnit.folderName}] current=[${step.source}:${step.sourceUri}]"
+                                    )
+                                }
+                                matched
+                            }
+                        }
                         ?.associateBy { it.stepId }
                 }.getOrNull()
             }.orEmpty()
@@ -2345,6 +2410,9 @@ class XuntingPlaybackService : MediaSessionService() {
     ) {
         val planDao = app.database.listeningPlanDao()
         val plan = planDao.getById(binding.planId) ?: return
+        if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "save_step_progress")) {
+            return
+        }
         val safeDurationMs = durationMs.takeIf { it > 0L } ?: unit.durationMs.coerceAtLeast(0L)
         when (binding.playMode) {
             PlaybackMode.SEQ_RESUME -> {
@@ -2417,6 +2485,9 @@ class XuntingPlaybackService : MediaSessionService() {
             app.database.withTransaction {
                 val dao = app.database.listeningPlanDao()
                 val plan = dao.getById(pending.planId) ?: return@withTransaction
+                if (!verifyPlanSourceMatches(plan, pending.sourceUri, pending.source, "pending_daily_advance")) {
+                    return@withTransaction
+                }
                 if (plan.lastPlayedDate == pending.targetLastPlayedDate) return@withTransaction
                 dao.update(
                     plan.copy(
@@ -2518,6 +2589,9 @@ class XuntingPlaybackService : MediaSessionService() {
                     serviceScope.launch(Dispatchers.IO) {
                         val dao = app.database.listeningPlanDao()
                         val plan = dao.getById(binding.planId) ?: return@launch
+                        if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "manual_settle_per_trigger")) {
+                            return@launch
+                        }
                         dao.update(
                             plan.copy(
                                 cursorIndex = nextCursor,
@@ -2551,6 +2625,9 @@ class XuntingPlaybackService : MediaSessionService() {
                     app.database.withTransaction {
                         val dao = app.database.listeningPlanDao()
                         val plan = dao.getById(binding.planId) ?: return@withTransaction
+                        if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "manual_settle_daily")) {
+                            return@withTransaction
+                        }
                         val dailyUpdated = if (plan.lastPlayedDate != today) {
                             ManualReplayProgressPolicy.settle(
                                 activeSlotId = slotId,
@@ -2608,6 +2685,9 @@ class XuntingPlaybackService : MediaSessionService() {
             serviceScope.launch(Dispatchers.IO) {
                 val dao = app.database.listeningPlanDao()
                 val plan = dao.getById(binding.planId) ?: return@launch
+                if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "manual_settle_sliding")) {
+                    return@launch
+                }
                 dao.update(
                     plan.copy(
                         cursorIndex = settled.cursorIndex,
@@ -2626,6 +2706,9 @@ class XuntingPlaybackService : MediaSessionService() {
         serviceScope.launch(Dispatchers.IO) {
             val dao = app.database.listeningPlanDao()
             val plan = dao.getById(binding.planId) ?: return@launch
+            if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "manual_settle_seq")) {
+                return@launch
+            }
             val updated = ManualReplayProgressPolicy.settle(
                 activeSlotId = slotId,
                 isManualSession = true,

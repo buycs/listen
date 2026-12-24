@@ -40,7 +40,9 @@ data class PendingDailyAdvance(
     val targetCursorIndex: Int,
     val targetWindowPlayedDays: Int,
     val targetLastPlayedDate: String,
-    val windowChanged: Boolean
+    val windowChanged: Boolean,
+    val sourceUri: String = "",
+    val source: String = ""
 )
 
 /** 艾宾浩斯延迟推进载荷：等播放器真正切入该步骤（自动）或达到有效门槛（手动）后再幂等落盘 */
@@ -50,12 +52,14 @@ data class PendingEbbinghausAdvance(
     val targetDayIndex: Int,
     val targetLastAdvanceDate: String,
     val targetHistoryJson: String,
-    val compiledTodayIso: String
+    val compiledTodayIso: String,
+    val sourceUri: String = "",
+    val source: String = ""
 )
 
 /**
  * 艾宾浩斯延迟推进事务落盘器：
- * - 在 Room 事务内二次校验数据库最新状态，防止多场并发、同日早槽已写或陈旧快照导致重复推进/倒写。
+ * - 在 Room 事务内二次校验数据库最新状态与源目录标识，防止多场并发、换目录后旧快照或同日早槽已写导致重复推进/倒写。
  */
 object EbbinghausAdvanceCommitter {
 
@@ -65,8 +69,20 @@ object EbbinghausAdvanceCommitter {
         dbStateLastAdvanceDate: String?,
         dbDayIndex: Int,
         dbHasHistory: Boolean,
-        pending: PendingEbbinghausAdvance
+        pending: PendingEbbinghausAdvance,
+        dbPlanSourceUri: String? = null,
+        dbPlanSource: String? = null
     ): Boolean {
+        if (dbPlanSourceUri != null &&
+            !com.xunting.domain.schedule.PlanBinding.isSamePlanSource(
+                planSourceUri = dbPlanSourceUri,
+                planSource = dbPlanSource.orEmpty(),
+                expectedSourceUri = pending.sourceUri,
+                expectedSource = pending.source
+            )
+        ) {
+            return false
+        }
         val dbLastDate = CrossDayPreview.resolveEbbinghausLastDate(dbPlanLastPlayedDate, dbStateLastAdvanceDate)
         if (dbHasHistory && dbLastDate != null) {
             val advancesToNewDay = EbbinghausProgress.isNewDay(dbLastDate, pending.targetLastAdvanceDate)
@@ -82,13 +98,22 @@ object EbbinghausAdvanceCommitter {
             val planDao = db.listeningPlanDao()
             val stateDao = db.strategyStateDao()
             val plan = planDao.getById(pending.planId) ?: return@withTransaction false
+            if (!com.xunting.domain.schedule.PlanBinding.isSamePlanSource(plan, pending.sourceUri, pending.source)) {
+                android.util.Log.w(
+                    "EbbinghausCommitter",
+                    "跳过陈旧艾宾浩斯进度写回: plan=${plan.id} expected=[${pending.source}:${pending.sourceUri}] actual=[${plan.source}:${plan.sourceUri}]"
+                )
+                return@withTransaction false
+            }
             val state = stateDao.getByItemId(pending.planId)
             val shouldWrite = shouldCommit(
                 dbPlanLastPlayedDate = plan.lastPlayedDate,
                 dbStateLastAdvanceDate = state?.lastAdvanceDate,
                 dbDayIndex = plan.ebbinghausDayIndex,
                 dbHasHistory = !state?.ebbinghausHistoryJson.isNullOrBlank(),
-                pending = pending
+                pending = pending,
+                dbPlanSourceUri = plan.sourceUri,
+                dbPlanSource = plan.source
             )
             if (!shouldWrite) return@withTransaction false
 
@@ -144,7 +169,11 @@ data class CompiledSlotStep(
     /** 艾宾浩斯待落盘的学习日与历史推进（非 dryRun 时挂载，编译期零写库） */
     val pendingEbbinghausAdvance: PendingEbbinghausAdvance? = null,
     /** 滑动窗口是否启用断点续播（缺省 true，兼容老计划） */
-    val slidingResumeEnabled: Boolean = true
+    val slidingResumeEnabled: Boolean = true,
+    /** 编译时的源目录相对路径（trim('/')），用于写回进度前校验防旧会话反写 */
+    val sourceUri: String = "",
+    /** 编译时的来源（LOCAL / NETDISK），用于写回进度前校验防旧会话反写 */
+    val source: String = ""
 )
 
 /**
@@ -222,7 +251,9 @@ class SlotSessionCompiler(
                             targetCursorIndex = advanced.cursorIndex,
                             targetWindowPlayedDays = advanced.windowPlayedDays,
                             targetLastPlayedDate = advanced.lastPlayedDate ?: today,
-                            windowChanged = windowChanged
+                            windowChanged = windowChanged,
+                            sourceUri = plan.sourceUri.trim('/'),
+                            source = planSource
                         )
                         plan.copy(
                             cursorIndex = advanced.cursorIndex,
@@ -560,7 +591,9 @@ class SlotSessionCompiler(
                 targetDayIndex = result.nextDayIndex,
                 targetLastAdvanceDate = result.lastAdvanceDate,
                 targetHistoryJson = result.historyJson,
-                compiledTodayIso = today
+                compiledTodayIso = today,
+                sourceUri = plan.sourceUri.trim('/'),
+                source = com.xunting.data.model.LibrarySource.normalize(plan.source)
             )
         }
         return EbbinghausCompilation(
@@ -649,6 +682,8 @@ class SlotSessionCompiler(
         roleIdsJson = com.xunting.data.model.ChildRolePolicy.normalizeRoleIdsJson(step.roleIdsJson),
         pendingDailyAdvance = pendingDailyAdvance,
         pendingEbbinghausAdvance = pendingEbbinghausAdvance,
-        slidingResumeEnabled = slidingResumeEnabled
+        slidingResumeEnabled = slidingResumeEnabled,
+        sourceUri = plan.sourceUri.trim('/'),
+        source = com.xunting.data.model.LibrarySource.normalize(plan.source)
     )
 }

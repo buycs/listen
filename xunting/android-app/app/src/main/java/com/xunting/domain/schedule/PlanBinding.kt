@@ -49,7 +49,7 @@ object PlanBinding {
         return when (action) {
             SourceChangeAction.REBIND_NEW_PLAN -> SourceChangeResult(
                 action = action,
-                newPlan = resetProgress(
+                newPlan = resetForSourceChange(
                     plan.copy(
                         id = 0,
                         name = trimmed.trimEnd('/').substringAfterLast('/').ifBlank { plan.name },
@@ -62,7 +62,7 @@ object PlanBinding {
 
             SourceChangeAction.UPDATE_IN_PLACE -> SourceChangeResult(
                 action = action,
-                updatedPlan = resetProgress(
+                updatedPlan = resetForSourceChange(
                     plan.copy(
                         sourceUri = trimmed,
                         source = resolvedSource,
@@ -77,13 +77,53 @@ object PlanBinding {
     fun plansToDelete(allPlanIds: Collection<Long>, referencedPlanIds: Set<Long>): List<Long> =
         allPlanIds.filter { it !in referencedPlanIds }
 
-    /** 换目录或手动重置时的进度归零 */
+    /** 手动重置时的纯进度归零（保留选曲范围） */
     fun resetProgress(plan: ListeningPlanEntity): ListeningPlanEntity = plan.copy(
         cursorIndex = 0,
         positionMs = 0L,
         ebbinghausDayIndex = 0,
+        windowPlayedDays = 0,
         lastPlayedDate = null
     )
+
+    /** 更换目录时的全量重置：在进度归零基础上同步清空选曲范围 */
+    fun resetForSourceChange(plan: ListeningPlanEntity): ListeningPlanEntity =
+        resetProgress(plan).copy(
+            targetType = TargetType.FOLDER,
+            rangeStart = null,
+            rangeEnd = null,
+            trackIdsJson = null
+        )
+
+    /** 校验库内计划与运行态/快照记录的源标识是否一致（空 expectedSourceUri 视为不安全直接拒写） */
+    fun isSamePlanSource(
+        plan: ListeningPlanEntity,
+        expectedSourceUri: String,
+        expectedSource: String
+    ): Boolean = isSamePlanSource(
+        planSourceUri = plan.sourceUri,
+        planSource = plan.source,
+        expectedSourceUri = expectedSourceUri,
+        expectedSource = expectedSource
+    )
+
+    /** 规范化比对两个源标识（trim('/') + LibrarySource.normalize）；expectedSourceUri 为空直接返回 false */
+    fun isSamePlanSource(
+        planSourceUri: String,
+        planSource: String,
+        expectedSourceUri: String,
+        expectedSource: String
+    ): Boolean {
+        val normExpectedUri = expectedSourceUri.trim('/')
+        if (normExpectedUri.isEmpty()) return false
+        if (planSourceUri.trim('/') != normExpectedUri) return false
+        if (expectedSource.isNotBlank()) {
+            val normPlanSrc = com.xunting.data.model.LibrarySource.normalize(planSource)
+            val normExpectedSrc = com.xunting.data.model.LibrarySource.normalize(expectedSource)
+            if (normPlanSrc != normExpectedSrc) return false
+        }
+        return true
+    }
 
     /**
      * 规范化内容选择变更判定：
@@ -110,6 +150,21 @@ object PlanBinding {
      * - 仅改名称、loopAtEnd、resumeRewindSec、targetRounds 时不得误清进度与打卡日期
      */
     fun applyPlanEdit(old: ListeningPlanEntity, edited: ListeningPlanEntity): ListeningPlanEntity {
+        val normalizedOldUri = old.sourceUri.trim('/')
+        val normalizedEditedUri = edited.sourceUri.trim('/')
+        val normalizedOldSource = com.xunting.data.model.LibrarySource.normalize(old.source)
+        val normalizedEditedSource = com.xunting.data.model.LibrarySource.normalize(edited.source)
+        val sourceChanged = normalizedEditedUri != normalizedOldUri ||
+            normalizedEditedSource != normalizedOldSource
+        if (sourceChanged) {
+            return resetForSourceChange(
+                edited.copy(
+                    sourceUri = normalizedEditedUri,
+                    source = normalizedEditedSource,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
         val selectionChanged = isSelectionChanged(old, edited)
         val progressChanged = edited.cursorIndex != old.cursorIndex ||
             edited.ebbinghausDayIndex != old.ebbinghausDayIndex
@@ -126,13 +181,12 @@ object PlanBinding {
             !com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(edited.modeParamsJson)
         val positionShouldReset = edited.cursorIndex != old.cursorIndex ||
             edited.playMode != old.playMode ||
-            edited.sourceUri != old.sourceUri ||
-            edited.source != old.source ||
             selectionChanged ||
             (involvesSlidingWindow && windowStructureChanged)
         val resetWindowDays = positionShouldReset || edited.cursorIndex != old.cursorIndex
         return edited.copy(
-            source = com.xunting.data.model.LibrarySource.normalize(edited.source),
+            sourceUri = normalizedEditedUri,
+            source = normalizedEditedSource,
             cursorIndex = if (selectionChanged) 0 else edited.cursorIndex,
             ebbinghausDayIndex = if (selectionChanged) 0 else edited.ebbinghausDayIndex,
             windowPlayedDays = if (resetWindowDays) 0 else edited.windowPlayedDays,
