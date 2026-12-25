@@ -87,6 +87,7 @@ data class HealthTelemetryDto(
     val charging: Boolean,
     val batteryTempC: Double,
     val freeStorageGb: Double,
+    val totalStorageGb: Double = 0.0,
     val openListAlive: Boolean,
     val localWebEnabled: Boolean,
     val localWebUrl: String = "",
@@ -107,7 +108,7 @@ data class HealthTelemetryDto(
 data class SettingsSummaryDto(
     val headsetMaxVol: Int,
     val speakerDefaultVol: Int = 50,
-    val scheduleHeadsetVol: Int = 60,
+    val scheduleHeadsetVol: Int = 45,
     val softStopMaxOvertimeMin: Int,
     val loudnessNorm: Boolean,
     val btSpeakerKeepAlive: Boolean,

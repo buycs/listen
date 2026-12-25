@@ -77,4 +77,52 @@ class ConnectionNodeLabelsTest {
             ConnectionNodeLabels.forAppState(MqttNodePool.MODE_POOL, "", true)
         )
     }
+
+    @Test
+    fun `public node chip label distinguishes nodes and connection phases`() {
+        assertEquals(
+            "未开启",
+            ConnectionNodeLabels.publicNodeChipLabel(MqttNodePool.MODE_POOL, "emqx-cn", false, MqttConnPhase.CONNECTED)
+        )
+        assertEquals(
+            "国内",
+            ConnectionNodeLabels.publicNodeChipLabel(MqttNodePool.MODE_POOL, "emqx-cn", true, MqttConnPhase.CONNECTED)
+        )
+        assertEquals(
+            "国际",
+            ConnectionNodeLabels.publicNodeChipLabel(MqttNodePool.MODE_POOL, "emqx-global", true, MqttConnPhase.CONNECTED)
+        )
+        assertEquals(
+            "私有",
+            ConnectionNodeLabels.publicNodeChipLabel(MqttNodePool.MODE_PRIVATE, "", true, MqttConnPhase.CONNECTED)
+        )
+        assertEquals(
+            "公网",
+            ConnectionNodeLabels.publicNodeChipLabel(MqttNodePool.MODE_POOL, "", true, MqttConnPhase.CONNECTED)
+        )
+        assertEquals(
+            "连接中",
+            ConnectionNodeLabels.publicNodeChipLabel(MqttNodePool.MODE_POOL, "emqx-cn", true, MqttConnPhase.CONNECTING)
+        )
+        assertEquals(
+            "连接中",
+            ConnectionNodeLabels.publicNodeChipLabel(MqttNodePool.MODE_POOL, "emqx-cn", true, MqttConnPhase.RECONNECTING)
+        )
+        assertEquals(
+            "异常",
+            ConnectionNodeLabels.publicNodeChipLabel(MqttNodePool.MODE_POOL, "emqx-cn", true, MqttConnPhase.ERROR)
+        )
+        assertEquals(
+            "异常",
+            ConnectionNodeLabels.publicNodeChipLabel(MqttNodePool.MODE_POOL, "emqx-cn", true, MqttConnPhase.AUTH_FAILED)
+        )
+        assertEquals(
+            "离线",
+            ConnectionNodeLabels.publicNodeChipLabel(MqttNodePool.MODE_POOL, "emqx-cn", true, MqttConnPhase.OFFLINE_IDLE)
+        )
+        assertEquals(
+            "待配置",
+            ConnectionNodeLabels.publicNodeChipLabel(MqttNodePool.MODE_PRIVATE, "", true, MqttConnPhase.UNCONFIGURED)
+        )
+    }
 }

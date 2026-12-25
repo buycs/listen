@@ -1,6 +1,7 @@
 package com.xunting.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,7 +15,6 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
@@ -89,6 +89,8 @@ fun SettingsScreen(
     resetToRootSignal: Int = 0,
     openAudioRouteSignal: Int = 0,
     onConsumeAudioRoute: () -> Unit = {},
+    openRemoteRouteSignal: Int = 0,
+    onConsumeRemoteRoute: () -> Unit = {},
     onSubPageChange: (Boolean) -> Unit = {},
     onOpenLedger: () -> Unit = {}
 ) {
@@ -106,6 +108,8 @@ fun SettingsScreen(
     val cacheEvicting by viewModel.cacheEvicting.collectAsState()
 
     var currentRoute by rememberSaveable { mutableStateOf<SettingsRoute?>(null) }
+    // 提升设置首页滚动状态到路由分支之外，确保从二/三级子页返回（含系统侧滑返回）保留原位置
+    val overviewScrollState = rememberScrollState()
     var infoDialogTitle by remember { mutableStateOf<String?>(null) }
     var infoDialogBody by remember { mutableStateOf("") }
     val showInfo: (String, String) -> Unit = { title, body ->
@@ -126,6 +130,12 @@ fun SettingsScreen(
         if (openAudioRouteSignal > 0) {
             currentRoute = SettingsRoute.PLAYBACK
             onConsumeAudioRoute()
+        }
+    }
+    LaunchedEffect(openRemoteRouteSignal) {
+        if (openRemoteRouteSignal > 0) {
+            currentRoute = SettingsRoute.REMOTE
+            onConsumeRemoteRoute()
         }
     }
     LaunchedEffect(currentRoute) {
@@ -168,6 +178,7 @@ fun SettingsScreen(
         ) {
             if (route == null) {
                 SettingsOverviewPage(
+                    scrollState = overviewScrollState,
                     settings = settings,
                     keepAlive = keepAlive,
                     deviceHealth = deviceHealth,
@@ -349,6 +360,7 @@ private fun SettingsRouteBody(
 
 @Composable
 private fun SettingsOverviewPage(
+    scrollState: ScrollState,
     settings: AppSettings,
     keepAlive: KeepAliveStatus,
     deviceHealth: DeviceHealthUiState,
@@ -389,7 +401,7 @@ private fun SettingsOverviewPage(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(scrollState)
             .padding(horizontal = XuntingDimens.PageHorizontal)
             .padding(bottom = XuntingDimens.FloatingNavBottomSpace),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -562,22 +574,12 @@ private fun SettingsHeroHeader(
                 )
             }
         }
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                .background(colors.surface)
-                .border(1.dp, extended.line, CircleShape)
-                .clickable(onClick = onRefresh),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(
-                imageVector = HearthIcons.Refresh,
-                contentDescription = "刷新本机状态",
-                tint = colors.onSurfaceVariant,
-                modifier = Modifier.size(15.dp)
-            )
-        }
+        SettingsRefreshIconButton(
+            contentDescription = "刷新本机状态",
+            onClick = onRefresh,
+            size = 32.dp,
+            iconSize = 15.5.dp
+        )
     }
 }
 
@@ -596,8 +598,11 @@ private fun SettingsHardwareStrip(
 
     val batteryValue = buildString {
         if (deviceHealth.batteryPct > 0) append("${deviceHealth.batteryPct}%") else append("--%")
-        if (deviceHealth.charging) append(" 充")
-        else if (deviceHealth.batteryTempC > 0.0) append(String.format(Locale.US, " · %.0f°C", deviceHealth.batteryTempC))
+        if (deviceHealth.batteryTempC > 0.0) {
+            append(String.format(Locale.US, " · %.0f℃", deviceHealth.batteryTempC))
+        } else if (deviceHealth.charging) {
+            append(" · 充")
+        }
     }
     val storageValue = if (deviceHealth.freeStorageGb > 0.0) {
         String.format(Locale.US, "%.1f GB", deviceHealth.freeStorageGb)
@@ -623,7 +628,7 @@ private fun SettingsHardwareStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         HardwareStripCard(
-            label = if (deviceHealth.charging) "电量 / 充电" else "电量 / 温度",
+            label = "电量 · 温度",
             value = batteryValue,
             valueColor = if (lowBattery || highTemp) colors.tertiary else colors.onSurface,
             onClick = onOpenHealth,

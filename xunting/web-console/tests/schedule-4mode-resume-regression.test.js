@@ -13,15 +13,15 @@ const js = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 const css = fs.readFileSync(path.join(webRoot, 'css/style.css'), 'utf8');
 const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 
-// 1. 三处版本号必须同步递增为 v233
-assert.ok(html.includes('css/style.css?v=233'), 'index.html style.css 版本未更新至 v233');
-assert.ok(html.includes('js/crypto.js?v=233'), 'index.html crypto.js 版本未更新至 v233');
-assert.ok(html.includes('js/transport.js?v=233'), 'index.html transport.js 版本未更新至 v233');
-assert.ok(html.includes('js/qr-decoder.js?v=233'), 'index.html qr-decoder.js 版本未更新至 v233');
-assert.ok(html.includes('js/app.js?v=233'), 'index.html app.js 版本未更新至 v233');
-assert.ok(js.includes("webShellVersion: 'v233'"), 'app.js webShellVersion 未更新至 v233');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v233';"), 'sw.js CACHE_NAME 未更新至 v233');
-assert.ok(sw.includes('./js/app.js?v=233'), 'sw.js SHELL_ASSETS 未更新至 v233');
+// 1. 三处版本号必须同步递增为 v234
+assert.ok(html.includes('css/style.css?v=234'), 'index.html style.css 版本未更新至 v234');
+assert.ok(html.includes('js/crypto.js?v=234'), 'index.html crypto.js 版本未更新至 v234');
+assert.ok(html.includes('js/transport.js?v=234'), 'index.html transport.js 版本未更新至 v234');
+assert.ok(html.includes('js/qr-decoder.js?v=234'), 'index.html qr-decoder.js 版本未更新至 v234');
+assert.ok(html.includes('js/app.js?v=234'), 'index.html app.js 版本未更新至 v234');
+assert.ok(js.includes("webShellVersion: 'v234'"), 'app.js webShellVersion 未更新至 v234');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v234';"), 'sw.js CACHE_NAME 未更新至 v234');
+assert.ok(sw.includes('./js/app.js?v=234'), 'sw.js SHELL_ASSETS 未更新至 v234');
 
 // 2. 计划编辑弹窗已收口为 1x4 单行 4 模式且下线 continueDaily / 播完到尾循环 开关
 assert.ok(html.includes("['SEQUENTIAL', 'SLIDING_WINDOW', 'SHUFFLE', 'EBBINGHAUS']"), '计划编辑弹窗应为 4 模式');
@@ -42,8 +42,8 @@ assert.ok(css.includes('.modal-actions-stack'), 'style.css 缺少 .modal-actions
 assert.ok(!html.includes(":disabled=\"stepEditIsSeq() && opt.v !== 'BY_DURATION'\""), '步骤弹窗仍存在 SEQ_RESUME 禁用逻辑');
 assert.ok(!js.includes("if (this.stepEditIsSeq()) this.stepEditDraft.stopType = 'BY_DURATION';"), 'app.js 仍强改 SEQ_RESUME 为 BY_DURATION');
 
-// 4. 同目录计划复用三选一页内弹窗（严禁原生 confirm）
-const dupModalMatch = html.match(/<div[^>]*class="modal-backdrop"[^>]*x-show="duplicatePlanPromptOpen"[^>]*>/s);
+// 4. 同目录计划复用三选一页内居中弹窗（严禁原生 confirm）
+const dupModalMatch = html.match(/<div[^>]*class="(?:modal-backdrop|dialog-wrap)"[^>]*x-show="duplicatePlanPromptOpen"[^>]*>/s);
 assert.ok(dupModalMatch, '缺少同目录计划复用页内弹窗 duplicatePlanPromptOpen');
 assert.ok(dupModalMatch[0].includes('x-cloak'), 'duplicatePlanPromptOpen 必须带 x-cloak');
 assert.ok(html.includes('直接复用共享进度（推荐）'), '三选一弹窗缺少「直接复用共享进度（推荐）」按钮');
@@ -53,7 +53,7 @@ assert.ok(!js.slice(js.indexOf('findExistingPlanByDir'), js.indexOf('formatDateT
 
 // 5. 嵌套弹窗 DOM 顺序、z-index 层级与滚动锁回归（修复时段弹层内打开步骤子弹层被压在底下的问题）
 function extractModalZIndex(flag) {
-  const re = new RegExp(`<div[^>]*class="modal-backdrop"[^>]*x-show="${flag}"[^>]*style="[^"]*z-index:\\s*(\\d+)`, 's');
+  const re = new RegExp(`<div[^>]*class="(?:modal-backdrop|dialog-wrap)"[^>]*x-show="${flag}"[^>]*style="[^"]*z-index:\\s*(\\d+)`, 's');
   const m = html.match(re);
   assert.ok(m, `弹窗 ${flag} 缺少显式 z-index`);
   return Number(m[1]);

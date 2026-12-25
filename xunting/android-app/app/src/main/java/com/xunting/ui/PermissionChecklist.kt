@@ -97,28 +97,12 @@ fun PermissionChecklistCard(
                 text = "体检清单（$passed/${items.size} 通过）",
                 trailing = if (showRefresh) {
                     {
-                        HearthCompactPill(
-                            height = 28.dp,
-                            containerColor = Color.Transparent,
-                            horizontalPadding = 8.dp,
-                            contentGap = 4.dp,
-                            onClick = onRefresh
-                        ) {
-                            Icon(
-                                imageVector = HearthIcons.Refresh,
-                                contentDescription = null,
-                                tint = colors.primary,
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Text(
-                                text = "重检",
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.primary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
+                        SettingsRefreshIconButton(
+                            contentDescription = "重新体检权限与保活状态",
+                            onClick = onRefresh,
+                            size = 30.dp,
+                            iconSize = 15.dp
+                        )
                     }
                 } else {
                     null

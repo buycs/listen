@@ -126,6 +126,7 @@ private fun XuntingMainApp(
     var ledgerOpen by rememberSaveable { mutableStateOf(false) }
     var ledgerInitialRoleId by rememberSaveable { mutableStateOf<String?>(null) }
     var openAudioRouteSignal by rememberSaveable { mutableIntStateOf(0) }
+    var openRemoteRouteSignal by rememberSaveable { mutableIntStateOf(0) }
     // 二级设置页时再次点击「设置」Tab，回到分组入口
     var settingsResetSignal by rememberSaveable { mutableIntStateOf(0) }
     val openLedger: (String?) -> Unit = { roleId ->
@@ -183,6 +184,10 @@ private fun XuntingMainApp(
                         openAudioRouteSignal++
                         selectedTab = 3
                     },
+                    onNavigateToRemoteSettings = {
+                        openRemoteRouteSignal++
+                        selectedTab = 3
+                    },
                     onOpenLedger = { openLedger(null) },
                     onOpenRoleLedger = { role -> openLedger(role.id) }
                 )
@@ -204,6 +209,8 @@ private fun XuntingMainApp(
                     resetToRootSignal = settingsResetSignal,
                     openAudioRouteSignal = openAudioRouteSignal,
                     onConsumeAudioRoute = { openAudioRouteSignal = 0 },
+                    openRemoteRouteSignal = openRemoteRouteSignal,
+                    onConsumeRemoteRoute = { openRemoteRouteSignal = 0 },
                     onSubPageChange = { settingsSubPageActive = it },
                     onOpenLedger = { openLedger(null) }
                 )

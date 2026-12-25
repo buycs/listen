@@ -136,7 +136,8 @@ data class DeviceHealthUiState(
     val batteryPct: Int = 0,
     val batteryTempC: Double = 0.0,
     val charging: Boolean = false,
-    val freeStorageGb: Double = 0.0
+    val freeStorageGb: Double = 0.0,
+    val totalStorageGb: Double = 0.0
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -163,6 +164,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val scanProgress: StateFlow<ScanProgress> = app.mediaScanner.progress
     val mqttState: StateFlow<MqttBridgeState> = app.mqttBridge.state
     val localWebState: StateFlow<LocalWebState> = app.localFallbackServer.state
+    val deviceEnvironment: StateFlow<com.xunting.remote.DeviceEnvironmentSnapshot> = app.deviceEnvironmentDetector.snapshot
     val openListState: StateFlow<OpenListProcessState> = app.openListProcessManager.state
     val cloudSources: StateFlow<List<CloudSourceEntity>> = app.database.cloudSourceDao().observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -496,12 +498,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val ebbDatesByPlan = strategyStates.mapNotNull { st ->
                     st.lastAdvanceDate?.takeIf { it.isNotBlank() }?.let { st.scheduleItemId to it }
                 }.toMap()
+                val planTrackCounts = snapshot.plans.associate { plan ->
+                    val planSource = com.xunting.data.model.LibrarySource.normalize(plan.source)
+                    val folder = folders.firstOrNull {
+                        com.xunting.data.model.LibrarySource.normalize(it.source) == planSource &&
+                            it.relativePath.trim('/') == plan.sourceUri.trim('/')
+                    }
+                    val count = if (folder != null) {
+                        com.xunting.domain.compiler.PlanTrackSelection.apply(
+                            plan,
+                            app.database.trackDao().getByFolderAndSource(folder.id, planSource)
+                        ).size
+                    } else {
+                        0
+                    }
+                    plan.id to count
+                }
                 ScheduleUiState(
                     control = snapshot.control,
                     configs = snapshot.configs,
                     slots = snapshot.slots,
                     stepsBySlot = snapshot.stepsBySlot,
                     plans = snapshot.plans,
+                    planTrackCounts = planTrackCounts,
                     slidingRoundsByPlan = roundsByPlan,
                     ebbinghausLastAdvanceDateByPlan = ebbDatesByPlan,
                     nextTriggerAt = snapshot.nextTriggerAt,
@@ -595,11 +614,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val tempRaw = batteryIntent?.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0) ?: 0
             val tempC = tempRaw / 10.0
             val freeGb = runCatching { app.telemetryBuilder.readFreeStorageGb() }.getOrDefault(0.0)
+            val totalGb = runCatching { app.telemetryBuilder.readTotalStorageGb() }.getOrDefault(0.0)
             _deviceHealthUi.value = DeviceHealthUiState(
                 batteryPct = pct.coerceIn(0, 100),
                 batteryTempC = tempC,
                 charging = charging,
-                freeStorageGb = freeGb
+                freeStorageGb = freeGb,
+                totalStorageGb = totalGb
             )
         }
     }
@@ -864,6 +885,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onAppForegrounded() {
         refreshKeepAliveStatus()
         refreshDeviceHealth()
+        app.localFallbackServer.refreshLanUrl()
         // 前台恢复时旁路触发一次低频网盘凭证巡检（受 30 分钟冷却与 OpenList 就绪保护）
         app.triggerCloudAuthActiveInspectAsync()
         val hasAccess = KeepAliveHelper.hasAllFilesAccess(app)
@@ -992,7 +1014,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             loading = false,
                             entries = emptyList(),
                             error = authRes.exceptionOrNull()?.message
-                                ?: "本机 OpenList 尚未完成初始化，请稍后重试",
+                                ?: "网盘服务正在启动，请稍后重试",
                             loaded = false
                         )
                         return@launch
@@ -1051,7 +1073,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val source = app.webDavClient.getDefaultSource()
             if (source == null) {
-                _toastMessage.value = "未找到可用的 OpenList 网盘源"
+                _toastMessage.value = "请先在系统设置挂载网盘"
                 return@launch
             }
             runCatching {
@@ -1108,7 +1130,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val source = app.webDavClient.getDefaultSource()
                 if (source == null) {
-                    _toastMessage.value = "未找到可用的 OpenList 网盘源"
+                    _toastMessage.value = "请先在系统设置挂载网盘"
                     return@launch
                 }
                 val preview = app.downloadManager.previewCloudCacheDir(
@@ -1176,7 +1198,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val source = app.webDavClient.getDefaultSource()
             if (source == null) {
-                _toastMessage.value = "未找到可用的 OpenList 网盘源"
+                _toastMessage.value = "请先在系统设置挂载网盘"
                 return@launch
             }
             runCatching {
@@ -1202,7 +1224,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val source = app.webDavClient.getDefaultSource()
             if (source == null) {
-                _toastMessage.value = "未找到可用的 OpenList 网盘源"
+                _toastMessage.value = "请先在系统设置挂载网盘"
                 return@launch
             }
             runCatching {
@@ -1237,7 +1259,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val source = app.webDavClient.getDefaultSource()
             if (source == null) {
-                _toastMessage.value = "未找到可用的 OpenList 网盘源"
+                _toastMessage.value = "请先在系统设置挂载网盘"
                 return@launch
             }
             runCatching {
@@ -1264,6 +1286,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
                 _pendingPlanEdit.value = id
+                app.notifyRemoteChannels(pushSchedules = true)
                 refreshScheduleUi()
                 _toastMessage.value = "已创建计划「${planName.ifBlank { folder.name }}」，请选择播放模式"
             }.onFailure {
@@ -1508,9 +1531,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setMqttMode(mode: String) = viewModelScope.launch(Dispatchers.IO) {
+        val normalized = if (mode == "private") "private" else "pool"
+        val current = if (settings.value.mqttMode == "private") "private" else "pool"
+        if (normalized == current) return@launch
         app.preferences.ensureRemoteAesKey()
-        app.preferences.setMqttMode(mode)
-        _toastMessage.value = if (mode == "private") "已切换至私有 EMQX 模式" else "已切换至免配置公共节点池"
+        app.preferences.setMqttMode(normalized)
+        _toastMessage.value = if (normalized == "private") "已切换至私有 EMQX 模式" else "已切换至免配置公共节点池"
     }
 
     fun setPublicWebBaseUrl(url: String) = viewModelScope.launch(Dispatchers.IO) {
@@ -2483,6 +2509,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             app.slotScheduler.scheduleNext()
+            app.notifyRemoteChannels(pushSchedules = true)
             _toastMessage.value = if (!paused) "已恢复排课" else if (untilEpochSec == null) "已暂停排课" else "已暂停排课，到点自动恢复"
             refreshScheduleUi()
         }
@@ -2493,6 +2520,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val current = controlRepository.read()
             controlRepository.setLongHoliday(enabled, current)
             app.slotScheduler.scheduleNext()
+            app.notifyRemoteChannels(pushSchedules = true)
             _toastMessage.value = if (enabled) "已进入长假期模式" else "已退出长假期模式"
             refreshScheduleUi()
         }
@@ -2516,6 +2544,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val newMask = (configs[mode] ?: 0) xor bit
             planRepository.updateWeekdays(mode, newMask)
             app.slotScheduler.scheduleNext()
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
         }
     }
@@ -2535,7 +2564,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             val existing = app.database.scheduleSlotDao().find(mode, normalized)
             if (existing != null) {
-                _toastMessage.value = "该模式已有 ${normalized} 的时间槽"
+                _toastMessage.value = "该模式已有 ${normalized} 的时段"
                 return@launch
             }
             val newSlotId = app.database.scheduleSlotDao().insert(
@@ -2549,8 +2578,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             app.slotScheduler.scheduleNext()
             precacheSlotAsync(newSlotId)
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
-            _toastMessage.value = "已添加时间槽 $normalized"
+            _toastMessage.value = "已添加时段 $normalized"
         }
     }
 
@@ -2570,7 +2600,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val slot = app.database.scheduleSlotDao().getById(slotId) ?: return@launch
             val duplicate = app.database.scheduleSlotDao().find(slot.mode, normalized)
             if (duplicate != null && duplicate.id != slotId) {
-                _toastMessage.value = "该模式已有 $normalized 的时间槽"
+                _toastMessage.value = "该模式已有 $normalized 的时段"
                 return@launch
             }
             app.database.scheduleSlotDao().update(
@@ -2583,8 +2613,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             app.slotScheduler.scheduleNext()
             precacheSlotAsync(slotId)
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
-            _toastMessage.value = "已更新时间槽 $normalized"
+            _toastMessage.value = "已更新时段 $normalized"
         }
     }
 
@@ -2592,8 +2623,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             planRepository.deleteSlot(slotId)
             app.slotScheduler.scheduleNext()
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
-            _toastMessage.value = "已删除时间槽"
+            _toastMessage.value = "已删除时段"
         }
     }
 
@@ -2602,6 +2634,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val slot = app.database.scheduleSlotDao().getById(slotId) ?: return@launch
             app.database.scheduleSlotDao().update(slot.copy(enabled = enabled))
             app.slotScheduler.scheduleNext()
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
         }
     }
@@ -2626,12 +2659,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _pendingStepEdit.value = stepId
             app.slotScheduler.scheduleNext()
             precacheSlotAsync(slotId)
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
             _toastMessage.value = "已添加播放步骤"
         }
     }
 
-    /** 新建计划并立即挂到当前时间槽（添加步骤「新建音频计划」入口） */
+    /** 新建计划并立即挂到当前时段（添加步骤「新建音频计划」入口） */
     fun createPlanForSlot(slotId: Long, folder: FolderEntity) {
         viewModelScope.launch(Dispatchers.IO) {
             createPlanForSlotInternal(slotId, folder)
@@ -2686,11 +2720,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pendingStepEdit.value = stepId
         app.slotScheduler.scheduleNext()
         precacheSlotAsync(slotId)
+        app.notifyRemoteChannels(pushSchedules = true)
         refreshScheduleUi()
-        _toastMessage.value = "已新建计划并添加到当前时间槽"
+        _toastMessage.value = "已新建计划并添加到当前时段"
     }
 
-    /** 复制单个时间槽到其他模式；overwrite=true 时覆盖目标模式同时段 */
+    /** 复制单个时段到其他模式；overwrite=true 时覆盖目标模式同时段 */
     fun copySlotToMode(slotId: Long, targetMode: ScheduleMode, overwrite: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
@@ -2702,7 +2737,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshScheduleUi()
                 _toastMessage.value = "已复制到${modeLabel(targetMode)}"
             }.onFailure {
-                _toastMessage.value = it.message ?: "复制时间槽失败"
+                _toastMessage.value = it.message ?: "复制时段失败"
             }
         }
     }
@@ -2760,15 +2795,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun copySlotsSummary(result: CopyResult): String {
         val parts = mutableListOf<String>()
-        if (result.copiedSlots > 0) parts += "复制 ${result.copiedSlots} 个时间槽"
+        if (result.copiedSlots > 0) parts += "复制 ${result.copiedSlots} 个时段"
         if (result.replacedSlots > 0) parts += "替换 ${result.replacedSlots} 个"
         if (result.appendedSlots > 0) parts += "追加 ${result.appendedSlots} 个"
         if (result.skippedSlots > 0) parts += "跳过 ${result.skippedSlots} 个"
-        if (parts.isEmpty()) return "没有可复制的时间槽"
+        if (parts.isEmpty()) return "没有可复制的时段"
         return "已复制排课：${parts.joinToString("，")}（共 ${result.copiedSteps} 个步骤）"
     }
 
-    /** 批量删除指定模式下选中的时间槽与步骤 */
+    /** 批量删除指定模式下选中的时段与步骤 */
     fun deleteSlots(mode: ScheduleMode, slotIds: List<Long>) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
@@ -2777,18 +2812,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     app.slotScheduler.scheduleNext()
                     app.notifyRemoteChannels(pushSchedules = true)
                     app.autoBackupManager.requestAutoBackup("delete_slots")
-                    _toastMessage.value = "已删除 $deleted 个时间槽"
+                    _toastMessage.value = "已删除 $deleted 个时段"
                 } else {
-                    _toastMessage.value = "没有可删除的时间槽"
+                    _toastMessage.value = "没有可删除的时段"
                 }
                 refreshScheduleUi()
             }.onFailure {
-                _toastMessage.value = it.message ?: "批量删除时间槽失败"
+                _toastMessage.value = it.message ?: "批量删除时段失败"
             }
         }
     }
 
-    /** 清空指定模式全部时间槽与步骤 */
+    /** 清空指定模式全部时段与步骤 */
     fun clearMode(mode: ScheduleMode) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
@@ -2797,9 +2832,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     app.slotScheduler.scheduleNext()
                     app.notifyRemoteChannels(pushSchedules = true)
                     app.autoBackupManager.requestAutoBackup("clear_mode")
-                    _toastMessage.value = "已清空${modeLabel(mode)}：删除 $deleted 个时间槽"
+                    _toastMessage.value = "已清空${modeLabel(mode)}：删除 $deleted 个时段"
                 } else {
-                    _toastMessage.value = "${modeLabel(mode)}没有时间槽"
+                    _toastMessage.value = "${modeLabel(mode)}没有时段"
                 }
                 refreshScheduleUi()
             }.onFailure {
@@ -2812,6 +2847,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             planRepository.deleteStep(stepId)
             app.slotScheduler.scheduleNext()
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
             _toastMessage.value = "已删除步骤"
         }
@@ -2821,6 +2857,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             planRepository.deletePlan(planId)
             app.slotScheduler.scheduleNext()
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
             _toastMessage.value = "已删除计划，引用它的步骤一并移除"
         }
@@ -2841,6 +2878,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
             precacheSlotAsync(step.slotId)
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
             _toastMessage.value = "步骤参数已保存"
         }
@@ -2856,6 +2894,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val other = siblings[swapWith]
             app.database.scheduleStepDao().update(step.copy(orderIndex = other.orderIndex))
             app.database.scheduleStepDao().update(other.copy(orderIndex = step.orderIndex))
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
         }
     }
@@ -2904,6 +2943,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
         // 独立事件流：不参与 refreshScheduleUi 的整体状态覆盖
         _pendingPlanEdit.value = id
+        app.notifyRemoteChannels(pushSchedules = true)
         refreshScheduleUi()
         _toastMessage.value = "已创建计划「${folder.name}」，请选择播放模式"
         return true
@@ -2933,6 +2973,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             precachePlanAsync(plan.id)
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
             _toastMessage.value = "计划参数已保存"
         }
@@ -2947,6 +2988,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             app.slotScheduler.scheduleNext()
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
             _toastMessage.value = "已重置学习进度"
         }
@@ -2975,8 +3017,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             app.slotScheduler.scheduleNext()
             precachePlanAsync(newPlanId)
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
-            _toastMessage.value = "已为当前步骤更换目录；共享计划的其他时间槽不受影响"
+            _toastMessage.value = "已为当前步骤更换目录；共享计划的其他时段不受影响"
         }
     }
 
@@ -3027,6 +3070,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             )
             app.slotScheduler.scheduleNext()
             precachePlanAsync(planId)
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
             _toastMessage.value = "已更换目录，进度与内容选择已重置"
         }
@@ -3058,6 +3102,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val plan = app.database.listeningPlanDao().getById(planId) ?: return@launch
             val next = (plan.cursorIndex + delta).coerceAtLeast(0)
             planRepository.markManualProgressChange(planId, next)
+            app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
             _toastMessage.value = "起始集数已调整为第 ${next + 1} 集"
         }
@@ -3065,7 +3110,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun startSlotNow(slotId: Long) {
         withPlaybackService { it.startSlotNow(slotId) }
-        _toastMessage.value = "正在执行时间槽"
+        _toastMessage.value = "正在执行时段"
     }
 
     fun startStepNow(slotId: Long, stepId: Long) {
@@ -3149,6 +3194,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
                 _pendingPlanEdit.value = id
+                app.notifyRemoteChannels(pushSchedules = true)
                 refreshScheduleUi()
                 _toastMessage.value = "已创建计划「${folder.name}」，请选择播放模式"
             }.onFailure {
@@ -3238,6 +3284,7 @@ data class ScheduleUiState(
     val slots: List<ScheduleSlotEntity> = emptyList(),
     val stepsBySlot: Map<Long, List<ScheduleStepEntity>> = emptyMap(),
     val plans: List<ListeningPlanEntity> = emptyList(),
+    val planTrackCounts: Map<Long, Int> = emptyMap(),
     val slidingRoundsByPlan: Map<Long, com.xunting.domain.schedule.SlidingRoundsRuntime> = emptyMap(),
     val ebbinghausLastAdvanceDateByPlan: Map<Long, String> = emptyMap(),
     val nextTriggerAt: LocalDateTime? = null,

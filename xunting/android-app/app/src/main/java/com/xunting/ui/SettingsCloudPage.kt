@@ -294,33 +294,17 @@ private fun CloudMountSectionCard(
     onLoginBaidu: () -> Unit,
     onUnmountBaidu: (OpenListStorageItem) -> Unit
 ) {
-    val colors = MaterialTheme.colorScheme
     SettingsGroupLabel(
         text = "网盘一键登录",
         trailing = {
-            HearthCompactPill(
-                height = 28.dp,
-                containerColor = Color.Transparent,
-                horizontalPadding = 8.dp,
-                contentGap = 4.dp,
+            SettingsRefreshIconButton(
+                contentDescription = "刷新网盘挂载状态",
+                refreshing = busy,
                 enabled = !busy,
-                onClick = onRefresh
-            ) {
-                Icon(
-                    imageVector = HearthIcons.Refresh,
-                    contentDescription = null,
-                    tint = colors.primary,
-                    modifier = Modifier.size(13.dp)
-                )
-                Text(
-                    text = "刷新",
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.primary,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
+                onClick = onRefresh,
+                size = 30.dp,
+                iconSize = 15.dp
+            )
         }
     )
     SettingsGroupCard {

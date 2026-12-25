@@ -712,22 +712,12 @@ private fun BluetoothDeviceTypeSheet(
         subtitle = "手动纠正音箱与耳机识别，断开策略更准确",
         onDismissRequest = onDismiss,
         trailingAction = {
-            CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
-                Box(
-                    modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .clickable(onClick = onRefresh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = HearthIcons.Refresh,
-                        contentDescription = "刷新蓝牙设备",
-                        tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(17.dp)
-                    )
-                }
-            }
+            SettingsRefreshIconButton(
+                contentDescription = "刷新蓝牙设备",
+                onClick = onRefresh,
+                size = 32.dp,
+                iconSize = 15.5.dp
+            )
         }
     ) {
         Column(
@@ -751,14 +741,11 @@ private fun BluetoothDeviceTypeSheet(
                         color = extended.ink3,
                         textAlign = TextAlign.Center
                     )
-                    HearthPillButton(
-                        text = "刷新设备列表",
-                        icon = HearthIcons.Refresh,
+                    SettingsRefreshIconButton(
+                        contentDescription = "刷新蓝牙设备",
                         onClick = onRefresh,
-                        variant = HearthButtonVariant.Secondary,
-                        height = 36.dp,
-                        fontSize = 12.5f,
-                        horizontalPadding = 14.dp
+                        size = 36.dp,
+                        iconSize = 17.dp
                     )
                 }
             } else {

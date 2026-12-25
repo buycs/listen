@@ -41,7 +41,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xunting.AppBrandConfig
@@ -338,15 +337,25 @@ internal fun RemoteAdvancedSubPage(
 
         // 4. 公网节点模式
         RemoteMqttModeBlock(
-            settings = settings,
-            mqttState = mqttState,
             isPool = isPool,
             onSelectMode = { viewModel.setMqttMode(it) },
-            onSwitchNextNode = { viewModel.switchNextPublicMqttNode() },
             onShowInfo = onShowInfo
         )
-        if (!isPool) {
-            SettingsDivider(start = 15.dp)
+        SettingsDivider(start = 15.dp)
+        if (isPool) {
+            val activeNode = ConnectionNodeLabels.forAppState(
+                mqttMode = settings.mqttMode,
+                activeNodeId = mqttState.activeNodeId,
+                remoteEnabled = settings.remoteEnabled
+            )
+            SettingsListRow(
+                title = "当前公共节点",
+                desc = "$activeNode（${MqttNodePool.DEFAULT_NODES.size} 节点）",
+                value = "切节点",
+                enabled = settings.remoteEnabled,
+                onClick = { viewModel.switchNextPublicMqttNode() }
+            )
+        } else {
             SettingsListRow(
                 title = "私有 EMQX 配置",
                 desc = emqxSummary ?: "未配置，点击填写",
@@ -418,19 +427,10 @@ internal fun RemoteAdvancedSubPage(
 
 @Composable
 private fun RemoteMqttModeBlock(
-    settings: AppSettings,
-    mqttState: MqttBridgeState,
     isPool: Boolean,
     onSelectMode: (String) -> Unit,
-    onSwitchNextNode: () -> Unit,
     onShowInfo: (String, String) -> Unit
 ) {
-    val extended = LocalHearthColors.current
-    val activeNode = ConnectionNodeLabels.forAppState(
-        mqttMode = settings.mqttMode,
-        activeNodeId = mqttState.activeNodeId,
-        remoteEnabled = settings.remoteEnabled
-    )
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -464,31 +464,6 @@ private fun RemoteMqttModeBlock(
             height = 36.dp,
             fontSize = 13f
         )
-        if (isPool) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "当前：$activeNode（${MqttNodePool.DEFAULT_NODES.size} 节点）",
-                    modifier = Modifier.weight(1f),
-                    fontSize = 12.5.sp,
-                    color = extended.ink3,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                HearthPillButton(
-                    text = "切节点",
-                    onClick = onSwitchNextNode,
-                    variant = HearthButtonVariant.Secondary,
-                    enabled = settings.remoteEnabled,
-                    height = 32.dp,
-                    fontSize = 12f,
-                    horizontalPadding = 11.dp
-                )
-            }
-        }
     }
 }
 

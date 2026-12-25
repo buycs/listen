@@ -1,6 +1,11 @@
 package com.xunting.ui
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,13 +31,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
@@ -400,6 +408,80 @@ fun SettingsCopyIconButton(
                 contentDescription = contentDescription,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(17.dp)
+            )
+        }
+    }
+}
+
+/**
+ * 全站设置系统一纯图标旋转刷新按钮：
+ * - 点击时平滑旋转一圈反馈（即使后台任务瞬间完成也能看到清晰动画）；
+ * - 若 refreshing 为 true，则持续线性旋转直至任务结束。
+ */
+@Composable
+fun SettingsRefreshIconButton(
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    refreshing: Boolean = false,
+    enabled: Boolean = true,
+    size: Dp = 32.dp,
+    iconSize: Dp = 15.5.dp
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    var spinTrigger by remember { mutableIntStateOf(0) }
+    val rotation = remember { Animatable(0f) }
+
+    LaunchedEffect(spinTrigger, refreshing) {
+        if (refreshing) {
+            while (true) {
+                rotation.animateTo(
+                    targetValue = rotation.value + 360f,
+                    animationSpec = tween(durationMillis = 750, easing = LinearEasing)
+                )
+                rotation.snapTo(rotation.value % 360f)
+            }
+        } else if (spinTrigger > 0) {
+            val current = rotation.value % 360f
+            val target = if (current > 0.1f) current + (360f - current) else 360f
+            rotation.snapTo(current)
+            rotation.animateTo(
+                targetValue = target,
+                animationSpec = tween(durationMillis = 520, easing = FastOutSlowInEasing)
+            )
+            rotation.snapTo(0f)
+        } else if (rotation.value != 0f) {
+            rotation.snapTo(0f)
+        }
+    }
+
+    val isSpinning = refreshing || rotation.isRunning
+    val interactive = enabled && !refreshing
+    CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(colors.surface)
+                .border(1.dp, extended.line, CircleShape)
+                .clickable(enabled = interactive) {
+                    spinTrigger++
+                    onClick()
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = HearthIcons.Refresh,
+                contentDescription = contentDescription,
+                tint = when {
+                    !enabled -> colors.onSurfaceVariant.copy(alpha = 0.42f)
+                    isSpinning -> colors.primary
+                    else -> colors.onSurfaceVariant
+                },
+                modifier = Modifier
+                    .size(iconSize)
+                    .rotate(rotation.value)
             )
         }
     }

@@ -46,14 +46,14 @@ assert.ok(
 
 // 4. 所有默认隐藏的弹窗/抽屉/菜单/浮层补齐 x-cloak
 const overlayTags = html.match(
-  /<div\b[^>]*class="[^"]*(?:modal-backdrop|wheel-backdrop|sched-more-menu|toast)[^"]*"[^>]*>/gs
+  /<div\b[^>]*class="[^"]*(?:modal-backdrop|dialog-wrap|wheel-backdrop|sched-more-menu|toast)[^"]*"[^>]*>/gs
 ) || [];
 assert.ok(overlayTags.length >= 20, 'Web 默认隐藏浮层数量异常');
 overlayTags.forEach((tag, index) => {
   assert.ok(tag.includes('x-cloak'), `第 ${index + 1} 个默认隐藏浮层缺少 x-cloak：${tag.slice(0, 120)}`);
 });
 ['clearModeOpen', 'batchDeleteOpen', 'bulkCopyOpen'].forEach((flag) => {
-  const match = html.match(new RegExp(`<div[^>]*class="modal-backdrop"[^>]*x-show="${flag}"[^>]*>`, 's'));
+  const match = html.match(new RegExp(`<div[^>]*class="(?:modal-backdrop|dialog-wrap)"[^>]*x-show="${flag}"[^>]*>`, 's'));
   assert.ok(match, `缺少批量弹窗：${flag}`);
   assert.ok(match[0].includes('x-cloak'), `批量弹窗 ${flag} 必须带 x-cloak`);
 });

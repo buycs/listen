@@ -607,14 +607,30 @@ private fun LocalLibraryPage(
     } else {
         val totalCount = childFolders.size + tracks.size
         val extended = LocalHearthColors.current
-        Text(
-            text = "共 $totalCount 项",
-            fontSize = 12.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = extended.ink3,
-            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-            modifier = Modifier.padding(start = 4.dp, top = 2.dp)
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 4.dp, end = 4.dp, top = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "共 $totalCount 项",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = extended.ink3,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = "文件夹单击进入 · 音频点开操作",
+                fontSize = 11.5.sp,
+                color = extended.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(top = 0.dp, bottom = XuntingDimens.FloatingNavBottomSpace)
@@ -1029,7 +1045,7 @@ private fun NetdiskLibraryPage(
                     style = MaterialTheme.typography.bodyMedium,
                     color = colors.onSurfaceVariant
                 )
-                if (netdisk.error != null && !atRoot) {
+                if (!netdisk.error.isNullOrBlank()) {
                     Text(
                         text = netdisk.error,
                         style = MaterialTheme.typography.labelSmall,
@@ -1048,14 +1064,30 @@ private fun NetdiskLibraryPage(
         return
     }
 
-    Text(
-        text = "共 ${netdisk.entries.size} 项",
-        fontSize = 12.sp,
-        fontWeight = FontWeight.SemiBold,
-        color = extended.ink3,
-        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-        modifier = Modifier.padding(start = 4.dp, top = 2.dp)
-    )
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 4.dp, end = 4.dp, top = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = "共 ${netdisk.entries.size} 项",
+            fontSize = 12.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = extended.ink3,
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            softWrap = false
+        )
+        Text(
+            text = "文件夹单击进入 · 音频点开操作",
+            fontSize = 11.5.sp,
+            color = extended.ink3,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(top = 0.dp, bottom = XuntingDimens.FloatingNavBottomSpace)

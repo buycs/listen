@@ -217,6 +217,8 @@ async function flush(times = 30) {
   await flush();
   assert.equal(app.pairingLabel(), '居家已连');
   app.clearPairingConfig();
+  assert.equal(app.confirmDialog.open, true);
+  await app.submitConfirmDialog();
   assert.equal(app.localAuthenticated, false);
   assert.notEqual(app.pairingLabel(), '居家已连');
 

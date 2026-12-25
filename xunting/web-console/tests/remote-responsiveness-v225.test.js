@@ -22,12 +22,12 @@ const html = fs.readFileSync(path.join(webRoot, 'index.html'), 'utf8');
 const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 
-// 1. 三处版本号同步为 v233
-assert.ok(html.includes('js/app.js?v=233'), 'index.html app.js 版本应为 v233');
-assert.ok(html.includes('js/transport.js?v=233'), 'index.html transport.js 版本应为 v233');
-assert.ok(html.includes('js/crypto.js?v=233'), 'index.html crypto.js 版本应为 v233');
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v233'"), 'sw.js CACHE_NAME 应为 xunting-shell-v233');
-assert.ok(appSource.includes("webShellVersion: 'v233'"), 'app.js webShellVersion 应为 v233');
+// 1. 三处版本号同步为 v234
+assert.ok(html.includes('js/app.js?v=234'), 'index.html app.js 版本应为 v234');
+assert.ok(html.includes('js/transport.js?v=234'), 'index.html transport.js 版本应为 v234');
+assert.ok(html.includes('js/crypto.js?v=234'), 'index.html crypto.js 版本应为 v234');
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v234'"), 'sw.js CACHE_NAME 应为 xunting-shell-v234');
+assert.ok(appSource.includes("webShellVersion: 'v234'"), 'app.js webShellVersion 应为 v234');
 
 // 运行环境桩
 global.crypto = webcrypto;
@@ -100,7 +100,7 @@ async function flush(n = 10) {
   // 3. queueUnchanged 空队列与哈希不匹配防重入兜底
   const sent = [];
   const app = xuntingApp();
-  assert.equal(app.webShellVersion, 'v233');
+  assert.equal(app.webShellVersion, 'v234');
   app.transport = {
     async sendCommand(action, payload) {
       sent.push({ action, payload });

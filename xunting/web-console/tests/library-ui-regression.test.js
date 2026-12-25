@@ -30,7 +30,7 @@ assert.ok(!html.includes('\u5206\u7c7b\u76ee\u5f55'), '不得保留「分类目�
 // 2. 统一面包屑与空态
 assert.ok(html.includes('全部目录'), '本地根节点面包屑缺失');
 assert.ok(html.includes('全部网盘'), '网盘根节点面包屑缺失');
-assert.ok(html.includes('暂未挂载网盘，请在熏听机 App 端完成登录配置'), '网盘未挂载空态文案缺失');
+assert.ok(html.includes('暂未挂载网盘') && html.includes('请在播放端 App 完成登录配置'), '网盘未挂载空态文案缺失');
 assert.ok(html.includes('刷新状态'), '网盘空态刷新按钮缺失');
 assert.ok(html.includes('localBreadcrumbs') && js.includes('localBreadcrumbs'), '本地层级面包屑缺失');
 assert.ok(js.includes('cloudBreadcrumbs()'), '网盘层级面包屑缺失');
@@ -68,7 +68,7 @@ assert.ok(html.includes('class="badge-cnt"'), '顶部任务入口缺少数字角
 
 // 5. 缓存任务面板、受控递归确认与大文件提醒
 const taskPanelStart = html.indexOf('<!-- 缓存任务管理面板 -->');
-const taskPanelEnd = html.indexOf('<!-- 网盘大文件直连播放确认 -->', taskPanelStart);
+const taskPanelEnd = html.indexOf('<!-- 网盘大文件直连播放确认（居中对话框） -->', taskPanelStart);
 assert.ok(taskPanelStart > 0 && taskPanelEnd > taskPanelStart, '任务面板模板缺失');
 const taskPanel = html.slice(taskPanelStart, taskPanelEnd);
 assert.ok(html.includes('缓存任务管理') && html.includes('CANCEL_DOWNLOAD_TASK') === false, '任务面板缺失');
@@ -101,7 +101,7 @@ assert.ok(js.includes('_recordLibraryHistoryEntry') && js.includes("addEventList
 assert.ok(css.includes('.back-btn') && css.includes('.pathbar'), '返回上一级药丸与路径栏样式缺失');
 
 // 6. 版本号
-assert.ok(html.includes('?v=233') && sw.includes('xunting-shell-v233') && js.includes("webShellVersion: 'v233'"), 'Web 壳版本未升级至 v233');
+assert.ok(html.includes('?v=234') && sw.includes('xunting-shell-v234') && js.includes("webShellVersion: 'v234'"), 'Web 壳版本未升级至 v234');
 
 // 7. 设备本地新建目录 / 上传入口（收口至 Hearth + 写操作弹层）
 assert.ok(html.includes('libWriteSheetOpen = true'), '设备本地顶栏缺少 + 写操作入口');

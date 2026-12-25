@@ -136,7 +136,7 @@ class DeviceTelemetryBuilder(
             }
             NextTriggerDto(
                 scheduleId = trigger.slot.id,
-                scheduleName = trigger.slot.label.ifBlank { "时间槽 ${trigger.slot.startTime}" },
+                scheduleName = trigger.slot.label.ifBlank { "时段 ${trigger.slot.startTime}" },
                 label = com.xunting.domain.schedule.ScheduleModeResolver.displayName(
                     trigger.slot.mode,
                     settings.customModeName
@@ -156,6 +156,7 @@ class DeviceTelemetryBuilder(
 
         val battery = readBatteryTelemetry()
         val freeGb = readFreeStorageGb()
+        val totalGb = readTotalStorageGb()
         val openListAlive = openListProcessManager.isAliveNow()
         val wifiConnected = isWifiConnected()
         val localIp = if (settings.localWebEnabled && wifiConnected) getLocalWifiIpv4() else null
@@ -246,6 +247,7 @@ class DeviceTelemetryBuilder(
                 charging = battery.charging,
                 batteryTempC = battery.tempC,
                 freeStorageGb = freeGb,
+                totalStorageGb = totalGb,
                 openListAlive = openListAlive,
                 localWebEnabled = settings.localWebEnabled,
                 localWebUrl = lanUrl,
@@ -471,7 +473,16 @@ class DeviceTelemetryBuilder(
         }.getOrDefault(0.0)
     }
 
-    /** 判断播放端当前是否已连接 Wi-Fi（若系统未提供网络能力信息则回退检查 wlan 网卡） */
+    /** 读取设备外置存储总容量（GB，保留 1 位小数），异常时回退 0.0 */
+    fun readTotalStorageGb(): Double {
+        return runCatching {
+            val stat = StatFs(Environment.getExternalStorageDirectory().path)
+            val totalBytes = stat.totalBytes
+            ((totalBytes.toDouble() / (1024.0 * 1024.0 * 1024.0)) * 10.0).roundToInt() / 10.0
+        }.getOrDefault(0.0)
+    }
+
+    /** 判断播放端当前是否已连接真实局域网（Wi-Fi / 以太网，排除纯 VPN 与蜂窝网络） */
     fun isWifiConnected(): Boolean {
         val cm = runCatching {
             context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -479,14 +490,14 @@ class DeviceTelemetryBuilder(
         if (cm != null) {
             val active = runCatching { cm.activeNetwork }.getOrNull()
             val activeCaps = active?.let { runCatching { cm.getNetworkCapabilities(it) }.getOrNull() }
-            if (activeCaps != null && activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
+            if (isRealLanTransport(activeCaps)) {
                 return true
             }
             @Suppress("DEPRECATION")
             val allNetworks = runCatching { cm.allNetworks }.getOrNull().orEmpty()
             if (allNetworks.any { net ->
                 val caps = runCatching { cm.getNetworkCapabilities(net) }.getOrNull()
-                caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                isRealLanTransport(caps)
             }) {
                 return true
             }
@@ -495,23 +506,65 @@ class DeviceTelemetryBuilder(
         return !getLocalWifiIpv4().isNullOrBlank()
     }
 
+    private fun isRealLanTransport(caps: NetworkCapabilities?): Boolean {
+        if (caps == null) return false
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return false
+        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) return false
+        return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+    }
+
+    /**
+     * 获取真实局域网（Wi-Fi / 有线以太网）的 RFC 1918 IPv4 地址：
+     * 1. 优先经由 ConnectivityManager 读取非 VPN / 非蜂窝的 Wi-Fi 与以太网 LinkProperties；
+     * 2. 回退遍历 NetworkInterface，统一交由 LanIpResolver 过滤虚拟隧道与蜂窝网卡。
+     */
     fun getLocalWifiIpv4(): String? {
+        val cm = runCatching {
+            context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        }.getOrNull()
+        if (cm != null) {
+            val cmCandidates = runCatching {
+                val networks = buildList {
+                    cm.activeNetwork?.let { add(it) }
+                    @Suppress("DEPRECATION")
+                    cm.allNetworks?.forEach { if (!contains(it)) add(it) }
+                }
+                networks.mapNotNull { net ->
+                    val caps = cm.getNetworkCapabilities(net)
+                    if (!isRealLanTransport(caps)) return@mapNotNull null
+                    val lp = cm.getLinkProperties(net) ?: return@mapNotNull null
+                    val ifaceName = lp.interfaceName.orEmpty()
+                    val ips = lp.linkAddresses
+                        .mapNotNull { it.address as? Inet4Address }
+                        .mapNotNull { it.hostAddress }
+                    LanInterfaceCandidate(
+                        name = ifaceName,
+                        ipv4Addresses = ips
+                    )
+                }
+            }.getOrDefault(emptyList())
+            val selected = LanIpResolver.selectBestLanIpv4(cmCandidates)
+            if (!selected.isNullOrBlank()) return selected
+        }
+
         return runCatching {
             val interfaces = NetworkInterface.getNetworkInterfaces()?.toList().orEmpty()
-            // 优先匹配 wlan 接口
-            val ordered = interfaces.sortedByDescending { it.name.startsWith("wlan") }
-            for (nif in ordered) {
-                if (!nif.isUp || nif.isLoopback) continue
-                for (addr in nif.inetAddresses.toList()) {
-                    if (!addr.isLoopbackAddress && addr is Inet4Address) {
-                        val ip = addr.hostAddress
-                        if (!ip.isNullOrBlank() && !ip.startsWith("169.254.")) {
-                            return ip
-                        }
-                    }
-                }
+            val candidates = interfaces.map { nif ->
+                val ips = nif.inetAddresses.toList()
+                    .filterIsInstance<Inet4Address>()
+                    .filterNot { it.isLoopbackAddress }
+                    .mapNotNull { it.hostAddress }
+                LanInterfaceCandidate(
+                    name = nif.name.orEmpty(),
+                    isUp = nif.isUp,
+                    isLoopback = nif.isLoopback,
+                    isVirtual = nif.isVirtual,
+                    isPointToPoint = nif.isPointToPoint,
+                    ipv4Addresses = ips
+                )
             }
-            null
+            LanIpResolver.selectBestLanIpv4(candidates)
         }.getOrNull()
     }
 }

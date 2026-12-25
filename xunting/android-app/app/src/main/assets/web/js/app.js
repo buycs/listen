@@ -33,7 +33,7 @@ function xuntingApp() {
 
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v233',
+    webShellVersion: 'v234',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');
@@ -98,6 +98,18 @@ function xuntingApp() {
     libWriteSheetOpen: false,
     libFolderMenuTarget: null,
     wheelHint: '',
+    // 全局通用居中确认框状态（替代全部原生 window.confirm）
+    confirmDialog: {
+      open: false,
+      title: '',
+      message: '',
+      details: [],
+      note: '',
+      confirmText: '确认',
+      cancelText: '取消',
+      danger: true,
+      onConfirm: null
+    },
 
     // 实时快照
     status: {
@@ -116,7 +128,7 @@ function xuntingApp() {
       lastAlert: null,
       nextTrigger: null,
       download: { active: false, fileName: '', percent: 0, pendingCount: 0, failedCount: 0 },
-      health: { batteryPct: 0, charging: false, batteryTempC: 0, freeStorageGb: 0, openListAlive: false, localWebEnabled: false, localWebUrl: '', lanUrl: '', publicIp: '', remoteUrl: '', expiredCloudProviders: [] },
+      health: { batteryPct: 0, charging: false, batteryTempC: 0, freeStorageGb: 0, totalStorageGb: 0, openListAlive: false, localWebEnabled: false, localWebUrl: '', lanUrl: '', publicIp: '', remoteUrl: '', expiredCloudProviders: [] },
       deviceEnv: '',
       deviceNetworkLabel: '',
       currentWifiSsid: '',
@@ -1630,7 +1642,7 @@ function xuntingApp() {
         .map((p) => String((p && (p.label || p.provider)) || '').trim())
         .filter(Boolean);
       const who = names.length ? names.join('、') : '网盘';
-      return who + '凭证失效，请在旧手机端重新扫码登录';
+      return who + '凭证失效，请在播放端 App 重新扫码登录';
     },
 
     expiredCloudReasonText() {
@@ -1755,10 +1767,10 @@ function xuntingApp() {
 
     deviceEnvShort() {
       switch (this._deviceEnvCode()) {
-        case 'HOME_WIFI': return '居家(WIFI)';
-        case 'CELLULAR': return '外出(流量)';
-        case 'OUTSIDE_WIFI': return '外出(Wi-Fi)';
-        case 'WIFI_UNSET': return 'Wi-Fi(未设家)';
+        case 'HOME_WIFI': return '居家 Wi-Fi';
+        case 'CELLULAR': return '外出流量';
+        case 'OUTSIDE_WIFI': return '外出 Wi-Fi';
+        case 'WIFI_UNSET': return '未设居家 Wi-Fi';
         default: return '';
       }
     },
@@ -1980,14 +1992,22 @@ function xuntingApp() {
       return Number(nt.scheduleId) === Number(slot.id);
     },
 
-    /** 播控首页底部设备体检精简摘要，避免窄屏末尾截断 */
+    /** 格式化总存储 GB（整数去 .0，否则保留 1 位小数） */
+    formatStorageTotalGb(gb) {
+      const n = Math.round((Number(gb) || 0) * 10) / 10;
+      if (n <= 0) return '0';
+      return Number.isInteger(n) ? String(n) : n.toFixed(1);
+    },
+
+    /** 播控首页底部设备体检精简摘要（补充电态并统一 ℃），避免窄屏末尾截断 */
     healthSummaryLine() {
       const h = (this.status && this.status.health) || {};
       const pct = h.batteryPct || 0;
       const temp = Math.round(h.batteryTempC || 0);
       const free = h.freeStorageGb || 0;
+      const chg = h.charging ? ' · 充电中' : '';
       const cloud = this.hasExpiredCloudProvider() ? '网盘异常' : (h.openListAlive ? '网盘正常' : '网盘未启');
-      return '电量 ' + pct + '% · ' + temp + '°C · 剩 ' + free + 'GB · ' + cloud;
+      return '电量 ' + pct + '% · ' + temp + '℃' + chg + ' · 剩 ' + free + 'GB · ' + cloud;
     },
 
     hasDeviceSummary() {
@@ -2006,7 +2026,7 @@ function xuntingApp() {
       if (subnet) parts.push(subnet);
       const detail = parts.length ? ` (${parts.join(' / ')})` : '';
       switch (env) {
-        case 'HOME_WIFI': return '居家(WIFI)' + detail;
+        case 'HOME_WIFI': return '居家 Wi-Fi' + detail;
         case 'OUTSIDE_WIFI': return '外出 · 外部Wi-Fi' + detail;
         case 'CELLULAR': return '外出 · 移动网络';
         case 'WIFI_UNSET': return 'Wi-Fi · 未设居家' + detail;
@@ -2499,7 +2519,7 @@ function xuntingApp() {
         }
         if (this.slotEditOpen && !hasSlot(this.slotEditDraft.id)) {
           this.slotEditOpen = false;
-          this.toast('该时间槽已被远程删除');
+          this.toast('该时段已被远程删除');
         }
         if (this.planEditOpen && !d.plans.some((p) => Number(p.id) === Number(this.planEditPlanId))) {
           this.planEditOpen = false;
@@ -2769,7 +2789,7 @@ function xuntingApp() {
         ? Math.min(100, Math.max(10, Number(settings.headsetMaxVol) || 45))
         : 100;
       const current = isHeadset
-        ? Number(settings.scheduleHeadsetVol == null ? 60 : settings.scheduleHeadsetVol)
+        ? Number(settings.scheduleHeadsetVol == null ? 45 : settings.scheduleHeadsetVol)
         : Number(settings.speakerDefaultVol == null ? 50 : settings.speakerDefaultVol);
       const options = [];
       for (let v = 0; v <= max; v += 1) options.push({ value: v, label: v + '%' });
@@ -2893,7 +2913,7 @@ function xuntingApp() {
       const settings = (this.status && this.status.settings) || {};
       const max = isHeadset ? Math.min(100, Math.max(10, Number(settings.headsetMaxVol) || 45)) : 100;
       const cur = isHeadset
-        ? Number(settings.scheduleHeadsetVol == null ? 60 : settings.scheduleHeadsetVol)
+        ? Number(settings.scheduleHeadsetVol == null ? 45 : settings.scheduleHeadsetVol)
         : Number(settings.speakerDefaultVol == null ? 50 : settings.speakerDefaultVol);
       const next = Math.min(max, Math.max(10, Math.round(cur + Number(delta || 0))));
       if (isHeadset) return this.updateScheduleHeadsetVol(next);
@@ -2907,7 +2927,7 @@ function xuntingApp() {
     },
 
     playRingOffset() {
-      const C = 251.327;
+      const C = 246.615;
       const t = this.status && this.status.track;
       if (!t || !(Number(t.durMs) > 0)) return C;
       const ratio = Math.min(1, Math.max(0, Number(this.seekSliderValue()) || 0));
@@ -2915,7 +2935,7 @@ function xuntingApp() {
     },
 
     sleepTimerRingOffset() {
-      const C = 251.327;
+      const C = 246.615;
       if (!this.sleepTimerActive()) return C;
       if (this.status && this.status.sleepTimerStopAfterTrack) {
         const t = this.status.track;
@@ -3171,7 +3191,7 @@ function xuntingApp() {
         .filter((v) => Number.isFinite(v) && v >= 0.5 && v <= 2)
         .slice(0, 20)
         .map((v) => Math.round(v * 100) / 100);
-      const gapMs = Math.max(0, Math.min(600, Math.round(Number(gapSecText) || 0))) * 1000;
+      const gapMs = Math.round(Math.max(0, Math.min(600, Number(gapSecText) || 0)) * 1000);
       if (speeds.length === 0 && gapMs === 0) return null;
       const obj = {};
       if (speeds.length) obj.stepSpeeds = speeds;
@@ -3529,8 +3549,45 @@ function xuntingApp() {
       if (res) {
         this.newSlotLabel = '';
         this._schedulePostWriteFallback(baseRev);
-        this.toast('时间槽已添加');
+        this.toast('时段已添加');
       }
+    },
+
+    // ==================== 通用居中确认框 ====================
+
+    openConfirmDialog(opts) {
+      const cfg = opts || {};
+      this.confirmDialog = {
+        open: true,
+        title: cfg.title || '请确认',
+        message: cfg.message || '',
+        details: Array.isArray(cfg.details) ? cfg.details : [],
+        note: cfg.note || '',
+        confirmText: cfg.confirmText || '确认',
+        cancelText: cfg.cancelText || '取消',
+        danger: cfg.danger !== false,
+        onConfirm: typeof cfg.onConfirm === 'function' ? cfg.onConfirm : null
+      };
+    },
+
+    closeConfirmDialog() {
+      this.confirmDialog = {
+        open: false,
+        title: '',
+        message: '',
+        details: [],
+        note: '',
+        confirmText: '确认',
+        cancelText: '取消',
+        danger: true,
+        onConfirm: null
+      };
+    },
+
+    async submitConfirmDialog() {
+      const fn = this.confirmDialog && this.confirmDialog.onConfirm;
+      this.closeConfirmDialog();
+      if (typeof fn === 'function') await fn();
     },
 
     // ==================== 时间槽：时/分双轮盘 ====================
@@ -3641,7 +3698,7 @@ function xuntingApp() {
           return;
         }
         this._schedulePostWriteFallback(baseRev);
-        this.toast(enabled ? '时间槽已启用' : '时间槽已停用');
+        this.toast(enabled ? '时段已启用' : '时段已停用');
       } finally {
         this.pending[key] = false;
       }
@@ -3706,7 +3763,7 @@ function xuntingApp() {
         if (this.lastCmdError) return;
         this.slotEditOpen = false;
         this._schedulePostWriteFallback(baseRev);
-        this.toast('时间槽已更新');
+        this.toast('时段已更新');
       } finally {
         this.pending.saveSlot = false;
       }
@@ -3715,17 +3772,24 @@ function xuntingApp() {
     async deleteSlot(slot) {
       const key = 'deleteSlot_' + slot.id;
       if (this.pending[key]) return;
-      if (!confirm('删除时间槽 ' + slot.startTime + ' 及其步骤？')) return;
-      this.pending[key] = true;
-      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
-      try {
-        await this.cmd('DELETE_SLOT', { slotId: slot.id });
-        if (this.lastCmdError) return;
-        this._schedulePostWriteFallback(baseRev);
-        this.toast('时间槽已删除');
-      } finally {
-        this.pending[key] = false;
-      }
+      this.openConfirmDialog({
+        title: '删除时段',
+        message: '确认删除时段 ' + slot.startTime + ' 及其全部步骤？删除后不可恢复。',
+        confirmText: '删除',
+        danger: true,
+        onConfirm: async () => {
+          this.pending[key] = true;
+          const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
+          try {
+            await this.cmd('DELETE_SLOT', { slotId: slot.id });
+            if (this.lastCmdError) return;
+            this._schedulePostWriteFallback(baseRev);
+            this.toast('时段已删除');
+          } finally {
+            this.pending[key] = false;
+          }
+        }
+      });
     },
 
     copySlot(slot) { this.copySlotTarget = slot; },
@@ -3736,17 +3800,29 @@ function xuntingApp() {
       const conflict = (this.scheduleState.slots || []).some(
         (s) => s.mode === mode && s.startTime === slot.startTime
       );
-      if (conflict && !confirm('目标模式已有 ' + slot.startTime + ' 时段，是否覆盖？')) return;
-      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
-      this.copySlotTarget = null;
-      await this.cmd('COPY_SLOT', {
-        slotId: slot.id,
-        targetMode: mode,
-        overwrite: conflict
-      });
-      if (this.lastCmdError) return;
-      this._schedulePostWriteFallback(baseRev);
-      this.toast('已复制到 ' + this.modeLabel(mode));
+      const runCopy = async () => {
+        const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
+        this.copySlotTarget = null;
+        await this.cmd('COPY_SLOT', {
+          slotId: slot.id,
+          targetMode: mode,
+          overwrite: conflict
+        });
+        if (this.lastCmdError) return;
+        this._schedulePostWriteFallback(baseRev);
+        this.toast('已复制到 ' + this.modeLabel(mode));
+      };
+      if (conflict) {
+        this.openConfirmDialog({
+          title: '覆盖目标时段',
+          message: '目标模式「' + this.modeLabel(mode) + '」已有 ' + slot.startTime + ' 时段，确认覆盖？',
+          confirmText: '覆盖',
+          danger: true,
+          onConfirm: runCopy
+        });
+        return;
+      }
+      await runCopy();
     },
 
     scheduleModeList() {
@@ -3929,10 +4005,10 @@ function xuntingApp() {
     clearModeConfirmText() {
       const mode = this.clearModeTargetMode || this.schedMode;
       const slots = this.slotsOfMode(mode);
-      if (!slots.length) return '「' + this.modeLabel(mode) + '」当前没有时间槽。';
+      if (!slots.length) return '「' + this.modeLabel(mode) + '」当前没有时段。';
       const steps = slots.reduce((n, s) => n + ((s.steps || []).length), 0);
       return '确认清空「' + this.modeLabel(mode) + '」的全部 ' + slots.length +
-        ' 个时间槽（共 ' + steps + ' 个步骤）？清空后不可恢复。';
+        ' 个时段（共 ' + steps + ' 个步骤）？清空后不可恢复。';
     },
 
     async confirmClearMode() {
@@ -3955,8 +4031,8 @@ function xuntingApp() {
         this.clearModeOpen = false;
         this._schedulePostWriteFallback(baseRev);
         this.toast(deleted > 0
-          ? ('已清空' + this.modeLabel(mode) + '：删除 ' + deleted + ' 个时间槽')
-          : (this.modeLabel(mode) + '没有时间槽'));
+          ? ('已清空' + this.modeLabel(mode) + '：删除 ' + deleted + ' 个时段')
+          : (this.modeLabel(mode) + '没有时段'));
       } finally {
         this.pending.clearMode = false;
       }
@@ -3975,7 +4051,7 @@ function xuntingApp() {
     batchDeleteConfirmText() {
       const selected = this.selectedSlotsInSelectionMode();
       const steps = selected.reduce((n, s) => n + ((s.steps || []).length), 0);
-      return '确认删除已选的 ' + selected.length + ' 个时间槽（共 ' + steps + ' 个步骤）？删除后不可恢复。';
+      return '确认删除已选的 ' + selected.length + ' 个时段（共 ' + steps + ' 个步骤）？删除后不可恢复。';
     },
 
     async confirmBatchDeleteSlots() {
@@ -4000,7 +4076,7 @@ function xuntingApp() {
         this.batchDeleteOpen = false;
         this.exitSelectionMode();
         this._schedulePostWriteFallback(baseRev);
-        this.toast('已删除 ' + deleted + ' 个时间槽');
+        this.toast('已删除 ' + deleted + ' 个时段');
       } finally {
         this.pending.batchDelete = false;
       }
@@ -4183,7 +4259,7 @@ function xuntingApp() {
         const skippedSlots = res && res.skippedSlots != null ? Number(res.skippedSlots) : 0;
         const copiedSteps = res && res.copiedSteps != null ? Number(res.copiedSteps) : 0;
         const parts = [];
-        if (copiedSlots > 0) parts.push('复制 ' + copiedSlots + ' 个时间槽');
+        if (copiedSlots > 0) parts.push('复制 ' + copiedSlots + ' 个时段');
         if (replacedSlots > 0) parts.push('替换 ' + replacedSlots + ' 个');
         if (appendedSlots > 0) parts.push('追加 ' + appendedSlots + ' 个');
         if (skippedSlots > 0) parts.push('跳过 ' + skippedSlots + ' 个');
@@ -4307,7 +4383,7 @@ function xuntingApp() {
       const freshSlot = (this.scheduleState.slots || []).find((s) => Number(s.id) === Number(slotId));
       const step = freshSlot && (freshSlot.steps || []).find((st) => Number(st.id) === stepId);
       if (step) this.openStepEditor(step, slotId);
-      this.toast('已新建计划并添加到当前时间槽');
+      this.toast('已新建计划并添加到当前时段');
     },
 
     addStep(slot) {
@@ -4383,7 +4459,7 @@ function xuntingApp() {
         speed: step.speed == null ? 1 : Number(step.speed),
         enabled: step.enabled !== false,
         stepSpeedsText: params.stepSpeeds.length ? params.stepSpeeds.join(', ') : '',
-        gapMsText: params.gapMs > 0 ? String(Math.round(params.gapMs / 1000)) : '',
+        gapMsText: params.gapMs > 0 ? String(Number((params.gapMs / 1000).toFixed(1))) : '',
         roleIds: this.validRolesForIds(step.roleIds).map((r) => String(r.id)),
         roleIdsTouched: false
       };
@@ -4430,7 +4506,7 @@ function xuntingApp() {
       const isDuration = this.isDurationStop(type);
       const isCreate = !Number(d.id) || Number(d.id) <= 0;
       if (!Number.isFinite(Number(d.slotId)) || Number(d.slotId) <= 0) {
-        this.toast('时间槽信息缺失，请刷新后重试');
+        this.toast('时段信息缺失，请刷新后重试');
         return;
       }
       if (!Number.isFinite(Number(d.planId)) || Number(d.planId) <= 0) {
@@ -4496,17 +4572,24 @@ function xuntingApp() {
     async deleteStep(step) {
       const key = 'deleteStep_' + step.id;
       if (this.pending[key]) return;
-      if (!confirm('删除步骤「' + this.planName(step.planId) + '」？')) return;
-      this.pending[key] = true;
-      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
-      try {
-        await this.cmd('DELETE_STEP', { stepId: step.id });
-        if (this.lastCmdError) return;
-        this._schedulePostWriteFallback(baseRev);
-        this.toast('步骤已删除');
-      } finally {
-        this.pending[key] = false;
-      }
+      this.openConfirmDialog({
+        title: '删除播放步骤',
+        message: '确认删除步骤「' + this.planName(step.planId) + '」？此操作不可恢复。',
+        confirmText: '删除',
+        danger: true,
+        onConfirm: async () => {
+          this.pending[key] = true;
+          const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
+          try {
+            await this.cmd('DELETE_STEP', { stepId: step.id });
+            if (this.lastCmdError) return;
+            this._schedulePostWriteFallback(baseRev);
+            this.toast('步骤已删除');
+          } finally {
+            this.pending[key] = false;
+          }
+        }
+      });
     },
 
     async moveStep(step, up) {
@@ -4666,12 +4749,19 @@ function xuntingApp() {
     },
 
     async resetEbbinghausProgress(p) {
-      if (!confirm('重置学习进度将清零学习日、游标、断点，并清空该计划的艾宾浩斯复习历史。确定继续？')) return;
-      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
-      await this.cmd('RESET_EBBINGHAUS_PROGRESS', { planId: p.id });
-      if (this.lastCmdError) return;
-      this._schedulePostWriteFallback(baseRev);
-      this.toast('已重置学习进度');
+      this.openConfirmDialog({
+        title: '重置学习进度',
+        message: '将清零学习日、起始集数与断点，并清空该计划的艾宾浩斯复习历史。此操作不可撤销。',
+        confirmText: '重置',
+        danger: true,
+        onConfirm: async () => {
+          const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
+          await this.cmd('RESET_EBBINGHAUS_PROGRESS', { planId: p.id });
+          if (this.lastCmdError) return;
+          this._schedulePostWriteFallback(baseRev);
+          this.toast('已重置学习进度');
+        }
+      });
     },
 
     planRefSlotTimes(p) {
@@ -4686,21 +4776,28 @@ function xuntingApp() {
       if (this.pending[key]) return;
       const refs = this.planRefSlotTimes(p);
       const msg = refs.length
-        ? '该计划已被 ' + refs.join('、') + ' 的时间槽引用，删除会同时移除这些时间槽里的播放步骤。确定删除「' + p.name + '」？'
+        ? '该计划已被 ' + refs.join('、') + ' 的时段引用，删除会同时移除这些时段里的播放步骤。确定删除「' + p.name + '」？'
         : '删除计划「' + p.name + '」？此操作不可恢复。';
-      if (!confirm(msg)) return;
-      this.pending[key] = true;
-      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
-      try {
-        await this.cmd('DELETE_PLAN', { planId: p.id });
-        if (this.lastCmdError) return;
-        if (this.focusPlanId === Number(p.id)) this.focusPlanId = null;
-        if (this.planEditPlanId === Number(p.id)) this.closePlanEditor();
-        this._schedulePostWriteFallback(baseRev);
-        this.toast('已删除计划');
-      } finally {
-        this.pending[key] = false;
-      }
+      this.openConfirmDialog({
+        title: '删除共享计划',
+        message: msg,
+        confirmText: '删除',
+        danger: true,
+        onConfirm: async () => {
+          this.pending[key] = true;
+          const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
+          try {
+            await this.cmd('DELETE_PLAN', { planId: p.id });
+            if (this.lastCmdError) return;
+            if (this.focusPlanId === Number(p.id)) this.focusPlanId = null;
+            if (this.planEditPlanId === Number(p.id)) this.closePlanEditor();
+            this._schedulePostWriteFallback(baseRev);
+            this.toast('已删除计划');
+          } finally {
+            this.pending[key] = false;
+          }
+        }
+      });
     },
 
     async startSlot(slot) {
@@ -4742,13 +4839,25 @@ function xuntingApp() {
     openPlanSourcePicker(p, stepId) {
       if (!p) return;
       const step = Number(stepId) || 0;
-      if (!step && !confirm('将影响所有引用该计划的时间槽，确定更换目录？')) return;
-      this.planSourceChangePlanId = Number(p.id);
-      this.planSourceChangeStepId = step;
-      this.addStepForSlotId = 0;
-      this.planFolderParentId = null;
-      this.planCloudMode = false;
-      this.planFolderPickerOpen = true;
+      const openPicker = () => {
+        this.planSourceChangePlanId = Number(p.id);
+        this.planSourceChangeStepId = step;
+        this.addStepForSlotId = 0;
+        this.planFolderParentId = null;
+        this.planCloudMode = false;
+        this.planFolderPickerOpen = true;
+      };
+      if (!step) {
+        this.openConfirmDialog({
+          title: '更换计划目录',
+          message: '更换目录将影响所有引用该计划的时段，并重置进度与内容选择。确定继续？',
+          confirmText: '确定更换',
+          danger: false,
+          onConfirm: openPicker
+        });
+        return;
+      }
+      openPicker();
     },
 
     closePlanFolderPicker() {
@@ -4868,7 +4977,7 @@ function xuntingApp() {
           source: 'NETDISK'
         });
         if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
-        this.toast(stepId ? '已更换当前步骤目录，其他时间槽不受影响' : '已更换目录，进度与内容选择已重置');
+        this.toast(stepId ? '已更换当前步骤目录，其他时段不受影响' : '已更换目录，进度与内容选择已重置');
         return;
       }
       const planName = synced.folderName || name;
@@ -4945,7 +5054,7 @@ function xuntingApp() {
           source: f.source || 'LOCAL'
         });
         if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
-        this.toast(stepId ? '已更换当前步骤目录，其他时间槽不受影响' : '已更换目录，进度与内容选择已重置');
+        this.toast(stepId ? '已更换当前步骤目录，其他时段不受影响' : '已更换目录，进度与内容选择已重置');
         return;
       }
       const attachSlotId = Number(this.addStepForSlotId) || 0;
@@ -4977,7 +5086,16 @@ function xuntingApp() {
     // ==================== Tab 1: 播控台 ====================
 
     isGloballyPaused() {
-      return !!((this.scheduleState.control || {}).isPaused);
+      const ctrl = (this.scheduleState && this.scheduleState.control) || {};
+      const nowSec = Math.floor(Date.now() / 1000);
+      if (ctrl.isPaused) {
+        const until = Number(ctrl.pausedUntilEpochSec || 0);
+        return until <= 0 || until > nowSec;
+      }
+      // 兼容尚未拉取排课快照时仅依赖 status.globalPausedUntil 的场景
+      const statusUntil = Number((this.status && this.status.globalPausedUntil) || 0);
+      const statusUntilSec = statusUntil > 1e12 ? Math.floor(statusUntil / 1000) : statusUntil;
+      return statusUntilSec > nowSec;
     },
 
     async toggleGlobalPause() {
@@ -4985,16 +5103,31 @@ function xuntingApp() {
       this.pending.globalPause = true;
       const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       const ctrl = this.scheduleState.control || (this.scheduleState.control = {});
-      const paused = !!ctrl.isPaused;
-      ctrl.isPaused = !paused;
+      const prevPaused = !!ctrl.isPaused;
+      const prevUntil = ctrl.pausedUntilEpochSec || null;
+      const currentlyPaused = this.isGloballyPaused();
+      let payload;
+      if (currentlyPaused) {
+        payload = { isPaused: false, pausedUntilEpochSec: null };
+        ctrl.isPaused = false;
+        ctrl.pausedUntilEpochSec = null;
+      } else {
+        const end = new Date();
+        end.setHours(23, 59, 59, 0);
+        const endOfToday = Math.floor(end.getTime() / 1000);
+        payload = { isPaused: true, pausedUntilEpochSec: endOfToday };
+        ctrl.isPaused = true;
+        ctrl.pausedUntilEpochSec = endOfToday;
+      }
       try {
-        await this.cmd('SET_SCHEDULE_PAUSED', { isPaused: !paused });
+        await this.cmd('SET_SCHEDULE_PAUSED', payload);
         if (this.lastCmdError) {
-          ctrl.isPaused = paused;
+          ctrl.isPaused = prevPaused;
+          ctrl.pausedUntilEpochSec = prevUntil;
           return;
         }
         this._schedulePostWriteFallback(baseRev);
-        this.toast(paused ? '已恢复排课' : '已暂停排课');
+        this.toast(currentlyPaused ? '已恢复排课' : '今日排课已暂停，明早自动恢复');
       } finally {
         this.pending.globalPause = false;
       }
@@ -5263,6 +5396,7 @@ function xuntingApp() {
     clearQueueConfirmOpen: false,
     sleepTimerOpen: false,
     sleepTimerCustom: 30,
+    sleepTimerPresetMin: null,
     nowMs: Date.now(),
     clockMinuteTick: Date.now(),
     // 进度条拖动中的本地比例（null 表示跟随设备状态）
@@ -5382,7 +5516,10 @@ function xuntingApp() {
     },
 
     sleepTimerActive() {
-      return Number(this.status.sleepTimerEndAtMs || 0) > 0 || !!this.status.sleepTimerStopAfterTrack;
+      const end = Number(this.status.sleepTimerEndAtMs || 0);
+      const active = end > 0 || !!this.status.sleepTimerStopAfterTrack;
+      if (!active && this.sleepTimerPresetMin !== null) this.sleepTimerPresetMin = null;
+      return active;
     },
 
     sleepTimerText() {
@@ -5469,11 +5606,12 @@ function xuntingApp() {
       const m = Math.max(1, Math.round(Number(minutes) || 0));
       await this.cmd('SET_SLEEP_TIMER', { minutes: m });
       if (this.lastCmdError) return;
+      this.sleepTimerPresetMin = m;
       this.sleepTimerOpen = false;
       this.toast('已开始定时：' + m + ' 分钟后停止');
     },
 
-    /** 自定义定时分钟数：复用上下滚动轮盘选择器 */
+    /** 自定义定时分钟数：复用上下滚动轮盘选择器并直接启动定时 */
     openSleepTimerWheel() {
       const options = [];
       for (let m = 1; m <= 180; m++) options.push({ value: m, label: m + ' 分钟' });
@@ -5482,7 +5620,11 @@ function xuntingApp() {
       this.wheelTitle = '定时停止（分钟）';
       this.wheelOptions = options;
       this.wheelSelectedIdx = initIdx;
-      this.wheelOnConfirm = (val) => { this.sleepTimerCustom = Number(val); };
+      this.wheelOnConfirm = async (val) => {
+        const m = Number(val);
+        this.sleepTimerCustom = m;
+        await this.startSleepTimer(m);
+      };
       this.wheelOpen = true;
       this.$nextTick(() => {
         if (this.$refs.wheelScroller) this.$refs.wheelScroller.scrollTop = initIdx * 44;
@@ -5492,6 +5634,7 @@ function xuntingApp() {
     async startSleepTimerFinishTrack() {
       await this.cmd('SET_SLEEP_TIMER_FINISH_TRACK');
       if (this.lastCmdError) return;
+      this.sleepTimerPresetMin = null;
       this.sleepTimerOpen = false;
       this.toast('已设置：播完当前这首后停止');
     },
@@ -5499,6 +5642,7 @@ function xuntingApp() {
     async cancelSleepTimer() {
       await this.cmd('CANCEL_SLEEP_TIMER', {});
       if (this.lastCmdError) return;
+      this.sleepTimerPresetMin = null;
       this.toast('已取消定时停止');
     },
 
@@ -5726,7 +5870,7 @@ async addCurrentCloudDirToNewSchedule() {
         name: name
       });
       if (created) {
-        this.toast('已创建计划，请到「播放计划」添加时间槽');
+        this.toast('已创建计划，请到「播放计划」添加时段');
         this.tab = 'schedules';
         this.persistActiveTab();
         try { window.scrollTo(0, 0); } catch (_) {}
@@ -6661,7 +6805,7 @@ onWheelScroll(e) {
     async createLibraryPlan(payload) {
       const res = await this.cmd('CREATE_PLAN', payload);
       if (res && res.planId) {
-        this.toast(`已创建计划「${payload.name || ''}」，请到「播放计划」添加时间槽`);
+        this.toast(`已创建计划「${payload.name || ''}」，请到「播放计划」添加时段`);
       }
     },
 
@@ -8220,21 +8364,28 @@ onWheelScroll(e) {
     },
 
     clearPairingConfig() {
-      if (!confirm('确定清除当前浏览器的配对密钥与配置吗？清除后需重新扫码配对。')) return;
-      this.resetBatchSelectionState();
-      this.invalidateDirCache('all');
-      this._clearRemoteTimeoutWatch();
-      if (this.transport) this.transport.disconnect();
-      this.transport = null;
-      window.XuntingTransport.clearConfig();
-      this.pairForm = { v: 2, m: 'pool', d: '', k: '', lan: this.savedLanUrl || '', pub: this.savedRemoteUrl || window.XuntingTransport.DEFAULT_REMOTE_URL || '', wss: '', u: '', p: '', pin: '', rev: '' };
-      this.localAuthenticated = false;
-      this.localAuthError = '';
-      this.deviceOnline = false;
-      this.connPhase = 'offline';
-      this.connText = '已清除配对';
-      this.pairingFormExpanded = true;
-      this.toast('已清除配对信息');
+      this.openConfirmDialog({
+        title: '清除配对信息',
+        message: '确定清除当前浏览器的配对密钥与配置吗？清除后需重新扫码配对。',
+        confirmText: '确认清除',
+        danger: true,
+        onConfirm: () => {
+          this.resetBatchSelectionState();
+          this.invalidateDirCache('all');
+          this._clearRemoteTimeoutWatch();
+          if (this.transport) this.transport.disconnect();
+          this.transport = null;
+          window.XuntingTransport.clearConfig();
+          this.pairForm = { v: 2, m: 'pool', d: '', k: '', lan: this.savedLanUrl || '', pub: this.savedRemoteUrl || window.XuntingTransport.DEFAULT_REMOTE_URL || '', wss: '', u: '', p: '', pin: '', rev: '' };
+          this.localAuthenticated = false;
+          this.localAuthError = '';
+          this.deviceOnline = false;
+          this.connPhase = 'offline';
+          this.connText = '已清除配对';
+          this.pairingFormExpanded = true;
+          this.toast('已清除配对信息');
+        }
+      });
     },
 
     applyPairingJsonText() {

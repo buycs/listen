@@ -23,10 +23,10 @@ const css = fs.readFileSync(path.join(webRoot, 'css/style.css'), 'utf8');
 const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 
-// 0. 版本号三处同步 v233
-assert.ok(html.includes('css/style.css?v=233') && html.includes('js/app.js?v=233'));
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v233'"));
-assert.ok(appSource.includes("webShellVersion: 'v233'"));
+// 0. 版本号三处同步 v234
+assert.ok(html.includes('css/style.css?v=234') && html.includes('js/app.js?v=234'));
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v234'"));
+assert.ok(appSource.includes("webShellVersion: 'v234'"));
 
 // 1. 计划 Hero 音量胶囊补齐耳机图标与文字
 assert.ok(html.includes('<symbol id="i-headphones" viewBox="0 0 24 24">'), '缺少 #i-headphones SVG 图标');
@@ -49,11 +49,17 @@ assert.ok(css.includes('.sec-h-acts') && css.includes('gap: 6px;'), '小标题�
 assert.ok(css.includes('.mode-more-btn { width: 34px; height: 34px;'), '模式 ··· 按钮宽度应为 34px');
 assert.ok(html.includes('style="width:34px;height:34px" x-show="!selectionMode"\n                          @click.stop="openSchedSlotMenu(slot)"') || html.includes('width:34px;height:34px" x-show="!selectionMode"'), '时间槽 ··· 按钮应统一为 34px 宽度');
 
-// 4. 时间线节点呼吸断触 + is-next 高亮
+// 4. 时间线节点呼吸断触 + is-next 高亮 + v234 右侧留白与层级防遮挡
+assert.ok(css.includes('.slot::before { content: ""; position: absolute; left: 69px;'), '.slot::before 竖线应对齐 54px 时间列与 12px 圆圈中心');
+assert.ok(css.includes('.s-body { position: relative; padding-left: 25px;'), '.s-body 左侧内边距应为 25px（节点右侧净空 13px）');
 assert.ok(css.includes('z-index: 1;'), '.s-body::before 必须带 z-index: 1');
-assert.ok(css.includes('box-shadow: inset 0 0 0 2.5px var(--accent), 0 0 0 4px var(--bg);'), '.s-body::before 应叠加 4px var(--bg) 留白');
-assert.ok(css.includes('.slot.off .s-body::before { box-shadow: inset 0 0 0 2.5px var(--offline), 0 0 0 4px var(--bg); }'), '.slot.off 节点应叠加 4px var(--bg)');
-assert.ok(css.includes('.slot.is-next .s-body::before { box-shadow: inset 0 0 0 2.5px var(--accent), 0 0 0 3.5px var(--accent-soft), 0 0 0 6.5px var(--bg); }'), '.slot.is-next 节点应有呼吸高亮');
+assert.ok(css.includes('pointer-events: none;'), '.s-body::before 应禁止拦截点击');
+assert.ok(css.includes('box-shadow: inset 0 0 0 2.5px var(--accent), 0 0 0 3.5px var(--bg);'), '.s-body::before 应叠加 3.5px var(--bg) 留白');
+assert.ok(css.includes('.slot.off .s-body::before { box-shadow: inset 0 0 0 2.5px var(--offline), 0 0 0 3.5px var(--bg); }'), '.slot.off 节点应叠加 3.5px var(--bg)');
+assert.ok(css.includes('.slot.is-next .s-body::before { box-shadow: inset 0 0 0 2.5px var(--accent), 0 0 0 3px var(--accent-soft), 0 0 0 5px var(--bg); }'), '.slot.is-next 节点应有收紧后的呼吸高亮');
+assert.ok(css.includes('.s-head { position: relative; z-index: 2;'), '.s-head 必须在光晕层之上');
+assert.ok(css.includes('.s-meta { position: relative; z-index: 2;'), '.s-meta 必须在光晕层之上');
+assert.ok(css.includes('.steps {\n  position: relative;\n  z-index: 2;') || css.includes('.steps {\r\n  position: relative;\r\n  z-index: 2;'), '.steps 卡片必须在光晕层之上');
 assert.ok(html.includes("isNextSlot(slot) ? 'is-next' : ''"), '时间槽应绑定 is-next');
 
 // 5. 资源库移除 .lib-sync-strip，改右上角旋转图标

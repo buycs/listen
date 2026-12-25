@@ -1217,7 +1217,7 @@ private fun LedgerRecordRoleSheet(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "可多选孩子共同收听；全部不选表示未指定角色。",
+                text = "可多选孩子共同收听；不选则不区分角色。",
                 fontSize = 12.5.sp,
                 color = extended.ink3
             )

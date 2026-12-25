@@ -172,9 +172,9 @@ fun ClearModeConfirmDialog(
     ) {
         Text(
             text = if (slotCount > 0) {
-                "确认清空「$modeLabel」的全部 $slotCount 个时间槽（共 $stepCount 个步骤）？清空后不可恢复。"
+                "确认清空「$modeLabel」的全部 $slotCount 个时段（共 $stepCount 个步骤）？清空后不可恢复。"
             } else {
-                "「$modeLabel」当前没有时间槽。"
+                "「$modeLabel」当前没有时段。"
             },
             style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant
@@ -182,7 +182,7 @@ fun ClearModeConfirmDialog(
     }
 }
 
-/** 批量删除已选时间槽二次确认（HearthDialog 饱满实心按钮） */
+/** 批量删除已选时段二次确认（HearthDialog 饱满实心按钮） */
 @Composable
 fun BatchDeleteSlotsConfirmDialog(
     selectedCount: Int,
@@ -192,7 +192,7 @@ fun BatchDeleteSlotsConfirmDialog(
 ) {
     val colors = MaterialTheme.colorScheme
     HearthDialog(
-        title = "批量删除时间槽",
+        title = "批量删除时段",
         onDismissRequest = onDismiss,
         confirmLabel = "删除",
         dismissLabel = "取消",
@@ -201,7 +201,7 @@ fun BatchDeleteSlotsConfirmDialog(
         onConfirm = onConfirm
     ) {
         Text(
-            text = "确认删除已选的 $selectedCount 个时间槽（共 $stepCount 个步骤）？删除后不可恢复。",
+            text = "确认删除已选的 $selectedCount 个时段（共 $stepCount 个步骤）？删除后不可恢复。",
             style = MaterialTheme.typography.bodyMedium,
             color = colors.onSurfaceVariant
         )
@@ -445,10 +445,10 @@ fun UnifiedCopySlotsDialog(
                 }
             }
 
-            // 3. 要复制的时间槽
+            // 3. 要复制的时段
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "要复制的时间槽",
+                    text = "要复制的时段",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 0.5.sp,
@@ -464,7 +464,7 @@ fun UnifiedCopySlotsDialog(
                 )
                 if (sourceSlots.isEmpty()) {
                     Text(
-                        text = "源模式暂无可复制时间槽",
+                        text = "源模式暂无可复制时段",
                         fontSize = 12.5.sp,
                         color = extended.ink3
                     )

@@ -73,6 +73,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
@@ -98,6 +100,9 @@ import com.xunting.media.AudioOutputState
 import com.xunting.media.AudioOutputType
 import com.xunting.media.PlaybackUiState
 import com.xunting.media.QueueItemUi
+import com.xunting.remote.ConnectionNodeLabels
+import com.xunting.remote.DeviceEnv
+import com.xunting.remote.MqttConnPhase
 import com.xunting.sync.CloudAuthAlertItem
 import com.xunting.ui.theme.LocalHearthColors
 import com.xunting.ui.theme.XuntingDimens
@@ -132,6 +137,7 @@ fun HomeScreen(
     onOpenSchedules: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     onNavigateToAudioSettings: () -> Unit = {},
+    onNavigateToRemoteSettings: () -> Unit = {},
     onOpenLedger: () -> Unit = {},
     onOpenRoleLedger: (ChildRole) -> Unit = {}
 ) {
@@ -140,6 +146,8 @@ fun HomeScreen(
     val todaySec by viewModel.todayListenSeconds.collectAsState()
     val todayRoleMinutes by viewModel.todayRoleMinutes.collectAsState()
     val localWebState by viewModel.localWebState.collectAsState()
+    val mqttState by viewModel.mqttState.collectAsState()
+    val deviceEnv by viewModel.deviceEnvironment.collectAsState()
     val scheduleUi by viewModel.scheduleUi.collectAsState()
     val keepAliveStatus by viewModel.keepAliveStatus.collectAsState()
     val cloudAuthAlerts by viewModel.cloudAuthAlerts.collectAsState()
@@ -259,16 +267,47 @@ fun HomeScreen(
             .fillMaxSize()
             .background(colors.background)
     ) {
-        // 1. 固定不透明顶栏（排法 B）：品牌徽标 + 第一行「拾级伴听 ● 状态」+ 第二行「让熏听自然发生」+ 局域网胶囊（条件） + 日夜切换
+        // 1. 固定不透明顶栏：品牌徽标 + 第一行「拾级伴听 ● 状态」+ 第二行「日计不足，岁计有余」+ 右侧三件套（公网短胶囊 + 纯 Wi-Fi 图标 + 月亮）
+        val publicNodeLabel = ConnectionNodeLabels.publicNodeChipLabel(
+            mqttMode = settings.mqttMode,
+            activeNodeId = mqttState.activeNodeId,
+            remoteEnabled = settings.remoteEnabled,
+            phase = mqttState.phase
+        )
+        val publicNodeDotColor = when {
+            !settings.remoteEnabled -> extended.offline
+            mqttState.phase == MqttConnPhase.CONNECTED -> colors.primary
+            mqttState.phase == MqttConnPhase.CONNECTING || mqttState.phase == MqttConnPhase.RECONNECTING -> colors.tertiary
+            mqttState.phase == MqttConnPhase.AUTH_FAILED || mqttState.phase == MqttConnPhase.ERROR -> colors.error
+            else -> extended.offline
+        }
+        val lanUrl = localWebState.url.takeIf { localWebState.running && it.isNotBlank() }
+        val wifiOnline = deviceEnv.env in setOf(
+            DeviceEnv.HOME_WIFI,
+            DeviceEnv.OUTSIDE_WIFI,
+            DeviceEnv.WIFI_UNSET
+        ) || !lanUrl.isNullOrBlank()
         HomeBrandTopBar(
             statusSubtitle = statusSubtitle,
             statusDotColor = statusDotColor,
+            publicNodeLabel = publicNodeLabel,
+            publicNodeDotColor = publicNodeDotColor,
+            wifiOnline = wifiOnline,
             isDarkTheme = isDarkTheme,
             onToggleTheme = onToggleTheme,
-            lanUrl = localWebState.url.takeIf { localWebState.running && !settings.hideLocalWebOnHome && it.isNotBlank() },
-            onCopyLanUrl = { url ->
-                clipboard.setText(AnnotatedString(url))
-                viewModel.showToast("已复制局域网地址：$url")
+            onClickPublicNode = onNavigateToRemoteSettings,
+            onClickWifi = {
+                if (!lanUrl.isNullOrBlank()) {
+                    clipboard.setText(AnnotatedString(lanUrl))
+                    viewModel.showToast("已复制局域网地址：$lanUrl")
+                } else if (wifiOnline) {
+                    viewModel.showToast(
+                        if (settings.localWebEnabled) "当前已连 Wi-Fi，正在获取局域网地址"
+                        else "当前已连 Wi-Fi（未开启局域网直连）"
+                    )
+                } else {
+                    viewModel.showToast("当前未连接 Wi-Fi（${deviceEnv.label}）")
+                }
             }
         )
 
@@ -391,7 +430,7 @@ fun HomeScreen(
 
                 // 9. 盲操提示
                 Text(
-                    text = "长按音量键或双击耳机线控，可回退 8 秒",
+                    text = "长按音量键或双击耳机线控，可回退 10 秒",
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = XuntingDimens.PageHorizontal)
@@ -423,6 +462,7 @@ fun HomeScreen(
         PlaylistSheet(
             queue = pb.queue,
             currentIndex = pb.queueIndex,
+            scheduleName = pb.activeScheduleName,
             onPlay = { viewModel.playQueueItem(it) },
             onClearQueue = { viewModel.clearPlaybackQueue() },
             onDismiss = { showPlaylist = false }
@@ -456,18 +496,22 @@ fun HomeScreen(
 }
 
 /**
- * 播控页专用品牌顶栏（排法 B，左右图标位置与样式 1:1 复刻 HearthTopBar）：
+ * 播控页专用品牌顶栏：
  * - 第一行：主标「拾级伴听」紧跟无框轻字排课状态（圆点 + 文本，单行不折行）
- * - 第二行：固定品牌口号「让熏听自然发生」
+ * - 第二行：固定品牌口号「日计不足，岁计有余」
+ * - 右侧三件套：公网节点短胶囊 + 纯 Wi-Fi 状态图标 + 月亮/太阳（日夜切换）图标
  */
 @Composable
 private fun HomeBrandTopBar(
     statusSubtitle: String,
     statusDotColor: Color,
+    publicNodeLabel: String,
+    publicNodeDotColor: Color,
+    wifiOnline: Boolean,
     isDarkTheme: Boolean,
     onToggleTheme: () -> Unit,
-    lanUrl: String?,
-    onCopyLanUrl: (String) -> Unit
+    onClickPublicNode: () -> Unit,
+    onClickWifi: () -> Unit
 ) {
     val extended = LocalHearthColors.current
     val colors = MaterialTheme.colorScheme
@@ -483,12 +527,12 @@ private fun HomeBrandTopBar(
                 .heightIn(min = 56.dp)
                 .padding(horizontal = XuntingDimens.PageHorizontal, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(32.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
                     .background(
                         Brush.linearGradient(
                             colors = listOf(colors.primary, extended.accentDeep)
@@ -500,7 +544,7 @@ private fun HomeBrandTopBar(
                     imageVector = HearthIcons.BrandMark,
                     contentDescription = null,
                     tint = colors.onPrimary,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(17.dp)
                 )
             }
 
@@ -510,12 +554,12 @@ private fun HomeBrandTopBar(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
                         text = AppBrandConfig.APP_DISPLAY_NAME,
-                        fontSize = 16.sp,
-                        lineHeight = 20.sp,
+                        fontSize = 15.5.sp,
+                        lineHeight = 19.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurface,
                         maxLines = 1,
@@ -535,8 +579,8 @@ private fun HomeBrandTopBar(
                             )
                             Text(
                                 text = statusSubtitle,
-                                fontSize = 11.5.sp,
-                                lineHeight = 15.sp,
+                                fontSize = 11.sp,
+                                lineHeight = 14.sp,
                                 color = colors.onSurfaceVariant,
                                 maxLines = 1,
                                 softWrap = false,
@@ -546,9 +590,9 @@ private fun HomeBrandTopBar(
                     }
                 }
                 Text(
-                    text = "让熏听自然发生",
-                    fontSize = 11.5.sp,
-                    lineHeight = 15.sp,
+                    text = "日计不足，岁计有余",
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
                     color = extended.ink3,
                     maxLines = 1,
                     softWrap = false,
@@ -556,33 +600,74 @@ private fun HomeBrandTopBar(
                 )
             }
 
-            if (!lanUrl.isNullOrBlank()) {
-                HearthChip(
-                    text = "局域网",
-                    icon = HearthIcons.Wifi,
-                    tone = HearthChipTone.Surface,
-                    height = 30.dp,
-                    horizontalPadding = 10.dp,
-                    fontSize = 11.5f,
-                    onClick = { onCopyLanUrl(lanUrl) }
-                )
-            }
-
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(colors.surface)
-                    .border(1.dp, extended.line, CircleShape)
-                    .clickable(onClick = onToggleTheme),
-                contentAlignment = Alignment.Center
+            // 右侧三件套：公网节点短胶囊 + 纯 Wi-Fi 状态图标 + 月亮/太阳图标
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
-                Icon(
-                    imageVector = if (isDarkTheme) HearthIcons.Sun else HearthIcons.Moon,
-                    contentDescription = if (isDarkTheme) "切换日间暖纸" else "切换夜间暖暗",
-                    tint = colors.onSurfaceVariant,
-                    modifier = Modifier.size(17.dp)
-                )
+                HearthCompactPill(
+                    height = 30.dp,
+                    shape = CircleShape,
+                    containerColor = colors.surface,
+                    borderColor = extended.line,
+                    horizontalPadding = 8.dp,
+                    contentGap = 4.dp,
+                    onClick = onClickPublicNode
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(publicNodeDotColor)
+                    )
+                    Text(
+                        text = publicNodeLabel,
+                        fontSize = 11.sp,
+                        lineHeight = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(colors.surface)
+                        .border(
+                            width = 1.dp,
+                            color = if (wifiOnline) colors.primary.copy(alpha = 0.28f) else extended.line,
+                            shape = CircleShape
+                        )
+                        .clickable(onClick = onClickWifi),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = HearthIcons.Wifi,
+                        contentDescription = if (wifiOnline) "Wi-Fi 已连接" else "Wi-Fi 未连接",
+                        tint = if (wifiOnline) colors.primary else extended.offline,
+                        modifier = Modifier.size(15.5.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(CircleShape)
+                        .background(colors.surface)
+                        .border(1.dp, extended.line, CircleShape)
+                        .clickable(onClick = onToggleTheme),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isDarkTheme) HearthIcons.Sun else HearthIcons.Moon,
+                        contentDescription = if (isDarkTheme) "切换日间暖纸" else "切换夜间暖暗",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(15.5.dp)
+                    )
+                }
             }
         }
     }
@@ -605,7 +690,8 @@ private fun HomeLanRemoteCard(
         cornerRadius = 16.dp,
         modifier = Modifier
             .padding(horizontal = XuntingDimens.PageHorizontal)
-            .padding(top = 18.dp)
+            .padding(top = 18.dp),
+        onClick = { onCopy(lanUrl) }
     ) {
         Row(
             modifier = Modifier
@@ -614,6 +700,11 @@ private fun HomeLanRemoteCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            SettingsIconBadge(
+                icon = HearthIcons.Wifi,
+                tone = SettingsBadgeTone.Accent,
+                size = 34.dp
+            )
             Column(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -637,14 +728,11 @@ private fun HomeLanRemoteCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            HearthPillButton(
-                text = "复制",
-                icon = HearthIcons.Copy,
+            SettingsCopyIconButton(
+                contentDescription = "复制局域网地址",
                 onClick = { onCopy(lanUrl) },
-                variant = HearthButtonVariant.Secondary,
-                height = 34.dp,
-                fontSize = 12.5f,
-                horizontalPadding = 12.dp
+                modifier = Modifier
+                    .background(colors.surfaceVariant, CircleShape)
             )
         }
     }
@@ -903,7 +991,24 @@ private fun HomePlayerDeckSection(
                     maxLines = 1,
                     softWrap = false
                 )
-                if (remainingMs != null) {
+                val abCenterText = when {
+                    pb.abLoop.active -> "A ${formatMs(pb.abLoop.aMs)} – B ${formatMs(pb.abLoop.bMs)}"
+                    pb.abLoop.aMs > 0L -> "已设 A 点 ${formatMs(pb.abLoop.aMs)}"
+                    else -> null
+                }
+                if (abCenterText != null) {
+                    Text(
+                        text = abCenterText,
+                        modifier = Modifier.align(Alignment.Center),
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.primary,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                } else if (remainingMs != null) {
                     Text(
                         text = "-${formatMs(remainingMs)}",
                         modifier = Modifier.align(Alignment.Center),
@@ -1073,12 +1178,18 @@ private fun HomeTransportDeckRow(
             contentAlignment = Alignment.Center
         ) {
             Canvas(modifier = Modifier.size(86.dp)) {
-                val strokePx = 2.5.dp.toPx()
+                val strokePx = 1.75.dp.toPx()
+                val ringDiameter = 78.5.dp.toPx()
+                val inset = (size.width - ringDiameter) / 2f
+                val arcTopLeft = Offset(inset, inset)
+                val arcSize = Size(ringDiameter, ringDiameter)
                 drawArc(
                     color = extended.lineStrong,
                     startAngle = -90f,
                     sweepAngle = 360f,
                     useCenter = false,
+                    topLeft = arcTopLeft,
+                    size = arcSize,
                     style = Stroke(width = strokePx, cap = StrokeCap.Round)
                 )
                 if (hasTrack && ringProgress > 0f) {
@@ -1087,6 +1198,8 @@ private fun HomeTransportDeckRow(
                         startAngle = -90f,
                         sweepAngle = 360f * ringProgress,
                         useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcSize,
                         style = Stroke(width = strokePx, cap = StrokeCap.Round)
                     )
                 }
@@ -1932,6 +2045,8 @@ private fun HomeNextSlotPreviewSection(
                 target = nextAt,
                 now = nowMinute
             )
+            val cachedReady = scheduleUi.nextSlotCachedReady?.takeIf { it.isNotBlank() }
+            val fullSummary = if (cachedReady != null) "$summaryText · 离线 $cachedReady" else summaryText
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1950,7 +2065,7 @@ private fun HomeNextSlotPreviewSection(
                     softWrap = false
                 )
                 Text(
-                    text = summaryText,
+                    text = fullSummary,
                     modifier = Modifier.weight(1f),
                     fontSize = 13.5.sp,
                     lineHeight = 20.sp,
@@ -1985,7 +2100,7 @@ private fun HomeNextSlotPreviewSection(
                 modifier = Modifier.weight(1f)
             )
             HearthSecondaryButton(
-                text = if (schedulePaused) "恢复排课" else "暂停排课",
+                text = if (schedulePaused) "恢复排课" else "暂停今日",
                 icon = if (schedulePaused) HearthIcons.PlayCircle else HearthIcons.PauseCircle,
                 onClick = onToggleSchedulePaused,
                 modifier = Modifier.weight(1f)
@@ -2373,6 +2488,7 @@ private fun SoundAndSpeedSheet(
 private fun PlaylistSheet(
     queue: List<QueueItemUi>,
     currentIndex: Int,
+    scheduleName: String?,
     onPlay: (Int) -> Unit,
     onClearQueue: () -> Unit,
     onDismiss: () -> Unit
@@ -2406,8 +2522,10 @@ private fun PlaylistSheet(
         )
     }
 
+    val queueSubtitle = "${scheduleName?.trim().takeUnless { it.isNullOrBlank() } ?: "当前队列"} · 共 ${queue.size} 首"
     HearthBottomSheet(
-        title = "播放列表（${queue.size}）",
+        title = "播放列表",
+        subtitle = queueSubtitle,
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         contentPadding = PaddingValues(horizontal = 12.dp),

@@ -206,7 +206,7 @@ internal fun KeepAliveSection(
         SettingsDivider(start = 15.dp)
         SettingsListRow(
             title = "机型设置指南",
-            desc = "ColorOS / MIUI / 鸿蒙保活必做三步",
+            desc = "ColorOS / OriginOS / 澎湃OS 等保活三步",
             onClick = { onShowInfo("机型保活必做三步", checklistBody) }
         )
         SettingsDivider(start = 15.dp)

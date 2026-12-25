@@ -305,6 +305,7 @@ class XuntingApplication : Application() {
                 .distinctUntilChanged()
                 .drop(1)
                 .collect {
+                    localFallbackServer.refreshLanUrl()
                     notifyRemoteChannels(pushSchedules = false)
                     // 网络从离线恢复为任意在线环境时触发低频主动巡检（30 分钟冷却内自动跳过）
                     if (deviceEnvironmentDetector.snapshot.value.env != DeviceEnv.OFFLINE) {

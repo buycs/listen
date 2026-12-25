@@ -626,9 +626,17 @@ class LocalFallbackServer(
         }
     }
 
+    /** 网络环境变化或应用回到前台时，按最新真实局域网 IP 刷新展示地址。 */
+    fun refreshLanUrl() {
+        if (serverEngine != null) {
+            refreshDisplayedUrl()
+        }
+    }
+
     private fun refreshDisplayedUrl() {
-        val ip = telemetryBuilder.getLocalWifiIpv4() ?: "127.0.0.1"
-        _state.value = LocalWebState(running = true, url = "http://$ip:$DEFAULT_PORT")
+        val ip = telemetryBuilder.getLocalWifiIpv4()
+        val url = if (!ip.isNullOrBlank()) "http://$ip:$DEFAULT_PORT" else ""
+        _state.value = LocalWebState(running = true, url = url)
     }
 
     private suspend fun serveWebAsset(call: io.ktor.server.application.ApplicationCall, rawPath: String) {

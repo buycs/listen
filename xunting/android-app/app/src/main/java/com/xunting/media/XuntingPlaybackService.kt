@@ -607,7 +607,7 @@ class XuntingPlaybackService : MediaSessionService() {
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
 
-        hardwareKeyHandler = HardwareKeyHandler(onRewindRepeat8s = { rewindByMs(8_000L) })
+        hardwareKeyHandler = HardwareKeyHandler(onRewindRepeat8s = { rewindByMs(10_000L) })
 
         audioEffects = AudioEffectController(
             context = this,

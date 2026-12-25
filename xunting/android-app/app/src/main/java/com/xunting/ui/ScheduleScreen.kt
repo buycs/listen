@@ -104,6 +104,7 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -1710,6 +1711,13 @@ private fun SchedulePlanLibrarySubpage(
                         if (plan.playMode == PlaybackMode.SLIDING_WINDOW ||
                             plan.playMode == PlaybackMode.SEQ_RESUME
                         ) {
+                            val totalTracks = ui.planTrackCounts[plan.id] ?: 0
+                            val canStepNext = totalTracks <= 0 || plan.cursorIndex + 1 < totalTracks
+                            val stepLabel = if (totalTracks > 0) {
+                                "${plan.cursorIndex + 1}/${totalTracks}集"
+                            } else {
+                                "${plan.cursorIndex + 1}集"
+                            }
                             Row(
                                 modifier = Modifier
                                     .clip(CircleShape)
@@ -1734,7 +1742,7 @@ private fun SchedulePlanLibrarySubpage(
                                     )
                                 }
                                 Text(
-                                    text = "${plan.cursorIndex + 1}集",
+                                    text = stepLabel,
                                     fontSize = 11.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     color = colors.onSurface,
@@ -1747,13 +1755,13 @@ private fun SchedulePlanLibrarySubpage(
                                     modifier = Modifier
                                         .size(26.dp)
                                         .clip(CircleShape)
-                                        .clickable { onAdvancePlanCursor(plan.id, 1) },
+                                        .clickable(enabled = canStepNext) { onAdvancePlanCursor(plan.id, 1) },
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = HearthIcons.ChevronRight,
                                         contentDescription = "下一集",
-                                        tint = colors.onSurface,
+                                        tint = if (canStepNext) colors.onSurface else extended.ink3.copy(alpha = 0.4f),
                                         modifier = Modifier.size(14.dp)
                                     )
                                 }
@@ -2180,7 +2188,7 @@ private fun ScheduleConfirmDialogs(
     resettingEbbinghausPlanId?.let { planId ->
         HearthConfirmDialog(
             title = "重置学习进度？",
-            message = "将清零学习日、游标与断点，并清空该计划的艾宾浩斯复习历史。此操作不可撤销。",
+            message = "将清零学习日、起始集数与断点，并清空该计划的艾宾浩斯复习历史。此操作不可撤销。",
             confirmLabel = "重置",
             dismissLabel = "取消",
             isDestructive = true,
@@ -2922,34 +2930,53 @@ private fun TimelineStepsCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     if (multiRoleEnabled) {
-                        HearthCompactPill(
-                            height = 24.dp,
-                            shape = CircleShape,
-                            containerColor = if (roleUnassigned) extended.amberSoft else colors.surfaceVariant,
-                            horizontalPadding = if (roleUnassigned) 7.dp else 6.dp,
-                            contentGap = 3.dp,
-                            onClick = {
-                                if (roleUnassigned) onEditStep(step) else onShowStepRoles(boundRoles)
-                            }
-                        ) {
-                            if (roleUnassigned) {
-                                Text(
-                                    text = "未标",
-                                    fontSize = 10.5.sp,
-                                    lineHeight = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.tertiary,
-                                    maxLines = 1,
-                                    softWrap = false
+                        if (!roleUnassigned && boundRoles.size == 1) {
+                            // 单角色固定等宽高正圆底托，避免胶囊包裹单颗色点被拉伸成竖椭圆
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(colors.surfaceVariant)
+                                    .clickable { onShowStepRoles(boundRoles) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(roleColorFromHex(boundRoles.first().colorHex))
                                 )
-                            } else {
-                                boundRoles.take(3).forEach { r ->
-                                    Box(
-                                        modifier = Modifier
-                                            .size(7.dp)
-                                            .clip(CircleShape)
-                                            .background(roleColorFromHex(r.colorHex))
+                            }
+                        } else {
+                            HearthCompactPill(
+                                height = 24.dp,
+                                shape = CircleShape,
+                                containerColor = if (roleUnassigned) extended.amberSoft else colors.surfaceVariant,
+                                horizontalPadding = if (roleUnassigned) 7.dp else 6.dp,
+                                contentGap = 3.dp,
+                                onClick = {
+                                    if (roleUnassigned) onEditStep(step) else onShowStepRoles(boundRoles)
+                                }
+                            ) {
+                                if (roleUnassigned) {
+                                    Text(
+                                        text = "未标",
+                                        fontSize = 10.5.sp,
+                                        lineHeight = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.tertiary,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
+                                } else {
+                                    boundRoles.take(3).forEach { r ->
+                                        Box(
+                                            modifier = Modifier
+                                                .size(7.dp)
+                                                .clip(CircleShape)
+                                                .background(roleColorFromHex(r.colorHex))
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -3599,7 +3626,7 @@ private fun StepParamsSheet(
     var speed by remember { mutableStateOf((step.speed ?: 1.0f).coerceIn(0.5f, 2.0f)) }
     var maxDuration by remember { mutableStateOf(step.maxDurationMin?.toString().orEmpty()) }
     var stepSpeedsText by remember { mutableStateOf(initialParams.stepSpeeds.joinToString(",")) }
-    var gapMsText by remember { mutableStateOf(initialParams.gapMs.coerceAtLeast(0L).toString()) }
+    var gapSecText by remember { mutableStateOf(formatGapMsToSecondsText(initialParams.gapMs)) }
     var selectedRoleIds by remember(step.id) {
         mutableStateOf(
             ChildRolePolicy.parseRoleIds(step.roleIdsJson)
@@ -3633,7 +3660,7 @@ private fun StepParamsSheet(
     val parsedSpeeds = remember(stepSpeedsText) {
         stepSpeedsText.split(',', '，').mapNotNull { it.trim().toFloatOrNull() }
     }
-    val gapMs = gapMsText.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+    val gapMs = parseGapSecondsTextToMs(gapSecText)
     val stepJson = remember { Json { encodeDefaults = false } }
     val paramsJson = remember(parsedSpeeds, gapMs) {
         if (parsedSpeeds.isEmpty() && gapMs == 0L) {
@@ -3713,7 +3740,7 @@ private fun StepParamsSheet(
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "结束条件（5 选 1 互斥）",
+                    text = "播放到什么时候停",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     color = extended.ink3
@@ -3790,7 +3817,7 @@ private fun StepParamsSheet(
             if (multiRoleEnabled && roles.isNotEmpty()) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text(
-                        text = "听众角色（可多选，不选表示未指定）",
+                        text = "听众角色（可多选，不选则不区分）",
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = extended.ink3
@@ -3917,10 +3944,26 @@ private fun StepParamsSheet(
                         placeholder = "如 0.85,1.0"
                     )
                     HearthTextField(
-                        value = gapMsText,
-                        onValueChange = { gapMsText = it.filter { c -> c.isDigit() }.take(5) },
-                        label = "跟读停顿（毫秒，0 = 不停顿）",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
+                        value = gapSecText,
+                        onValueChange = { raw ->
+                            // 仅允许数字与单个小数点，兼容小数秒（如 0.5 / 1.5）
+                            val filtered = buildString {
+                                var hasDot = false
+                                for (c in raw) {
+                                    when {
+                                        c.isDigit() -> append(c)
+                                        c == '.' && !hasDot -> {
+                                            hasDot = true
+                                            append(c)
+                                        }
+                                    }
+                                }
+                            }.take(6)
+                            gapSecText = filtered
+                        },
+                        label = "跟读停顿（秒，0 = 不停顿）",
+                        placeholder = "0",
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                     )
                 }
             }
@@ -4939,6 +4982,21 @@ internal fun planSummary(
         }
     } ?: ""
     return listOf(mode, progress, stepPart).filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+/** 将底层毫秒停顿值格式化为秒文本（0 -> 空字符串，1500 -> "1.5"，2000 -> "2"） */
+internal fun formatGapMsToSecondsText(gapMs: Long): String {
+    val safe = gapMs.coerceAtLeast(0L)
+    if (safe == 0L) return ""
+    val sec = Math.round((safe / 1000.0) * 10.0) / 10.0
+    return if (sec % 1.0 == 0.0) sec.toLong().toString() else String.format(Locale.US, "%.1f", sec)
+}
+
+/** 将秒文本安全解析为毫秒（限定 0..600 秒） */
+internal fun parseGapSecondsTextToMs(text: String): Long {
+    val sec = text.trim().toDoubleOrNull() ?: return 0L
+    val clamped = sec.coerceIn(0.0, 600.0)
+    return Math.round(clamped * 1000.0)
 }
 
 private fun sharedPlanHint(

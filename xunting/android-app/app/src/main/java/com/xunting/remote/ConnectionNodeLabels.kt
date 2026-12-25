@@ -36,4 +36,26 @@ object ConnectionNodeLabels {
     /** App 远程控制状态展示用：公网远程未开启时，Web 端只能走局域网直连 */
     fun forAppState(mqttMode: String, activeNodeId: String, remoteEnabled: Boolean): String =
         if (remoteEnabled) shortLabel(mqttMode, activeNodeId) else LAN
+
+    /** 播控首页顶栏公网节点短胶囊文案（清晰区分国内 / 国际 / 私有节点及连接状态） */
+    fun publicNodeChipLabel(
+        mqttMode: String,
+        activeNodeId: String,
+        remoteEnabled: Boolean,
+        phase: MqttConnPhase
+    ): String {
+        if (!remoteEnabled) return "未开启"
+        return when (phase) {
+            MqttConnPhase.CONNECTED -> when {
+                mqttMode.trim().equals(MqttNodePool.MODE_PRIVATE, ignoreCase = true) -> "私有"
+                activeNodeId.trim().equals(NODE_EMQX_CN, ignoreCase = true) -> "国内"
+                activeNodeId.trim().equals(NODE_EMQX_GLOBAL, ignoreCase = true) -> "国际"
+                else -> "公网"
+            }
+            MqttConnPhase.CONNECTING, MqttConnPhase.RECONNECTING -> "连接中"
+            MqttConnPhase.AUTH_FAILED, MqttConnPhase.ERROR -> "异常"
+            MqttConnPhase.OFFLINE_IDLE -> "离线"
+            MqttConnPhase.UNCONFIGURED -> "待配置"
+        }
+    }
 }
