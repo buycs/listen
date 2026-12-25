@@ -473,10 +473,10 @@ fun SettingsCalmNote(
 @Composable
 fun SettingsEditDialog(
     title: String,
-    label: String,
     initialValue: String,
     onDismiss: () -> Unit,
     onSave: (String) -> Unit,
+    label: String? = null,
     placeholder: String = "",
     hint: String? = null,
     keyboardType: KeyboardType = KeyboardType.Text,
@@ -485,6 +485,7 @@ fun SettingsEditDialog(
 ) {
     var draft by remember(initialValue) { mutableStateOf(initialValue) }
     var error by remember { mutableStateOf<String?>(null) }
+    val effectiveLabel = label?.trim()?.takeIf { it.isNotEmpty() && it != title.trim() }
 
     HearthBottomSheet(
         title = title,
@@ -512,8 +513,8 @@ fun SettingsEditDialog(
                 draft = raw.take(maxLength)
                 error = null
             },
-            label = label,
-            placeholder = placeholder.ifBlank { null },
+            label = effectiveLabel,
+            placeholder = placeholder.trim().ifEmpty { null },
             supportingText = error ?: hint,
             isError = error != null,
             singleLine = true,

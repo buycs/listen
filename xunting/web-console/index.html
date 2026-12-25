@@ -26,13 +26,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=232" />
+  <link rel="stylesheet" href="css/style.css?v=233" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=232"></script>
-  <script src="js/transport.js?v=232"></script>
-  <script src="js/qr-decoder.js?v=232"></script>
-  <script src="js/app.js?v=232"></script>
+  <script src="js/crypto.js?v=233"></script>
+  <script src="js/transport.js?v=233"></script>
+  <script src="js/qr-decoder.js?v=233"></script>
+  <script src="js/app.js?v=233"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -612,101 +612,6 @@
       </div>
     </template>
 
-    <!-- 同目录计划复用三选一页内弹窗（严禁原生 confirm） -->
-    <div class="modal-backdrop" x-show="duplicatePlanPromptOpen" :hidden="!duplicatePlanPromptOpen" hidden @click.self="closeDuplicatePlanPrompt()" style="z-index:70;" x-cloak>
-      <div class="modal-sheet">
-        <div class="grab"></div>
-        <div class="sh-h"><h3>已有同目录计划</h3><button type="button" class="ibtn faint" @click="closeDuplicatePlanPrompt()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-        <div class="sh-b">
-          <p class="small muted" style="line-height:1.55"
-             x-text="duplicatePlanPrompt ? ('已存在指向同一目录的计划「' + duplicatePlanPrompt.existingPlan.name + '」。直接复用可跨时间槽共享播放进度与断点；若需各自独立进度，可新建独立计划。') : ''"></p>
-          <div class="modal-actions-stack">
-            <button type="button" class="btn primary block" @click="confirmReuseExistingPlan()">直接复用共享进度（推荐）</button>
-            <button type="button" class="btn block" @click="confirmCreateSeparatePlan()">仍新建独立计划</button>
-            <button type="button" class="btn ghost block" @click="closeDuplicatePlanPrompt()">取消</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 新建计划：选择目录 -->
-    <div class="modal-backdrop" x-show="planFolderPickerOpen" :hidden="!planFolderPickerOpen" hidden @click.self="closePlanFolderPicker()" style="z-index:65;" x-cloak>
-      <div class="modal-sheet tall">
-        <div class="grab"></div>
-        <div class="sh-h"><h3 x-text="planSourceChangePlanId ? '更换计划目录' : '选择音频目录'"></h3><button type="button" class="ibtn faint" @click="closePlanFolderPicker()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-        <div class="sh-b">
-          <div class="seg">
-            <button type="button" :class="planCloudMode ? '' : 'on'" @click="planCloudMode = false">本地目录</button>
-            <button type="button" :class="planCloudMode ? 'on' : ''" @click="openPlanCloud()">从网盘选择</button>
-          </div>
-          <div x-show="!planCloudMode" class="col-flex">
-            <div class="row-flex">
-              <button type="button" class="back-btn" x-show="planFolderParentId !== null" @click="upPlanFolder()"><svg class="i sm" aria-hidden="true"><use href="#i-chev-l"/></svg>上一级</button>
-              <span class="cap faint ellipsis flex-1" x-text="planFolderPath()"></span>
-            </div>
-            <div class="small muted" x-show="planFolderChildren().length === 0">该目录下没有子目录</div>
-            <div class="group plain" x-show="planFolderChildren().length > 0">
-              <template x-for="f in planFolderChildren()" :key="'pf_' + f.id">
-                <div class="row" style="cursor:pointer" @click="onPlanFolderTap(f)">
-                  <div class="r-main"><div class="r-t ellipsis" x-text="f.name"></div></div>
-                  <span class="cap faint" x-show="planFolderHasChildren(f)">进入 ›</span>
-                  <button type="button" class="btn primary sm" x-show="f.isAlbum && f.playable" @click.stop="createPlanFromFolder(f)">选择</button>
-                </div>
-              </template>
-            </div>
-          </div>
-          <div x-show="planCloudMode" class="col-flex">
-            <div class="row-flex">
-              <button type="button" class="back-btn" x-show="planCloudPath !== '/'" @click="planCloudUp()"><svg class="i sm" aria-hidden="true"><use href="#i-chev-l"/></svg>上一级</button>
-              <span class="cap faint ellipsis flex-1" x-text="planCloudPath"></span>
-            </div>
-            <div class="cap faint">只同步目录与曲目信息，不下载音频；请进入具体专辑目录再选择。</div>
-            <div class="small muted" x-show="planCloudLoading">正在读取网盘目录…</div>
-            <div class="small amber" x-show="planCloudError" x-text="planCloudError"></div>
-            <div class="group plain" x-show="!planCloudLoading && !planCloudError && planCloudEntries.length > 0">
-              <template x-for="d in planCloudEntries" :key="'pcd_' + d.remotePath">
-                <button type="button" class="row" @click="enterPlanCloudDir(d)">
-                  <div class="r-main"><div class="r-t ellipsis" x-text="d.name"></div></div>
-                  <svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg>
-                </button>
-              </template>
-            </div>
-          </div>
-        </div>
-        <div class="sh-f" x-show="planCloudMode">
-          <button type="button" class="btn primary block" @click="createPlanFromPlanCloud()" :disabled="planCloudLoading || !!planCloudError">选择此目录</button>
-        </div>
-      </div>
-    </div>
-
-    <!-- 点选曲目 -->
-    <div class="modal-backdrop" x-show="planTrackPickerOpen" :hidden="!planTrackPickerOpen" hidden @click.self="planTrackPickerOpen = false" style="z-index:65;" x-cloak>
-      <div class="modal-sheet tall">
-        <div class="grab"></div>
-        <div class="sh-h"><h3 x-text="'点选播放音频（' + planTrackSelected.size + '/' + planTracks.length + '）'"></h3><button type="button" class="ibtn faint" @click="planTrackPickerOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-        <div class="sh-b">
-          <div class="row-flex">
-            <button type="button" class="btn sm" @click="selectAllPlanTracks()">全选</button>
-            <button type="button" class="btn sm" @click="clearPlanTracks()">清空</button>
-            <span class="cap faint" x-show="planTrackLoading">正在加载曲目…</span>
-          </div>
-          <div class="group plain">
-            <template x-for="t in planTracks" :key="'pt_' + t.id">
-              <label class="row" style="cursor:pointer">
-                <input type="checkbox" :checked="planTrackSelected.has(Number(t.id))" @change="togglePlanTrack(t.id)" style="width:18px;height:18px;accent-color:var(--accent);flex:none" />
-                <div class="r-main"><div class="r-t ellipsis" x-text="t.index + '. ' + t.title"></div></div>
-                <span class="cap faint num" x-text="formatMs(t.durationMs)"></span>
-              </label>
-            </template>
-          </div>
-        </div>
-        <div class="sh-f">
-          <button type="button" class="btn" @click="planTrackPickerOpen = false">取消</button>
-          <button type="button" class="btn primary" @click="savePlanTracks()">保存</button>
-        </div>
-      </div>
-    </div>
-
     <!-- 计划设置弹窗（1x4 单行模式 + 顺序/滑窗双断点续播 + 无 loopAtEnd） -->
     <template x-if="planEditOpen && planEditDraft">
       <div class="modal-backdrop" :hidden="!(planEditOpen && planEditDraft)" hidden @click.self="closePlanEditor()" style="z-index:60;" x-cloak>
@@ -837,91 +742,6 @@
         </div>
       </div>
     </template>
-
-    <!-- 编辑播放步骤弹窗 -->
-    <div class="modal-backdrop" x-show="stepEditOpen" :hidden="!stepEditOpen" hidden @click.self="stepEditOpen = false" style="z-index:60;" x-cloak>
-      <div class="modal-sheet tall">
-        <div class="grab"></div>
-        <div class="sh-h"><h3 x-text="stepEditDraft.id ? '步骤播放方式' : '添加播放步骤'"></h3><button type="button" class="ibtn faint" @click="stepEditOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-        <div class="sh-b">
-          <template x-if="!stepEditDraft.id">
-            <div class="col-flex">
-              <div class="row-flex between">
-                <span class="sh-label" style="margin:0">1. 选择计划 / 书目</span>
-                <button type="button" class="btn tonal sm" @click="startNewPlanFromStepModal()">+ 新建计划</button>
-              </div>
-              <select class="h-in" :value="stepEditDraft.planId ? String(stepEditDraft.planId) : ''" @change="onStepPlanChange($event.target.value)" x-show="scheduleState.plans.length > 0">
-                <option value="">请选择共享计划…</option>
-                <template x-for="p in scheduleState.plans" :key="'step_pick_' + p.id">
-                  <option :value="String(p.id)" x-text="planOptionLabel(p)"></option>
-                </template>
-              </select>
-              <div class="cap faint" x-show="scheduleState.plans.length === 0">还没有共享计划，请先新建书目后再添加。</div>
-              <div class="cap faint" x-show="stepEditDraft.planId" x-text="stepEditPlanHint()"></div>
-            </div>
-          </template>
-          <div class="small muted truncate" x-show="stepEditDraft.id" x-text="stepEditOpen ? planName(stepEditDraft.planId) : ''"></div>
-
-          <div class="sh-label">结束条件（5 选 1 互斥）</div>
-          <div class="segmented-3plus2">
-            <template x-for="opt in stopTypeOptions" :key="'st_' + opt.v">
-              <button type="button" :class="stepEditDraft.stopType === opt.v ? 'active' : ''" @click="stepEditDraft.stopType = opt.v; scheduleStepPreview()" x-text="opt.l"></button>
-            </template>
-          </div>
-          <div class="form-grid-2" x-show="!isDurationStop(stepEditDraft.stopType)">
-            <div class="field"><label x-text="stepEditValueLabel()"></label><input type="number" min="1" inputmode="numeric" :value="stepEditStopValue()" @input="setStepEditStopValue($event.target.value); scheduleStepPreview()" /></div>
-            <div class="field"><label>时长上限（分钟）</label><input type="number" min="0" x-model="stepEditDraft.maxDuration" placeholder="不限" /></div>
-          </div>
-          <div class="field" x-show="isDurationStop(stepEditDraft.stopType)">
-            <label x-text="stepEditValueLabel()"></label><input type="number" min="1" inputmode="numeric" :value="stepEditStopValue()" @input="setStepEditStopValue($event.target.value); scheduleStepPreview()" />
-          </div>
-
-          <div class="sh-label">倍速</div>
-          <div class="seg">
-            <button type="button" :class="stepEditDraft.followFolderSpeed ? 'on' : ''" @click="stepEditDraft.followFolderSpeed = true; scheduleStepPreview()">默认 1.0x</button>
-            <button type="button" :class="!stepEditDraft.followFolderSpeed ? 'on' : ''" @click="stepEditDraft.followFolderSpeed = false; scheduleStepPreview()">自定义</button>
-          </div>
-          <div x-show="!stepEditDraft.followFolderSpeed" class="col-flex">
-            <div class="row-flex between"><span class="cap faint">播放速度</span><span class="tag ok num" x-text="(Number(stepEditDraft.speed) || 1).toFixed(2) + 'x'"></span></div>
-            <input type="range" min="0.5" max="2" step="0.05" x-model.number="stepEditDraft.speed" @input="scheduleStepPreview()" style="accent-color:var(--accent)" />
-          </div>
-          <details class="col-flex">
-            <summary class="small bold" style="cursor:pointer">精听/跟读高级设置</summary>
-            <div class="form-grid-2">
-              <div class="field"><label>阶梯倍速</label><input type="text" x-model="stepEditDraft.stepSpeedsText" placeholder="如 0.9, 1.0, 1.1" /></div>
-              <div class="field"><label>曲间停顿（秒）</label><input type="number" min="0" max="600" step="1" x-model="stepEditDraft.gapMsText" placeholder="0" /></div>
-            </div>
-          </details>
-
-          <template x-if="isMultiRoleEnabled()">
-            <div class="col-flex">
-              <div class="sh-label">听众角色（可多选，不选表示未指定）</div>
-              <div class="chips">
-                <template x-for="r in childRoles()" :key="'step_role_' + r.id">
-                  <button type="button" class="chip" :class="isStepEditRoleSelected(r.id) ? 'on' : ''" @click="toggleStepEditRole(r.id)">
-                    <i class="kid-dot" :style="'background:' + (r.colorHex || '#B45F3E')"></i>
-                    <span x-text="r.name"></span>
-                  </button>
-                </template>
-              </div>
-            </div>
-          </template>
-
-          <div class="cap faint" x-text="stepPreview ? ('播放预览 · 共 ' + stepPreview.totalCount + ' 首 · 约 ' + formatMinutes(stepPreview.totalWallMs) + ' 分钟' + (stepPreview.pendingCrossDay ? ' · 跨日待推进' : '')) : (stepPreviewLoading ? '预览计算中…' : '暂无预览')"></div>
-          <template x-if="stepPreview">
-            <div class="preview-list">
-              <template x-for="(it, i) in stepPreview.items" :key="'pv_' + i">
-                <div><i x-text="i + 1"></i><span x-text="it.title"></span><em class="num" x-text="formatMs(it.durationMs)"></em></div>
-              </template>
-            </div>
-          </template>
-        </div>
-        <div class="sh-f">
-          <button type="button" class="btn" @click="stepEditOpen = false">取消</button>
-          <button type="button" class="btn primary" :disabled="isPending('saveStep')" @click="saveStepEdit()" x-text="isPending('saveStep') ? '保存中…' : '保存'"></button>
-        </div>
-      </div>
-    </div>
 
     <!-- 复制单时段到 -->
     <div class="modal-backdrop" x-show="copySlotTarget !== null" :hidden="!(copySlotTarget !== null)" hidden @click.self="copySlotTarget = null" style="z-index:65;" x-cloak>
@@ -1794,7 +1614,7 @@
         </div>
         <div class="sec-h" style="margin:6px 0 0">
           <div class="sh-label" style="margin:0">串播步骤排序</div>
-          <button type="button" class="btn ghost sm" style="height:26px" @click="const cur = modeSlots().find(s => s.id === slotEditDraft.id); if (cur) { slotEditOpen = false; addStep(cur); }"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>添加步骤</button>
+          <button type="button" class="btn ghost sm" style="height:26px" @click="const cur = modeSlots().find(s => s.id === slotEditDraft.id); if (cur) addStep(cur);"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>添加步骤</button>
         </div>
         <template x-for="slot in modeSlots().filter(s => s.id === slotEditDraft.id)" :key="'es_' + slot.id">
           <div class="group plain">
@@ -1814,6 +1634,186 @@
       <div class="sh-f">
         <button type="button" class="btn" @click="slotEditOpen = false">取消</button>
         <button type="button" class="btn primary" :disabled="isPending('saveSlot')" @click="saveSlotEdit()" x-text="isPending('saveSlot') ? '保存中…' : '保存'"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 编辑播放步骤弹窗（置于全局弹层区且层级高于 slotEditOpen，确保嵌套打开始终置顶） -->
+  <div class="modal-backdrop" x-show="stepEditOpen" :hidden="!stepEditOpen" hidden @click.self="stepEditOpen = false" style="z-index:68;" x-cloak>
+    <div class="modal-sheet tall">
+      <div class="grab"></div>
+      <div class="sh-h"><h3 x-text="stepEditDraft.id ? '步骤播放方式' : '添加播放步骤'"></h3><button type="button" class="ibtn faint" @click="stepEditOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-b">
+        <template x-if="!stepEditDraft.id">
+          <div class="col-flex">
+            <div class="row-flex between">
+              <span class="sh-label" style="margin:0">1. 选择计划 / 书目</span>
+              <button type="button" class="btn tonal sm" @click="startNewPlanFromStepModal()">+ 新建计划</button>
+            </div>
+            <select class="h-in" :value="stepEditDraft.planId ? String(stepEditDraft.planId) : ''" @change="onStepPlanChange($event.target.value)" x-show="scheduleState.plans.length > 0">
+              <option value="">请选择共享计划…</option>
+              <template x-for="p in scheduleState.plans" :key="'step_pick_' + p.id">
+                <option :value="String(p.id)" x-text="planOptionLabel(p)"></option>
+              </template>
+            </select>
+            <div class="cap faint" x-show="scheduleState.plans.length === 0">还没有共享计划，请先新建书目后再添加。</div>
+            <div class="cap faint" x-show="stepEditDraft.planId" x-text="stepEditPlanHint()"></div>
+          </div>
+        </template>
+        <div class="small muted truncate" x-show="stepEditDraft.id" x-text="stepEditOpen ? planName(stepEditDraft.planId) : ''"></div>
+
+        <div class="sh-label">结束条件（5 选 1 互斥）</div>
+        <div class="segmented-3plus2">
+          <template x-for="opt in stopTypeOptions" :key="'st_' + opt.v">
+            <button type="button" :class="stepEditDraft.stopType === opt.v ? 'active' : ''" @click="stepEditDraft.stopType = opt.v; scheduleStepPreview()" x-text="opt.l"></button>
+          </template>
+        </div>
+        <div class="form-grid-2" x-show="!isDurationStop(stepEditDraft.stopType)">
+          <div class="field"><label x-text="stepEditValueLabel()"></label><input type="number" min="1" inputmode="numeric" :value="stepEditStopValue()" @input="setStepEditStopValue($event.target.value); scheduleStepPreview()" /></div>
+          <div class="field"><label>时长上限（分钟）</label><input type="number" min="0" x-model="stepEditDraft.maxDuration" placeholder="不限" /></div>
+        </div>
+        <div class="field" x-show="isDurationStop(stepEditDraft.stopType)">
+          <label x-text="stepEditValueLabel()"></label><input type="number" min="1" inputmode="numeric" :value="stepEditStopValue()" @input="setStepEditStopValue($event.target.value); scheduleStepPreview()" />
+        </div>
+
+        <div class="sh-label">倍速</div>
+        <div class="seg">
+          <button type="button" :class="stepEditDraft.followFolderSpeed ? 'on' : ''" @click="stepEditDraft.followFolderSpeed = true; scheduleStepPreview()">默认 1.0x</button>
+          <button type="button" :class="!stepEditDraft.followFolderSpeed ? 'on' : ''" @click="stepEditDraft.followFolderSpeed = false; scheduleStepPreview()">自定义</button>
+        </div>
+        <div x-show="!stepEditDraft.followFolderSpeed" class="col-flex">
+          <div class="row-flex between"><span class="cap faint">播放速度</span><span class="tag ok num" x-text="(Number(stepEditDraft.speed) || 1).toFixed(2) + 'x'"></span></div>
+          <input type="range" min="0.5" max="2" step="0.05" x-model.number="stepEditDraft.speed" @input="scheduleStepPreview()" style="accent-color:var(--accent)" />
+        </div>
+        <details class="col-flex">
+          <summary class="small bold" style="cursor:pointer">精听/跟读高级设置</summary>
+          <div class="form-grid-2">
+            <div class="field"><label>阶梯倍速</label><input type="text" x-model="stepEditDraft.stepSpeedsText" placeholder="如 0.9, 1.0, 1.1" /></div>
+            <div class="field"><label>曲间停顿（秒）</label><input type="number" min="0" max="600" step="1" x-model="stepEditDraft.gapMsText" placeholder="0" /></div>
+          </div>
+        </details>
+
+        <template x-if="isMultiRoleEnabled()">
+          <div class="col-flex">
+            <div class="sh-label">听众角色（可多选，不选表示未指定）</div>
+            <div class="chips">
+              <template x-for="r in childRoles()" :key="'step_role_' + r.id">
+                <button type="button" class="chip" :class="isStepEditRoleSelected(r.id) ? 'on' : ''" @click="toggleStepEditRole(r.id)">
+                  <i class="kid-dot" :style="'background:' + (r.colorHex || '#B45F3E')"></i>
+                  <span x-text="r.name"></span>
+                </button>
+              </template>
+            </div>
+          </div>
+        </template>
+
+        <div class="cap faint" x-text="stepPreview ? ('播放预览 · 共 ' + stepPreview.totalCount + ' 首 · 约 ' + formatMinutes(stepPreview.totalWallMs) + ' 分钟' + (stepPreview.pendingCrossDay ? ' · 跨日待推进' : '')) : (stepPreviewLoading ? '预览计算中…' : '暂无预览')"></div>
+        <template x-if="stepPreview">
+          <div class="preview-list">
+            <template x-for="(it, i) in stepPreview.items" :key="'pv_' + i">
+              <div><i x-text="i + 1"></i><span x-text="it.title"></span><em class="num" x-text="formatMs(it.durationMs)"></em></div>
+            </template>
+          </div>
+        </template>
+      </div>
+      <div class="sh-f">
+        <button type="button" class="btn" @click="stepEditOpen = false">取消</button>
+        <button type="button" class="btn primary" :disabled="isPending('saveStep')" @click="saveStepEdit()" x-text="isPending('saveStep') ? '保存中…' : '保存'"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 新建计划：选择目录（三级子弹层） -->
+  <div class="modal-backdrop" x-show="planFolderPickerOpen" :hidden="!planFolderPickerOpen" hidden @click.self="closePlanFolderPicker()" style="z-index:72;" x-cloak>
+    <div class="modal-sheet tall">
+      <div class="grab"></div>
+      <div class="sh-h"><h3 x-text="planSourceChangePlanId ? '更换计划目录' : '选择音频目录'"></h3><button type="button" class="ibtn faint" @click="closePlanFolderPicker()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-b">
+        <div class="seg">
+          <button type="button" :class="planCloudMode ? '' : 'on'" @click="planCloudMode = false">本地目录</button>
+          <button type="button" :class="planCloudMode ? 'on' : ''" @click="openPlanCloud()">从网盘选择</button>
+        </div>
+        <div x-show="!planCloudMode" class="col-flex">
+          <div class="row-flex">
+            <button type="button" class="back-btn" x-show="planFolderParentId !== null" @click="upPlanFolder()"><svg class="i sm" aria-hidden="true"><use href="#i-chev-l"/></svg>上一级</button>
+            <span class="cap faint ellipsis flex-1" x-text="planFolderPath()"></span>
+          </div>
+          <div class="small muted" x-show="planFolderChildren().length === 0">该目录下没有子目录</div>
+          <div class="group plain" x-show="planFolderChildren().length > 0">
+            <template x-for="f in planFolderChildren()" :key="'pf_' + f.id">
+              <div class="row" style="cursor:pointer" @click="onPlanFolderTap(f)">
+                <div class="r-main"><div class="r-t ellipsis" x-text="f.name"></div></div>
+                <span class="cap faint" x-show="planFolderHasChildren(f)">进入 ›</span>
+                <button type="button" class="btn primary sm" x-show="f.isAlbum && f.playable" @click.stop="createPlanFromFolder(f)">选择</button>
+              </div>
+            </template>
+          </div>
+        </div>
+        <div x-show="planCloudMode" class="col-flex">
+          <div class="row-flex">
+            <button type="button" class="back-btn" x-show="planCloudPath !== '/'" @click="planCloudUp()"><svg class="i sm" aria-hidden="true"><use href="#i-chev-l"/></svg>上一级</button>
+            <span class="cap faint ellipsis flex-1" x-text="planCloudPath"></span>
+          </div>
+          <div class="cap faint">只同步目录与曲目信息，不下载音频；请进入具体专辑目录再选择。</div>
+          <div class="small muted" x-show="planCloudLoading">正在读取网盘目录…</div>
+          <div class="small amber" x-show="planCloudError" x-text="planCloudError"></div>
+          <div class="group plain" x-show="!planCloudLoading && !planCloudError && planCloudEntries.length > 0">
+            <template x-for="d in planCloudEntries" :key="'pcd_' + d.remotePath">
+              <button type="button" class="row" @click="enterPlanCloudDir(d)">
+                <div class="r-main"><div class="r-t ellipsis" x-text="d.name"></div></div>
+                <svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg>
+              </button>
+            </template>
+          </div>
+        </div>
+      </div>
+      <div class="sh-f" x-show="planCloudMode">
+        <button type="button" class="btn primary block" @click="createPlanFromPlanCloud()" :disabled="planCloudLoading || !!planCloudError">选择此目录</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 点选曲目（三级子弹层） -->
+  <div class="modal-backdrop" x-show="planTrackPickerOpen" :hidden="!planTrackPickerOpen" hidden @click.self="planTrackPickerOpen = false" style="z-index:72;" x-cloak>
+    <div class="modal-sheet tall">
+      <div class="grab"></div>
+      <div class="sh-h"><h3 x-text="'点选播放音频（' + planTrackSelected.size + '/' + planTracks.length + '）'"></h3><button type="button" class="ibtn faint" @click="planTrackPickerOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-b">
+        <div class="row-flex">
+          <button type="button" class="btn sm" @click="selectAllPlanTracks()">全选</button>
+          <button type="button" class="btn sm" @click="clearPlanTracks()">清空</button>
+          <span class="cap faint" x-show="planTrackLoading">正在加载曲目…</span>
+        </div>
+        <div class="group plain">
+          <template x-for="t in planTracks" :key="'pt_' + t.id">
+            <label class="row" style="cursor:pointer">
+              <input type="checkbox" :checked="planTrackSelected.has(Number(t.id))" @change="togglePlanTrack(t.id)" style="width:18px;height:18px;accent-color:var(--accent);flex:none" />
+              <div class="r-main"><div class="r-t ellipsis" x-text="t.index + '. ' + t.title"></div></div>
+              <span class="cap faint num" x-text="formatMs(t.durationMs)"></span>
+            </label>
+          </template>
+        </div>
+      </div>
+      <div class="sh-f">
+        <button type="button" class="btn" @click="planTrackPickerOpen = false">取消</button>
+        <button type="button" class="btn primary" @click="savePlanTracks()">保存</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 同目录计划复用三选一页内弹窗（四级子弹层，严禁原生 confirm） -->
+  <div class="modal-backdrop" x-show="duplicatePlanPromptOpen" :hidden="!duplicatePlanPromptOpen" hidden @click.self="closeDuplicatePlanPrompt()" style="z-index:76;" x-cloak>
+    <div class="modal-sheet">
+      <div class="grab"></div>
+      <div class="sh-h"><h3>已有同目录计划</h3><button type="button" class="ibtn faint" @click="closeDuplicatePlanPrompt()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-b">
+        <p class="small muted" style="line-height:1.55"
+           x-text="duplicatePlanPrompt ? ('已存在指向同一目录的计划「' + duplicatePlanPrompt.existingPlan.name + '」。直接复用可跨时间槽共享播放进度与断点；若需各自独立进度，可新建独立计划。') : ''"></p>
+        <div class="modal-actions-stack">
+          <button type="button" class="btn primary block" @click="confirmReuseExistingPlan()">直接复用共享进度（推荐）</button>
+          <button type="button" class="btn block" @click="confirmCreateSeparatePlan()">仍新建独立计划</button>
+          <button type="button" class="btn ghost block" @click="closeDuplicatePlanPrompt()">取消</button>
+        </div>
       </div>
     </div>
   </div>

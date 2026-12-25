@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
@@ -258,32 +259,17 @@ fun HomeScreen(
             .fillMaxSize()
             .background(colors.background)
     ) {
-        // 1. 固定不透明顶栏：品牌徽标 + 拾级伴听 + 精简排课状态副标 + 局域网胶囊（条件） + 日夜切换
-        HearthTopBar(
-            title = AppBrandConfig.APP_DISPLAY_NAME,
-            subtitle = statusSubtitle,
-            subtitleDotColor = statusDotColor,
-            showBrandMark = true,
+        // 1. 固定不透明顶栏（排法 B）：品牌徽标 + 第一行「拾级伴听 ● 状态」+ 第二行「让熏听自然发生」+ 局域网胶囊（条件） + 日夜切换
+        HomeBrandTopBar(
+            statusSubtitle = statusSubtitle,
+            statusDotColor = statusDotColor,
             isDarkTheme = isDarkTheme,
             onToggleTheme = onToggleTheme,
-            containerColor = colors.background,
-            includeStatusBarsPadding = true,
-            trailing = if (localWebState.running && !settings.hideLocalWebOnHome && localWebState.url.isNotBlank()) {
-                {
-                    HearthChip(
-                        text = "局域网",
-                        icon = HearthIcons.Wifi,
-                        tone = HearthChipTone.Surface,
-                        height = 30.dp,
-                        horizontalPadding = 10.dp,
-                        fontSize = 11.5f,
-                        onClick = {
-                            clipboard.setText(AnnotatedString(localWebState.url))
-                            viewModel.showToast("已复制局域网地址：${localWebState.url}")
-                        }
-                    )
-                }
-            } else null
+            lanUrl = localWebState.url.takeIf { localWebState.running && !settings.hideLocalWebOnHome && it.isNotBlank() },
+            onCopyLanUrl = { url ->
+                clipboard.setText(AnnotatedString(url))
+                viewModel.showToast("已复制局域网地址：$url")
+            }
         )
 
         // 下方滚动区严格 clipToBounds()，防止封面与文字滚动穿入状态栏/挖孔区
@@ -392,6 +378,17 @@ fun HomeScreen(
                     }
                 )
 
+                // 8.5 局域网遥控地址卡片（仅「局域网直连 8080」开启且运行中时显示）
+                HomeLanRemoteCard(
+                    enabled = settings.localWebEnabled,
+                    running = localWebState.running,
+                    lanUrl = localWebState.url,
+                    onCopy = { url ->
+                        clipboard.setText(AnnotatedString(url))
+                        viewModel.showToast("已复制局域网地址：$url")
+                    }
+                )
+
                 // 9. 盲操提示
                 Text(
                     text = "长按音量键或双击耳机线控，可回退 8 秒",
@@ -455,6 +452,201 @@ fun HomeScreen(
             onToggleLoudnessNorm = { viewModel.setLoudnessNorm(it) },
             onDismiss = { showSpeedSheet = false }
         )
+    }
+}
+
+/**
+ * 播控页专用品牌顶栏（排法 B，左右图标位置与样式 1:1 复刻 HearthTopBar）：
+ * - 第一行：主标「拾级伴听」紧跟无框轻字排课状态（圆点 + 文本，单行不折行）
+ * - 第二行：固定品牌口号「让熏听自然发生」
+ */
+@Composable
+private fun HomeBrandTopBar(
+    statusSubtitle: String,
+    statusDotColor: Color,
+    isDarkTheme: Boolean,
+    onToggleTheme: () -> Unit,
+    lanUrl: String?,
+    onCopyLanUrl: (String) -> Unit
+) {
+    val extended = LocalHearthColors.current
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(colors.background)
+            .statusBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(horizontal = XuntingDimens.PageHorizontal, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        Brush.linearGradient(
+                            colors = listOf(colors.primary, extended.accentDeep)
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = HearthIcons.BrandMark,
+                    contentDescription = null,
+                    tint = colors.onPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Text(
+                        text = AppBrandConfig.APP_DISPLAY_NAME,
+                        fontSize = 16.sp,
+                        lineHeight = 20.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (statusSubtitle.isNotBlank()) {
+                        Row(
+                            modifier = Modifier.weight(1f, fill = false),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(statusDotColor)
+                            )
+                            Text(
+                                text = statusSubtitle,
+                                fontSize = 11.5.sp,
+                                lineHeight = 15.sp,
+                                color = colors.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = "让熏听自然发生",
+                    fontSize = 11.5.sp,
+                    lineHeight = 15.sp,
+                    color = extended.ink3,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (!lanUrl.isNullOrBlank()) {
+                HearthChip(
+                    text = "局域网",
+                    icon = HearthIcons.Wifi,
+                    tone = HearthChipTone.Surface,
+                    height = 30.dp,
+                    horizontalPadding = 10.dp,
+                    fontSize = 11.5f,
+                    onClick = { onCopyLanUrl(lanUrl) }
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .background(colors.surface)
+                    .border(1.dp, extended.line, CircleShape)
+                    .clickable(onClick = onToggleTheme),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (isDarkTheme) HearthIcons.Sun else HearthIcons.Moon,
+                    contentDescription = if (isDarkTheme) "切换日间暖纸" else "切换夜间暖暗",
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * 播控页底部条件局域网遥控地址卡片：仅在「局域网直连（8080）」开启且服务运行中时渲染，关闭时彻底隐藏不占位。
+ */
+@Composable
+private fun HomeLanRemoteCard(
+    enabled: Boolean,
+    running: Boolean,
+    lanUrl: String,
+    onCopy: (String) -> Unit
+) {
+    if (!enabled || !running || lanUrl.isBlank()) return
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    HearthSurfaceCard(
+        cornerRadius = 16.dp,
+        modifier = Modifier
+            .padding(horizontal = XuntingDimens.PageHorizontal)
+            .padding(top = 18.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = lanUrl,
+                    fontSize = 14.sp,
+                    lineHeight = 19.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "同一 Wi-Fi 下手机浏览器打开即可遥控",
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    color = extended.ink3,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            HearthPillButton(
+                text = "复制",
+                icon = HearthIcons.Copy,
+                onClick = { onCopy(lanUrl) },
+                variant = HearthButtonVariant.Secondary,
+                height = 34.dp,
+                fontSize = 12.5f,
+                horizontalPadding = 12.dp
+            )
+        }
     }
 }
 

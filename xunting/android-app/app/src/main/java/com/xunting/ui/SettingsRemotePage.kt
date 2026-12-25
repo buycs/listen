@@ -57,7 +57,7 @@ import org.json.JSONObject
 
 /**
  * 系统设置 → 远程控制（L2，1:1 复刻 hearth-app-flagship.html）：
- * - 1 张主卡 4 行：公网远程控制 / 节点状态与重连 / 展示配对二维码（行触发展开 .qr-wrap，内含唯一一颗「复制配对链接」）/ 局域网直连（8080，含单枚复制局域网地址图标 + 开关）；
+ * - 1 张主卡 4 行：公网远程控制 / 节点状态与重连 / 展示配对二维码（底部弹层 PairingQrSheet）/ 局域网直连（8080，含单枚复制局域网地址图标 + 开关）；
  * - 1 句柔绿 .info.calm；
  * - 底部「进阶」→「高级设置」（L3）。
  */
@@ -66,13 +66,12 @@ internal fun RemoteSection(
     settings: AppSettings,
     mqttState: MqttBridgeState,
     localWebState: LocalWebState,
-    showQrCode: Boolean,
-    onToggleQrCode: () -> Unit,
     onOpenAdvanced: () -> Unit,
     viewModel: MainViewModel
 ) {
     val clipboard = LocalClipboardManager.current
     val colors = MaterialTheme.colorScheme
+    var showQrSheet by remember { mutableStateOf(false) }
 
     val pairingUrl = remember(
         settings.mqttMode,
@@ -125,14 +124,14 @@ internal fun RemoteSection(
         }
         SettingsDivider(start = 15.dp)
 
-        // 3. 展示配对二维码（行触发，无缝展开 .qr-wrap，仅此处提供唯一的「复制配对链接」）
+        // 3. 展示配对二维码（点击弹出底部弹层 PairingQrSheet，避免顶开下方列表）
         SettingsListRow(
             title = "展示配对二维码",
             desc = "供家人手机或 Web 遥控端扫码绑定",
-            value = if (showQrCode) "收起" else "展示",
+            value = "查看",
             onClick = {
                 if (pairingUrl != null) {
-                    onToggleQrCode()
+                    showQrSheet = true
                 } else if (settings.mqttMode == "private") {
                     viewModel.showToast("请先在「高级设置」填写 WSS 地址")
                 } else {
@@ -140,16 +139,6 @@ internal fun RemoteSection(
                 }
             }
         )
-        if (showQrCode && pairingUrl != null) {
-            RemoteQrExpandedBlock(
-                pairingUrl = pairingUrl,
-                pin = settings.pin,
-                onCopyPairingUrl = {
-                    clipboard.setText(AnnotatedString(pairingUrl))
-                    viewModel.showToast("已复制配对链接")
-                }
-            )
-        }
         SettingsDivider(start = 15.dp)
 
         // 4. 局域网直连（8080）：合并地址 + 单枚复制图标 + 开关
@@ -188,69 +177,88 @@ internal fun RemoteSection(
             onClick = onOpenAdvanced
         )
     }
+
+    if (showQrSheet && pairingUrl != null) {
+        PairingQrSheet(
+            pairingUrl = pairingUrl,
+            pin = settings.pin,
+            onDismiss = { showQrSheet = false },
+            onCopyPairingUrl = {
+                clipboard.setText(AnnotatedString(pairingUrl))
+                viewModel.showToast("已复制配对链接")
+            }
+        )
+    }
 }
 
-/** 对齐 Demo .qr-wrap：166dp 暖白圆角方框码 + 32sp 宽字距 PIN + 唯一一颗主色「复制配对链接」 */
+/** 独立配对二维码底部弹层（HearthBottomSheet）：居中二维码 + 4 位遥控 PIN 码 + 主色「复制配对链接」 */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun RemoteQrExpandedBlock(
+private fun PairingQrSheet(
     pairingUrl: String,
     pin: String,
+    onDismiss: () -> Unit,
     onCopyPairingUrl: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val extended = LocalHearthColors.current
     val qrBmp = remember(pairingUrl) { QrCodeGenerator.generateBitmap(pairingUrl, 520) }
-    if (qrBmp == null) return
 
-    SettingsDivider(start = 0.dp)
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.primaryContainer.copy(alpha = if (extended.isDark) 0.24f else 0.35f))
-            .padding(horizontal = 16.dp, vertical = 18.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+    HearthBottomSheet(
+        title = "配对二维码",
+        onDismissRequest = onDismiss,
+        footer = {
+            HearthPillButton(
+                text = "复制配对链接",
+                icon = HearthIcons.Copy,
+                onClick = onCopyPairingUrl,
+                variant = HearthButtonVariant.Primary,
+                height = 44.dp,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     ) {
-        Box(
+        Column(
             modifier = Modifier
-                .size(166.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(Color(0xFFFFFDF9))
-                .border(1.dp, extended.lineStrong, RoundedCornerShape(16.dp))
-                .padding(10.dp),
-            contentAlignment = Alignment.Center
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Image(
-                bitmap = qrBmp.asImageBitmap(),
-                contentDescription = "家人扫码配对二维码",
-                modifier = Modifier.size(146.dp)
-            )
+            if (qrBmp != null) {
+                Box(
+                    modifier = Modifier
+                        .size(166.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color(0xFFFFFDF9))
+                        .border(1.dp, extended.lineStrong, RoundedCornerShape(16.dp))
+                        .padding(10.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Image(
+                        bitmap = qrBmp.asImageBitmap(),
+                        contentDescription = "家人扫码配对二维码",
+                        modifier = Modifier.size(146.dp)
+                    )
+                }
+            }
+            if (pin.isNotBlank()) {
+                Text(
+                    text = "4 位遥控 PIN 码",
+                    fontSize = 12.sp,
+                    color = extended.ink3
+                )
+                Text(
+                    text = pin,
+                    fontSize = 32.sp,
+                    lineHeight = 36.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = 8.sp,
+                    color = colors.onSurface,
+                    style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum")
+                )
+            }
         }
-        if (pin.isNotBlank()) {
-            Text(
-                text = "4 位遥控 PIN 码",
-                fontSize = 12.sp,
-                color = extended.ink3
-            )
-            Text(
-                text = pin,
-                fontSize = 32.sp,
-                lineHeight = 36.sp,
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 8.sp,
-                color = colors.onSurface,
-                style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum")
-            )
-        }
-        HearthPillButton(
-            text = "复制配对链接",
-            icon = HearthIcons.Copy,
-            onClick = onCopyPairingUrl,
-            variant = HearthButtonVariant.Primary,
-            height = 34.dp,
-            fontSize = 12.5f,
-            horizontalPadding = 14.dp
-        )
     }
 }
 
@@ -804,9 +812,9 @@ private fun RemoteFieldEditDialogs(
     when (editField) {
         "pin" -> SettingsEditDialog(
             title = "遥控 PIN 码",
-            label = "4 位数字 PIN",
             initialValue = pinCode,
             placeholder = "例如 2468",
+            hint = "4 位数字，用于配对与切回外出校验",
             keyboardType = KeyboardType.NumberPassword,
             maxLength = 4,
             validate = SettingsFormValidators::validatePin,
@@ -815,7 +823,6 @@ private fun RemoteFieldEditDialogs(
         )
         "publicUrl" -> SettingsEditDialog(
             title = "公网遥控页网址",
-            label = "https://...",
             initialValue = publicWebUrl,
             placeholder = AppBrandConfig.DEFAULT_PUBLIC_WEB_BASE_URL,
             hint = "留空使用默认地址",

@@ -1237,13 +1237,14 @@ svg.i.is-spinning { animation: lib-spin .8s linear infinite; }
 .modal-backdrop, .wheel-backdrop {
   position: fixed;
   inset: 0;
-  z-index: 60;
   background: var(--scrim);
   display: flex;
   align-items: flex-end;
   justify-content: center;
   backdrop-filter: blur(2px);
 }
+.modal-backdrop { z-index: 60; }
+.wheel-backdrop { z-index: 84; }
 @media (min-width: 768px) {
   .modal-backdrop, .wheel-backdrop {
     align-items: center;

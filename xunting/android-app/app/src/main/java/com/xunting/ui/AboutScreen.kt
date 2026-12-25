@@ -148,7 +148,15 @@ private fun AboutBrandHero() {
             modifier = Modifier.padding(top = 4.dp)
         )
         Text(
-            text = "拾级伴学 · 版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${AppBrandConfig.APP_LICENSE_NAME}",
+            text = "让熏听自然发生",
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            color = colors.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = "拾级伴听 · 版本 ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) · ${AppBrandConfig.APP_LICENSE_NAME}",
             fontSize = 12.5.sp,
             lineHeight = 17.sp,
             color = extended.ink3,

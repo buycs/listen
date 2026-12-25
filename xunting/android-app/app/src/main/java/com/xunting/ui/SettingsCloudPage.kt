@@ -21,7 +21,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -31,7 +30,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -125,17 +123,17 @@ internal fun StorageOpenListSubPage(
     val clipboard = LocalClipboardManager.current
     val cloudSources by viewModel.cloudSources.collectAsState()
     val primarySource = cloudSources.firstOrNull()
-    var openListUrl by remember(primarySource?.baseUrl) {
-        mutableStateOf(primarySource?.baseUrl ?: OpenListBootstrapPolicy.DEFAULT_LOCAL_WEBDAV_URL)
-    }
-    val openListUser = primarySource?.username.orEmpty()
     val openListPass = primarySource?.password.orEmpty()
     var showOpenListAdminDialog by rememberSaveable { mutableStateOf(false) }
     var showResetPassConfirm by rememberSaveable { mutableStateOf(false) }
-    var showEditWebDavUrl by remember { mutableStateOf(false) }
 
     val managedPassword = settings.openListAdminPassword.ifBlank { openListPass }
-    val effectiveWebDavUrl = openListUrl.ifBlank { OpenListBootstrapPolicy.DEFAULT_LOCAL_WEBDAV_URL }
+    val effectiveWebDavUrl = primarySource?.baseUrl?.takeIf { it.isNotBlank() }
+        ?: OpenListBootstrapPolicy.DEFAULT_LOCAL_WEBDAV_URL
+    val copyWebDavUrl: () -> Unit = {
+        clipboard.setText(AnnotatedString(effectiveWebDavUrl))
+        viewModel.showToast("已复制本机 WebDAV 地址")
+    }
 
     SettingsGroupCard {
         // 1. OpenList 进程（运行态固定展示「运行中 · 端口 5244」，不重复拼接）
@@ -212,18 +210,15 @@ internal fun StorageOpenListSubPage(
         }
         SettingsDivider(start = 15.dp)
 
-        // 5. 手动 WebDAV 地址
+        // 5. 本机 WebDAV 地址（只读复制，避免误改本机内置地址）
         SettingsActionRow(
-            title = "手动 WebDAV 地址",
+            title = "本机 WebDAV 地址",
             desc = effectiveWebDavUrl,
-            onClick = { showEditWebDavUrl = true }
+            onClick = copyWebDavUrl
         ) {
             SettingsCopyIconButton(
-                contentDescription = "复制 WebDAV 地址",
-                onClick = {
-                    clipboard.setText(AnnotatedString(effectiveWebDavUrl))
-                    viewModel.showToast("已复制 WebDAV 地址")
-                }
+                contentDescription = "复制本机 WebDAV 地址",
+                onClick = copyWebDavUrl
             )
         }
         SettingsDivider(start = 15.dp)
@@ -256,24 +251,6 @@ internal fun StorageOpenListSubPage(
                 viewModel.resetOpenListPassword()
             },
             onDismiss = { showResetPassConfirm = false }
-        )
-    }
-
-    if (showEditWebDavUrl) {
-        SettingsEditDialog(
-            title = "手动 WebDAV 地址",
-            label = "WebDAV 地址",
-            initialValue = openListUrl,
-            placeholder = OpenListBootstrapPolicy.DEFAULT_LOCAL_WEBDAV_URL,
-            keyboardType = KeyboardType.Uri,
-            validate = SettingsFormValidators::validateWebDavUrl,
-            onDismiss = { showEditWebDavUrl = false },
-            onSave = { raw ->
-                val clean = raw.trim()
-                showEditWebDavUrl = false
-                openListUrl = clean
-                viewModel.saveOpenListSource(clean, openListUser, openListPass)
-            }
         )
     }
 

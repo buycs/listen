@@ -13,15 +13,15 @@ const js = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 const css = fs.readFileSync(path.join(webRoot, 'css/style.css'), 'utf8');
 const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 
-// 1. 三处版本号必须同步递增为 v232
-assert.ok(html.includes('css/style.css?v=232'), 'index.html style.css 版本未更新至 v232');
-assert.ok(html.includes('js/crypto.js?v=232'), 'index.html crypto.js 版本未更新至 v232');
-assert.ok(html.includes('js/transport.js?v=232'), 'index.html transport.js 版本未更新至 v232');
-assert.ok(html.includes('js/qr-decoder.js?v=232'), 'index.html qr-decoder.js 版本未更新至 v232');
-assert.ok(html.includes('js/app.js?v=232'), 'index.html app.js 版本未更新至 v232');
-assert.ok(js.includes("webShellVersion: 'v232'"), 'app.js webShellVersion 未更新至 v232');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v232';"), 'sw.js CACHE_NAME 未更新至 v232');
-assert.ok(sw.includes('./js/app.js?v=232'), 'sw.js SHELL_ASSETS 未更新至 v232');
+// 1. 三处版本号必须同步递增为 v233
+assert.ok(html.includes('css/style.css?v=233'), 'index.html style.css 版本未更新至 v233');
+assert.ok(html.includes('js/crypto.js?v=233'), 'index.html crypto.js 版本未更新至 v233');
+assert.ok(html.includes('js/transport.js?v=233'), 'index.html transport.js 版本未更新至 v233');
+assert.ok(html.includes('js/qr-decoder.js?v=233'), 'index.html qr-decoder.js 版本未更新至 v233');
+assert.ok(html.includes('js/app.js?v=233'), 'index.html app.js 版本未更新至 v233');
+assert.ok(js.includes("webShellVersion: 'v233'"), 'app.js webShellVersion 未更新至 v233');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v233';"), 'sw.js CACHE_NAME 未更新至 v233');
+assert.ok(sw.includes('./js/app.js?v=233'), 'sw.js SHELL_ASSETS 未更新至 v233');
 
 // 2. 计划编辑弹窗已收口为 1x4 单行 4 模式且下线 continueDaily / 播完到尾循环 开关
 assert.ok(html.includes("['SEQUENTIAL', 'SLIDING_WINDOW', 'SHUFFLE', 'EBBINGHAUS']"), '计划编辑弹窗应为 4 模式');
@@ -51,7 +51,34 @@ assert.ok(html.includes('仍新建独立计划'), '三选一弹窗缺少「仍�
 assert.ok(html.includes('closeDuplicatePlanPrompt()'), '三选一弹窗缺少取消处理');
 assert.ok(!js.slice(js.indexOf('findExistingPlanByDir'), js.indexOf('formatDateTime')).includes('confirm('), '同目录复用提示严禁使用原生 confirm()');
 
-// 5. assets/web 与 web-console 镜像一致
+// 5. 嵌套弹窗 DOM 顺序、z-index 层级与滚动锁回归（修复时段弹层内打开步骤子弹层被压在底下的问题）
+function extractModalZIndex(flag) {
+  const re = new RegExp(`<div[^>]*class="modal-backdrop"[^>]*x-show="${flag}"[^>]*style="[^"]*z-index:\\s*(\\d+)`, 's');
+  const m = html.match(re);
+  assert.ok(m, `弹窗 ${flag} 缺少显式 z-index`);
+  return Number(m[1]);
+}
+const zSlotEdit = extractModalZIndex('slotEditOpen');
+const zStepEdit = extractModalZIndex('stepEditOpen');
+const zFolderPicker = extractModalZIndex('planFolderPickerOpen');
+const zTrackPicker = extractModalZIndex('planTrackPickerOpen');
+const zDupPrompt = extractModalZIndex('duplicatePlanPromptOpen');
+assert.ok(zStepEdit > zSlotEdit, `stepEditOpen z-index(${zStepEdit}) 必须高于 slotEditOpen(${zSlotEdit})`);
+assert.ok(zFolderPicker > zStepEdit, `planFolderPickerOpen z-index(${zFolderPicker}) 必须高于 stepEditOpen(${zStepEdit})`);
+assert.ok(zTrackPicker > zStepEdit, `planTrackPickerOpen z-index(${zTrackPicker}) 必须高于 stepEditOpen(${zStepEdit})`);
+assert.ok(zDupPrompt > zFolderPicker, `duplicatePlanPromptOpen z-index(${zDupPrompt}) 必须高于 planFolderPickerOpen(${zFolderPicker})`);
+assert.ok(html.indexOf('x-show="stepEditOpen"') > html.indexOf('x-show="slotEditOpen"'), 'stepEditOpen 应位于 slotEditOpen DOM 之后');
+const wheelZMatch = css.match(/\.wheel-backdrop\s*\{\s*z-index:\s*(\d+)\s*;/);
+assert.ok(wheelZMatch && Number(wheelZMatch[1]) >= 80 && Number(wheelZMatch[1]) > zStepEdit, '.wheel-backdrop 应具备独立且高于步骤弹窗的 z-index (>= 80)');
+const slotAddBtnBlock = html.slice(html.indexOf('x-show="slotEditOpen"'), html.indexOf('x-show="timeWheelOpen"'));
+assert.ok(!slotAddBtnBlock.includes('slotEditOpen = false; addStep(cur)'), '时段编辑弹窗内添加步骤不应关闭父时段弹窗');
+const hasOpenBlock = js.slice(js.indexOf('hasOpenModal() {'), js.indexOf('syncModalScrollLock() {'));
+assert.ok(hasOpenBlock.includes('this.duplicatePlanPromptOpen'), 'hasOpenModal() 应包含 duplicatePlanPromptOpen');
+const closeTopBlock = js.slice(js.indexOf('closeTopmostModal() {'), js.indexOf('refreshVisibleState() {'));
+assert.ok(closeTopBlock.includes('this.duplicatePlanPromptOpen'), 'closeTopmostModal() 应包含 duplicatePlanPromptOpen');
+assert.ok(closeTopBlock.indexOf('this.stepEditOpen') < closeTopBlock.indexOf('this.slotEditOpen'), 'closeTopmostModal() 中 stepEditOpen 必须排在 slotEditOpen 之前');
+
+// 6. assets/web 与 web-console 镜像一致
 ['index.html', 'sw.js', 'css/style.css', 'js/app.js'].forEach((rel) => {
   const src = fs.readFileSync(path.join(webRoot, rel), 'utf8');
   const dst = fs.readFileSync(path.join(assetsRoot, rel), 'utf8');

@@ -106,7 +106,6 @@ fun SettingsScreen(
     val cacheEvicting by viewModel.cacheEvicting.collectAsState()
 
     var currentRoute by rememberSaveable { mutableStateOf<SettingsRoute?>(null) }
-    var showQrCode by remember { mutableStateOf(false) }
     var infoDialogTitle by remember { mutableStateOf<String?>(null) }
     var infoDialogBody by remember { mutableStateOf("") }
     val showInfo: (String, String) -> Unit = { title, body ->
@@ -207,8 +206,6 @@ fun SettingsScreen(
                             cloudMountBusy = cloudMountBusy,
                             cacheStats = cacheStats,
                             cacheEvicting = cacheEvicting,
-                            showQrCode = showQrCode,
-                            onToggleQrCode = { showQrCode = !showQrCode },
                             publicWebUrl = publicWebUrl,
                             onPublicWebUrlChange = { publicWebUrl = it },
                             tlsUrl = tlsUrl,
@@ -263,8 +260,6 @@ private fun SettingsRouteBody(
     cloudMountBusy: Boolean,
     cacheStats: CacheStatsSnapshot,
     cacheEvicting: Boolean,
-    showQrCode: Boolean,
-    onToggleQrCode: () -> Unit,
     publicWebUrl: String,
     onPublicWebUrlChange: (String) -> Unit,
     tlsUrl: String,
@@ -299,8 +294,6 @@ private fun SettingsRouteBody(
             settings = settings,
             mqttState = mqttState,
             localWebState = localWebState,
-            showQrCode = showQrCode,
-            onToggleQrCode = onToggleQrCode,
             onOpenAdvanced = { onNavigate(SettingsRoute.REMOTE_ADVANCED) },
             viewModel = viewModel
         )
@@ -398,7 +391,7 @@ private fun SettingsOverviewPage(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = XuntingDimens.PageHorizontal)
-            .padding(top = 6.dp, bottom = XuntingDimens.FloatingNavBottomSpace),
+            .padding(bottom = XuntingDimens.FloatingNavBottomSpace),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         SettingsHeroHeader(
@@ -508,11 +501,6 @@ private fun SettingsHeroHeader(
 
     val hasDanger = openListError || lowStorage || highTemp
     val hasWarn = lowBattery || missingPermissions > 0
-    val statusDotColor = when {
-        hasDanger -> colors.error
-        hasWarn -> colors.tertiary
-        else -> colors.primary
-    }
     val headline = when {
         openListError -> "网盘服务异常"
         lowStorage -> "本机存储紧张"
@@ -527,56 +515,17 @@ private fun SettingsHeroHeader(
         else -> "权限与后台保活全部就绪 · 点击复检"
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
-            ) {
-                SettingsStatusDot(color = statusDotColor, size = 7.dp)
-                Text(
-                    text = "${AppBrandConfig.APP_DISPLAY_NAME} · 版本 v${BuildConfig.VERSION_NAME}",
-                    fontSize = 12.5.sp,
-                    lineHeight = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(colors.surface)
-                    .border(1.dp, extended.line, CircleShape)
-                    .clickable(onClick = onRefresh),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = HearthIcons.Refresh,
-                    contentDescription = "刷新本机状态",
-                    tint = colors.onSurfaceVariant,
-                    modifier = Modifier.size(15.dp)
-                )
-            }
-        }
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .weight(1f)
                 .clip(RoundedCornerShape(12.dp))
                 .clickable(onClick = onOpenHealth)
-                .padding(vertical = 4.dp),
+                .padding(bottom = 2.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Text(
@@ -612,6 +561,22 @@ private fun SettingsHeroHeader(
                     modifier = Modifier.size(14.dp)
                 )
             }
+        }
+        Box(
+            modifier = Modifier
+                .size(30.dp)
+                .clip(CircleShape)
+                .background(colors.surface)
+                .border(1.dp, extended.line, CircleShape)
+                .clickable(onClick = onRefresh),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = HearthIcons.Refresh,
+                contentDescription = "刷新本机状态",
+                tint = colors.onSurfaceVariant,
+                modifier = Modifier.size(15.dp)
+            )
         }
     }
 }

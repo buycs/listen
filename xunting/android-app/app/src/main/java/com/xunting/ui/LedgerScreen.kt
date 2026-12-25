@@ -71,7 +71,6 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val ROLE_FILTER_ALL = "ALL"
-private const val ROLE_FILTER_UNASSIGNED = "unassigned"
 
 /**
  * 独立全屏「熏听账本」二级页（对齐 Web v230，全部来自真实本地数据库聚合）：
@@ -114,7 +113,7 @@ fun LedgerScreen(
     LaunchedEffect(multiRoleEnabled, activeRoles) {
         if (!multiRoleEnabled) {
             if (roleFilter != ROLE_FILTER_ALL) roleFilter = ROLE_FILTER_ALL
-        } else if (roleFilter != ROLE_FILTER_ALL && roleFilter != ROLE_FILTER_UNASSIGNED) {
+        } else if (roleFilter != ROLE_FILTER_ALL) {
             if (activeRoles.none { it.id == roleFilter }) roleFilter = ROLE_FILTER_ALL
         }
     }
@@ -234,7 +233,7 @@ fun LedgerScreen(
             onSave = { nextIds ->
                 editingRolesRecord = null
                 viewModel.updatePlayLogRoles(rec.logId, nextIds) {
-                    viewModel.showToast("已更新听众归属")
+                    viewModel.showToast("角色标签已保存")
                     reloadStats()
                 }
             }
@@ -352,7 +351,6 @@ private fun LedgerMainBody(
                 onOpenGoalEditor = onOpenGoalEditor,
                 onSelectDate = onSelectDate,
                 onClearDateFilter = onClearDateFilter,
-                onOpenRolePicker = onOpenRolePicker,
                 onRequestDeleteRecord = onRequestDeleteRecord
             )
             2 -> LedgerMonthSection(
@@ -365,7 +363,6 @@ private fun LedgerMainBody(
                 dayLogsLoading = dayLogsLoading,
                 onSelectDate = onSelectDate,
                 onClearDateFilter = onClearDateFilter,
-                onOpenRolePicker = onOpenRolePicker,
                 onRequestDeleteRecord = onRequestDeleteRecord
             )
             else -> LedgerAllSection(
@@ -454,14 +451,6 @@ private fun LedgerRoleFilterStrip(
                 )
             }
         }
-        HearthChip(
-            text = "未归属",
-            tone = if (selectedFilter == ROLE_FILTER_UNASSIGNED) HearthChipTone.AccentSoft else HearthChipTone.Surface,
-            height = 32.dp,
-            horizontalPadding = 12.dp,
-            fontSize = 12.5f,
-            onClick = { onSelect(ROLE_FILTER_UNASSIGNED) }
-        )
     }
 }
 
@@ -680,7 +669,6 @@ private fun LedgerWeekSection(
     onOpenGoalEditor: () -> Unit,
     onSelectDate: (String) -> Unit,
     onClearDateFilter: () -> Unit,
-    onOpenRolePicker: (PlayRecordDto) -> Unit,
     onRequestDeleteRecord: (PlayRecordDto) -> Unit
 ) {
     val weekDays = remember(stats.daily) { buildLedgerWeekDays(stats.daily) }
@@ -758,7 +746,6 @@ private fun LedgerWeekSection(
                     roles = roles,
                     multiRoleEnabled = multiRoleEnabled,
                     onClear = onClearDateFilter,
-                    onOpenRolePicker = onOpenRolePicker,
                     onRequestDelete = onRequestDeleteRecord
                 )
             }
@@ -782,7 +769,6 @@ private fun LedgerMonthSection(
     dayLogsLoading: Boolean,
     onSelectDate: (String) -> Unit,
     onClearDateFilter: () -> Unit,
-    onOpenRolePicker: (PlayRecordDto) -> Unit,
     onRequestDeleteRecord: (PlayRecordDto) -> Unit
 ) {
     val today = remember { LocalDate.now() }
@@ -829,7 +815,6 @@ private fun LedgerMonthSection(
                     roles = roles,
                     multiRoleEnabled = multiRoleEnabled,
                     onClear = onClearDateFilter,
-                    onOpenRolePicker = onOpenRolePicker,
                     onRequestDelete = onRequestDeleteRecord
                 )
             }
@@ -949,7 +934,6 @@ private fun LedgerDayDrilldownBlock(
     roles: List<ChildRole>,
     multiRoleEnabled: Boolean,
     onClear: () -> Unit,
-    onOpenRolePicker: (PlayRecordDto) -> Unit,
     onRequestDelete: (PlayRecordDto) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1006,7 +990,6 @@ private fun LedgerDayDrilldownBlock(
                 roles = roles,
                 multiRoleEnabled = multiRoleEnabled,
                 emptyText = "当日无音频收听流水。",
-                onOpenRolePicker = onOpenRolePicker,
                 onRequestDelete = onRequestDelete
             )
         }
@@ -1020,7 +1003,7 @@ private fun LedgerPlayRecordListCard(
     roles: List<ChildRole>,
     multiRoleEnabled: Boolean,
     emptyText: String,
-    onOpenRolePicker: (PlayRecordDto) -> Unit,
+    onOpenRolePicker: ((PlayRecordDto) -> Unit)? = null,
     onRequestDelete: (PlayRecordDto) -> Unit
 ) {
     val extended = LocalHearthColors.current
@@ -1045,7 +1028,7 @@ private fun LedgerPlayRecordListCard(
                     record = rec,
                     roles = roles,
                     multiRoleEnabled = multiRoleEnabled,
-                    onOpenRolePicker = { onOpenRolePicker(rec) },
+                    onOpenRolePicker = onOpenRolePicker?.let { handler -> { handler(rec) } },
                     onRequestDelete = { onRequestDelete(rec) }
                 )
             }
@@ -1064,7 +1047,7 @@ private fun LedgerPlayRecordRow(
     record: PlayRecordDto,
     roles: List<ChildRole>,
     multiRoleEnabled: Boolean,
-    onOpenRolePicker: () -> Unit,
+    onOpenRolePicker: (() -> Unit)?,
     onRequestDelete: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1094,7 +1077,7 @@ private fun LedgerPlayRecordRow(
                 maxLines = 1,
                 softWrap = false
             )
-            if (multiRoleEnabled) {
+            if (multiRoleEnabled && onOpenRolePicker != null) {
                 CompositionLocalProvider(LocalMinimumInteractiveComponentSize provides Dp.Unspecified) {
                     Box(
                         modifier = Modifier
@@ -1234,7 +1217,7 @@ private fun LedgerRecordRoleSheet(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "可多选孩子共同收听；全部不选则归为「未归属」。",
+                text = "可多选孩子共同收听；全部不选表示未指定角色。",
                 fontSize = 12.5.sp,
                 color = extended.ink3
             )

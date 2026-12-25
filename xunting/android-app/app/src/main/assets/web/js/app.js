@@ -33,7 +33,7 @@ function xuntingApp() {
 
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v232',
+    webShellVersion: 'v233',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');
@@ -416,6 +416,7 @@ function xuntingApp() {
 
     hasOpenModal() {
       return !!(
+        this.duplicatePlanPromptOpen ||
         this.planFolderPickerOpen || this.planTrackPickerOpen ||
         (this.planEditOpen && this.planEditDraft) || this.stepEditOpen ||
         this.copySlotTarget !== null || this.clearModeOpen || this.batchDeleteOpen || this.bulkCopyOpen ||
@@ -452,6 +453,7 @@ function xuntingApp() {
         { open: this.pairingOpen, close: () => this.closePairing() },
         { open: this.timeWheelOpen, close: () => { this.timeWheelOpen = false; } },
         { open: this.wheelOpen, close: () => { this.wheelOpen = false; } },
+        { open: this.duplicatePlanPromptOpen, close: () => this.closeDuplicatePlanPrompt() },
         { open: this.statsGoalEditOpen, close: () => this.closeStatsGoalEditor() },
         { open: this.sleepTimerOpen, close: () => { this.sleepTimerOpen = false; } },
         { open: this.soundSheetOpen, close: () => { this.soundSheetOpen = false; } },
@@ -474,8 +476,8 @@ function xuntingApp() {
         { open: this.batchDeleteOpen, close: () => this.closeBatchDeleteConfirm() },
         { open: this.planFolderPickerOpen, close: () => this.closePlanFolderPicker() },
         { open: this.planTrackPickerOpen, close: () => { this.planTrackPickerOpen = false; } },
-        { open: this.planEditOpen && !!this.planEditDraft, close: () => this.closePlanEditor() },
         { open: this.stepEditOpen, close: () => { this.stepEditOpen = false; } },
+        { open: this.planEditOpen && !!this.planEditDraft, close: () => this.closePlanEditor() },
         { open: this.slotEditOpen, close: () => { this.slotEditOpen = false; } },
         // 全局 Esc 层级：最上层弹窗 → ⋮ 下拉菜单 → 退出批量选择态
         { open: this.modeMenuOpen, close: () => this.closeModeMenu() },

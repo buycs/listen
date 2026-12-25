@@ -46,7 +46,7 @@ import kotlin.math.roundToInt
 /**
  * 统一「添加时段」与「编辑时段与步骤」底部弹层：
  * - 新增态：配置触发时间、时段名称与本场音量
- * - 编辑态：拉高至 86% 屏高，一站式承接时间/名称/音量与串播步骤管理（新增/改参数/改计划/上移/下移/删除）
+ * - 编辑态：拉高至 86% 屏高，一站式承接时间/名称/音量与串播步骤管理（新增/改参数/上移/下移/删除）
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -65,7 +65,6 @@ internal fun AddOrEditSlotSheet(
     onConfirm: (String, String, Int?, Int?) -> Unit,
     onAddStep: (() -> Unit)? = null,
     onEditStep: ((ScheduleStepEntity) -> Unit)? = null,
-    onEditPlan: ((planId: Long, stepId: Long) -> Unit)? = null,
     onMoveStep: ((stepId: Long, moveUp: Boolean) -> Unit)? = null,
     onDeleteStep: ((ScheduleStepEntity) -> Unit)? = null
 ) {
@@ -151,7 +150,6 @@ internal fun AddOrEditSlotSheet(
                     ebbinghausLastAdvanceDateByPlan = ebbinghausLastAdvanceDateByPlan,
                     onAddStep = onAddStep,
                     onEditStep = onEditStep,
-                    onEditPlan = onEditPlan,
                     onMoveStep = onMoveStep,
                     onDeleteStep = onDeleteStep
                 )
@@ -282,7 +280,6 @@ private fun SlotEditorStepsSection(
     ebbinghausLastAdvanceDateByPlan: Map<Long, String>,
     onAddStep: (() -> Unit)?,
     onEditStep: ((ScheduleStepEntity) -> Unit)?,
-    onEditPlan: ((planId: Long, stepId: Long) -> Unit)?,
     onMoveStep: ((stepId: Long, moveUp: Boolean) -> Unit)?,
     onDeleteStep: ((ScheduleStepEntity) -> Unit)?
 ) {
@@ -379,9 +376,6 @@ private fun SlotEditorStepsSection(
                             )
                         } ?: "",
                         onEditStep = { onEditStep?.invoke(step) },
-                        onEditPlan = if (plan != null && onEditPlan != null) {
-                            { onEditPlan(plan.id, step.id) }
-                        } else null,
                         onMoveUp = if (idx > 0 && onMoveStep != null) {
                             { onMoveStep(step.id, true) }
                         } else null,
@@ -406,7 +400,6 @@ private fun SlotEditorStepRow(
     plan: ListeningPlanEntity?,
     summary: String,
     onEditStep: () -> Unit,
-    onEditPlan: (() -> Unit)?,
     onMoveUp: (() -> Unit)?,
     onMoveDown: (() -> Unit)?,
     onDelete: (() -> Unit)?
@@ -452,22 +445,6 @@ private fun SlotEditorStepRow(
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        if (onEditPlan != null) {
-            Box(
-                modifier = Modifier
-                    .size(28.dp)
-                    .clip(CircleShape)
-                    .clickable(onClick = onEditPlan),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = HearthIcons.Book,
-                    contentDescription = "编辑计划设置",
-                    tint = colors.onSurfaceVariant,
-                    modifier = Modifier.size(15.dp)
                 )
             }
         }

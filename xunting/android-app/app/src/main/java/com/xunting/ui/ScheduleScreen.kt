@@ -170,7 +170,6 @@ fun ScheduleScreen(
     var editingSlotId by remember { mutableStateOf<Long?>(null) }
     val editingSlot = editingSlotId?.let { id -> ui.slots.firstOrNull { it.id == id } }
     var changeSourcePlanId by remember { mutableStateOf<Long?>(null) }
-    var changeSourceStepId by remember { mutableStateOf<Long?>(null) }
     var addStepSlotId by remember { mutableStateOf<Long?>(null) }
     var newPlanSlotId by remember { mutableStateOf<Long?>(null) }
     var copySlotTarget by remember { mutableStateOf<ScheduleSlotEntity?>(null) }
@@ -184,7 +183,6 @@ fun ScheduleScreen(
     var showFolderPicker by remember { mutableStateOf(false) }
     var showCloudPicker by remember { mutableStateOf(false) }
     var editingPlanId by remember { mutableStateOf<Long?>(null) }
-    var editingPlanStepId by remember { mutableStateOf<Long?>(null) }
     val editingPlan = editingPlanId?.let { id -> ui.plans.firstOrNull { it.id == id } }
     var deletingPlan by remember { mutableStateOf<ListeningPlanEntity?>(null) }
     var deletingSlot by remember { mutableStateOf<ScheduleSlotEntity?>(null) }
@@ -200,7 +198,6 @@ fun ScheduleScreen(
         editingPlanId?.let { id ->
             if (ui.plans.none { it.id == id }) {
                 editingPlanId = null
-                editingPlanStepId = null
                 viewModel.showToast("该计划已被远程删除")
             }
         }
@@ -238,7 +235,6 @@ fun ScheduleScreen(
         val id = pendingPlanEditId ?: return@LaunchedEffect
         ui.plans.firstOrNull { it.id == id } ?: return@LaunchedEffect
         editingPlanId = id
-        editingPlanStepId = null
         viewModel.consumePendingPlanEdit()
     }
     // 添加步骤后自动打开该步骤的参数弹窗
@@ -392,7 +388,6 @@ fun ScheduleScreen(
             onCreatePlan = { showFolderPicker = true },
             onEditPlan = { planId ->
                 editingPlanId = planId
-                editingPlanStepId = null
             },
             onAdvancePlanCursor = { planId, delta -> viewModel.advancePlanCursor(planId, delta) },
             onOpenPlanMenu = { planMenuTarget = it }
@@ -483,7 +478,6 @@ fun ScheduleScreen(
         onEditPlanFromMenu = { plan ->
             planMenuTarget = null
             editingPlanId = plan.id
-            editingPlanStepId = null
         },
         onChangePlanSourceFromMenu = { planId ->
             planMenuTarget = null
@@ -516,10 +510,6 @@ fun ScheduleScreen(
         onDismissEditingSlot = { editingSlotId = null },
         onRequestAddStepFromSlotEditor = { addStepSlotId = it },
         onEditStepFromSlotEditor = { editingStep = it },
-        onEditPlanFromSlotEditor = { planId, stepId ->
-            editingPlanId = planId
-            editingPlanStepId = stepId
-        },
         addStepSlotId = addStepSlotId,
         onDismissAddStep = { addStepSlotId = null },
         onRequestNewPlanForSlot = { slotId ->
@@ -530,7 +520,6 @@ fun ScheduleScreen(
         showFolderPicker = showFolderPicker,
         showCloudPicker = showCloudPicker,
         changeSourcePlanId = changeSourcePlanId,
-        changeSourceStepId = changeSourceStepId,
         newPlanSlotId = newPlanSlotId,
         onSwitchFolderToCloud = {
             showFolderPicker = false
@@ -540,32 +529,22 @@ fun ScheduleScreen(
             showFolderPicker = false
             showCloudPicker = false
             changeSourcePlanId = null
-            changeSourceStepId = null
             newPlanSlotId = null
         },
         onPlanEditSelected = { planId ->
             editingPlanId = planId
-            editingPlanStepId = null
         },
         duplicatePlanCandidate = duplicatePlanCandidate,
         onDuplicatePlanCandidateChange = { duplicatePlanCandidate = it },
         editingStep = editingStep,
         onDismissEditingStep = { editingStep = null },
         editingPlan = editingPlan,
-        editingPlanStepId = editingPlanStepId,
         onDismissEditingPlan = {
             editingPlanId = null
-            editingPlanStepId = null
         },
-        onChangeSourceFromPlanEditor = { planId, stepId ->
+        onChangeSourceFromPlanEditor = { planId ->
             editingPlanId = null
-            if (stepId != null) {
-                changeSourcePlanId = planId
-                changeSourceStepId = stepId
-                showFolderPicker = true
-            } else {
-                pendingGlobalSourcePlanId = planId
-            }
+            pendingGlobalSourcePlanId = planId
         },
         onResetEbbinghausFromPlanEditor = { planId ->
             editingPlanId = null
@@ -587,7 +566,6 @@ fun ScheduleScreen(
         onPendingGlobalSourceConfirmed = { planId ->
             pendingGlobalSourcePlanId = null
             changeSourcePlanId = planId
-            changeSourceStepId = null
             showFolderPicker = true
         },
         onPendingGlobalSourceDismiss = { pendingGlobalSourcePlanId = null },
@@ -844,14 +822,12 @@ private fun ScheduleOverlayEditors(
     onDismissEditingSlot: () -> Unit,
     onRequestAddStepFromSlotEditor: (Long) -> Unit,
     onEditStepFromSlotEditor: (ScheduleStepEntity) -> Unit,
-    onEditPlanFromSlotEditor: (Long, Long) -> Unit,
     addStepSlotId: Long?,
     onDismissAddStep: () -> Unit,
     onRequestNewPlanForSlot: (Long) -> Unit,
     showFolderPicker: Boolean,
     showCloudPicker: Boolean,
     changeSourcePlanId: Long?,
-    changeSourceStepId: Long?,
     newPlanSlotId: Long?,
     onSwitchFolderToCloud: () -> Unit,
     onClearPickers: () -> Unit,
@@ -861,9 +837,8 @@ private fun ScheduleOverlayEditors(
     editingStep: ScheduleStepEntity?,
     onDismissEditingStep: () -> Unit,
     editingPlan: ListeningPlanEntity?,
-    editingPlanStepId: Long?,
     onDismissEditingPlan: () -> Unit,
-    onChangeSourceFromPlanEditor: (Long, Long?) -> Unit,
+    onChangeSourceFromPlanEditor: (Long) -> Unit,
     onResetEbbinghausFromPlanEditor: (Long) -> Unit,
     copySlotTarget: ScheduleSlotEntity?,
     onCopySlotTargetChange: (ScheduleSlotEntity?) -> Unit,
@@ -921,7 +896,6 @@ private fun ScheduleOverlayEditors(
             },
             onAddStep = { onRequestAddStepFromSlotEditor(slot.id) },
             onEditStep = onEditStepFromSlotEditor,
-            onEditPlan = onEditPlanFromSlotEditor,
             onMoveStep = { stepId, moveUp -> viewModel.moveStep(stepId, moveUp) },
             onDeleteStep = { step -> onDeletingStepChange(step) }
         )
@@ -969,7 +943,6 @@ private fun ScheduleOverlayEditors(
                             viewModel.createPlanForSlot(newPlanSlotId, folder)
                         }
                     }
-                    changeSourceStepId != null -> viewModel.changeStepSource(changeSourceStepId, folder.relativePath)
                     changeSourcePlanId != null -> {
                         viewModel.changePlanSource(changeSourcePlanId, folder.relativePath)
                         onPlanEditSelected(changeSourcePlanId)
@@ -1007,7 +980,6 @@ private fun ScheduleOverlayEditors(
                             viewModel.createPlanForSlotFromCloud(newPlanSlotId, path, name)
                         }
                     }
-                    changeSourceStepId != null -> viewModel.changeStepSourceFromCloud(changeSourceStepId, path)
                     changeSourcePlanId != null -> {
                         viewModel.changePlanSourceFromCloud(changeSourcePlanId, path)
                         onPlanEditSelected(changeSourcePlanId)
@@ -1063,7 +1035,7 @@ private fun ScheduleOverlayEditors(
             roundsRuntime = ui.slidingRoundsByPlan[plan.id],
             loadTracks = viewModel::loadPlanTracks,
             sharedHint = sharedPlanHint(plan.id, ui.slots, ui.stepsBySlot, customModeName),
-            onChangeSource = { onChangeSourceFromPlanEditor(plan.id, editingPlanStepId) },
+            onChangeSource = { onChangeSourceFromPlanEditor(plan.id) },
             onResetEbbinghaus = { onResetEbbinghausFromPlanEditor(plan.id) },
             onDismiss = onDismissEditingPlan,
             onSave = {
@@ -2817,7 +2789,6 @@ private fun HearthTimelineSlotRow(
                     roles = roles,
                     multiRoleEnabled = multiRoleEnabled,
                     onAddStep = onAddStep,
-                    onOpenSlotEditor = { onEditSlot(slot) },
                     onEditStep = onEditStep,
                     onPlayStep = onPlayStep,
                     onShowStepRoles = onShowStepRoles
@@ -2899,7 +2870,6 @@ private fun TimelineStepsCard(
     roles: List<ChildRole>,
     multiRoleEnabled: Boolean,
     onAddStep: () -> Unit,
-    onOpenSlotEditor: () -> Unit,
     onEditStep: (ScheduleStepEntity) -> Unit,
     onPlayStep: (ScheduleStepEntity) -> Unit,
     onShowStepRoles: (List<ChildRole>) -> Unit
@@ -2988,7 +2958,7 @@ private fun TimelineStepsCard(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .clickable { onOpenSlotEditor() }
+                            .clickable { onEditStep(step) }
                     ) {
                         Text(
                             text = plan?.name ?: "（计划已删除）",
