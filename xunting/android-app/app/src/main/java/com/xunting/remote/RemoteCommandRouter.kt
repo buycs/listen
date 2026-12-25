@@ -646,7 +646,7 @@ class RemoteCommandRouter(
                     val savedId = withContext(Dispatchers.IO) {
                         val dao = db.scheduleSlotDao()
                         val duplicate = dao.find(mode, startTime)
-                        if (duplicate != null && duplicate.id != id) error("该模式已有 $startTime 的时间槽")
+                        if (duplicate != null && duplicate.id != id) error("该模式已有 $startTime 的时段")
                         if (id > 0L) {
                             dao.update(
                                 ScheduleSlotEntity(

@@ -163,6 +163,8 @@ function xuntingApp() {
     customRenameDraft: '',
     newSlotTime: '16:25',
     newSlotLabel: '',
+    newSlotSpeakerVol: '',
+    newSlotHeadsetVol: '',
     stepPlanPick: {},
     stepEditOpen: false,
     stepEditDraft: { id: 0, slotId: 0, planId: 0, stopType: 'BY_DURATION', rounds: '1', perTrack: '1', totalPlays: '10', softMinutes: '20', hardMinutes: '20', maxDuration: '', followFolderSpeed: true, speed: 1, enabled: true, stepSpeedsText: '', gapMsText: '', roleIds: [], roleIdsTouched: false },
@@ -265,7 +267,7 @@ function xuntingApp() {
     timeWheelMinute: 30,
     timeWheelOnConfirm: null,
     slotEditOpen: false,
-    slotEditDraft: { id: 0, mode: 'SCHOOL_DAY', startTime: '', label: '', speakerVol: '', headsetVol: '' },
+    slotEditDraft: { id: 0, mode: 'SCHOOL_DAY', startTime: '', label: '', enabled: true, speakerVol: '', headsetVol: '' },
     timeWheelTargetTrigger: null,
 
     // 计划编辑器内直选网盘目录弹窗状态
@@ -3535,21 +3537,43 @@ function xuntingApp() {
       if (item && typeof item.action === 'function') item.action();
     },
 
+    openAddSlotSheet() {
+      this.newSlotSpeakerVol = '';
+      this.newSlotHeadsetVol = '';
+      this.addSlotSheetOpen = true;
+    },
+
     async addSlot() {
+      if (this.pending.addSlot) return;
       if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(this.newSlotTime || '')) {
         this.toast('请先选择触发时间');
         return;
       }
-      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
-      const res = await this.cmd('UPSERT_SLOT', {
-        mode: this.schedMode,
-        startTime: this.newSlotTime,
-        label: this.newSlotLabel
-      });
-      if (res) {
+      const parseVol = (v, max) => {
+        if (v === '' || v === null || v === undefined) return null;
+        const n = Number(v);
+        return Number.isFinite(n) ? Math.min(max, Math.max(0, Math.round(n))) : null;
+      };
+      const safetyCap = this.slotHeadsetSafetyCap();
+      this.pending.addSlot = true;
+      try {
+        const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
+        const res = await this.cmd('UPSERT_SLOT', {
+          mode: this.schedMode,
+          startTime: this.newSlotTime,
+          label: this.newSlotLabel,
+          speakerVolOverride: parseVol(this.newSlotSpeakerVol, 100),
+          headsetVolOverride: parseVol(this.newSlotHeadsetVol, safetyCap)
+        });
+        if (this.lastCmdError || !res) return;
         this.newSlotLabel = '';
+        this.newSlotSpeakerVol = '';
+        this.newSlotHeadsetVol = '';
+        this.addSlotSheetOpen = false;
         this._schedulePostWriteFallback(baseRev);
         this.toast('时段已添加');
+      } finally {
+        this.pending.addSlot = false;
       }
     },
 
@@ -3590,7 +3614,7 @@ function xuntingApp() {
       if (typeof fn === 'function') await fn();
     },
 
-    // ==================== 时间槽：时/分双轮盘 ====================
+    // ==================== 时段：时/分双轮盘与本场音量 ====================
 
     openSlotTimeWheel(currentTime, onConfirm) {
       const source = typeof currentTime === 'string' && currentTime ? currentTime : this.newSlotTime;
@@ -3639,43 +3663,89 @@ function xuntingApp() {
       this.timeWheelOpen = false;
     },
 
-    setSlotVolumeGlobal() {
-      this.slotEditDraft.speakerVol = '';
-      this.slotEditDraft.headsetVol = '';
-    },
-
-    setSlotVolumeCustom() {
+    slotHeadsetSafetyCap() {
       const settings = (this.status && this.status.settings) || {};
-      if (this.slotEditDraft.speakerVol === '') {
-        this.slotEditDraft.speakerVol = Math.min(100, Math.max(0, Number(settings.speakerDefaultVol) || 50));
+      return Math.min(100, Math.max(10, Number(settings.headsetMaxVol) || 45));
+    },
+
+    _slotVolRef(target) {
+      return target === 'add' ? 'add' : 'edit';
+    },
+
+    getSlotVolumeField(target, kind) {
+      if (this._slotVolRef(target) === 'add') {
+        return kind === 'headset' ? this.newSlotHeadsetVol : this.newSlotSpeakerVol;
       }
-      if (this.slotEditDraft.headsetVol === '') {
-        const safety = Math.min(100, Math.max(0, Number(settings.headsetMaxVol) || 45));
-        this.slotEditDraft.headsetVol = Math.min(safety, Math.max(0, Number(settings.scheduleHeadsetVol) || 60));
+      return kind === 'headset' ? this.slotEditDraft.headsetVol : this.slotEditDraft.speakerVol;
+    },
+
+    _setSlotVolumeField(target, kind, value) {
+      if (this._slotVolRef(target) === 'add') {
+        if (kind === 'headset') this.newSlotHeadsetVol = value;
+        else this.newSlotSpeakerVol = value;
+      } else {
+        if (kind === 'headset') this.slotEditDraft.headsetVol = value;
+        else this.slotEditDraft.speakerVol = value;
       }
     },
 
-    openSlotVolumeWheel(kind) {
+    isSlotVolumeCustom(target = 'edit') {
+      const spk = this.getSlotVolumeField(target, 'speaker');
+      const hs = this.getSlotVolumeField(target, 'headset');
+      return spk !== '' || hs !== '';
+    },
+
+    setSlotVolumeGlobal(target = 'edit') {
+      this._setSlotVolumeField(target, 'speaker', '');
+      this._setSlotVolumeField(target, 'headset', '');
+    },
+
+    setSlotVolumeCustom(target = 'edit') {
+      const settings = (this.status && this.status.settings) || {};
+      const defaultSpk = settings.speakerDefaultVol == null ? 50 : Number(settings.speakerDefaultVol);
+      const defaultHs = settings.scheduleHeadsetVol == null ? 45 : Number(settings.scheduleHeadsetVol);
+      if (this.getSlotVolumeField(target, 'speaker') === '') {
+        this._setSlotVolumeField(target, 'speaker', Math.min(100, Math.max(0, Math.round(Number.isFinite(defaultSpk) ? defaultSpk : 50))));
+      }
+      if (this.getSlotVolumeField(target, 'headset') === '') {
+        const safety = this.slotHeadsetSafetyCap();
+        this._setSlotVolumeField(target, 'headset', Math.min(safety, Math.max(0, Math.round(Number.isFinite(defaultHs) ? defaultHs : 45))));
+      }
+    },
+
+    stepSlotVolume(target, kind, delta) {
+      const isHeadset = kind === 'headset';
+      const max = isHeadset ? this.slotHeadsetSafetyCap() : 100;
+      const settings = (this.status && this.status.settings) || {};
+      const fallback = isHeadset
+        ? Math.min(max, settings.scheduleHeadsetVol == null ? 45 : Number(settings.scheduleHeadsetVol))
+        : (settings.speakerDefaultVol == null ? 50 : Number(settings.speakerDefaultVol));
+      const raw = this.getSlotVolumeField(target, kind);
+      const cur = (raw === '' || raw === null || raw === undefined) ? fallback : Number(raw);
+      const next = Math.min(max, Math.max(0, Math.round((Number.isFinite(cur) ? cur : fallback) + Number(delta || 0))));
+      this._setSlotVolumeField(target, kind, next);
+    },
+
+    openSlotVolumeWheel(kind, target = 'edit') {
       const isHeadset = kind === 'headset';
       const settings = (this.status && this.status.settings) || {};
-      const max = isHeadset
-        ? Math.min(100, Math.max(0, Number(settings.headsetMaxVol) || 45))
-        : 100;
-      const raw = isHeadset ? this.slotEditDraft.headsetVol : this.slotEditDraft.speakerVol;
+      const max = isHeadset ? this.slotHeadsetSafetyCap() : 100;
+      const defaultHs = settings.scheduleHeadsetVol == null ? 45 : Number(settings.scheduleHeadsetVol);
+      const defaultSpk = settings.speakerDefaultVol == null ? 50 : Number(settings.speakerDefaultVol);
+      const raw = this.getSlotVolumeField(target, kind);
       const current = (raw === '' || raw === null || raw === undefined)
-        ? (isHeadset ? Math.min(max, Number(settings.scheduleHeadsetVol) || 60) : Number(settings.speakerDefaultVol) || 50)
+        ? (isHeadset ? Math.min(max, defaultHs) : defaultSpk)
         : Number(raw);
       const options = [];
       for (let v = 0; v <= max; v += 1) options.push({ value: v, label: v + '%' });
       let idx = options.findIndex((o) => o.value === Math.round(current));
       if (idx < 0) idx = 0;
       this.wheelTitle = isHeadset ? '本场耳机音量' : '本场外放音量';
-      this.wheelHint = '';
+      this.wheelHint = isHeadset ? ('不超过安全上限 ' + max + '%') : '';
       this.wheelOptions = options;
       this.wheelSelectedIdx = idx;
       this.wheelOnConfirm = (v) => {
-        if (isHeadset) this.slotEditDraft.headsetVol = Number(v);
-        else this.slotEditDraft.speakerVol = Number(v);
+        this._setSlotVolumeField(target, kind, Number(v));
       };
       this.wheelOpen = true;
       this.$nextTick(() => {
@@ -3731,6 +3801,7 @@ function xuntingApp() {
         mode: slot.mode,
         startTime: slot.startTime,
         label: slot.label || '',
+        enabled: slot.enabled !== false,
         speakerVol: slot.speakerVolOverride == null ? '' : String(slot.speakerVolOverride),
         headsetVol: slot.headsetVolOverride == null ? '' : String(slot.headsetVolOverride)
       };
@@ -3746,10 +3817,10 @@ function xuntingApp() {
       }
       this.pending.saveSlot = true;
       try {
-        const parseVol = (v) => {
+        const parseVol = (v, max) => {
           if (v === '' || v === null || v === undefined) return null;
           const n = Number(v);
-          return Number.isFinite(n) ? Math.min(100, Math.max(0, Math.round(n))) : null;
+          return Number.isFinite(n) ? Math.min(max, Math.max(0, Math.round(n))) : null;
         };
         const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
         await this.cmd('UPSERT_SLOT', {
@@ -3757,8 +3828,9 @@ function xuntingApp() {
           mode: d.mode,
           startTime: d.startTime,
           label: d.label,
-          speakerVolOverride: parseVol(d.speakerVol),
-          headsetVolOverride: parseVol(d.headsetVol)
+          enabled: d.enabled !== false,
+          speakerVolOverride: parseVol(d.speakerVol, 100),
+          headsetVolOverride: parseVol(d.headsetVol, this.slotHeadsetSafetyCap())
         });
         if (this.lastCmdError) return;
         this.slotEditOpen = false;

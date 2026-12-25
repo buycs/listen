@@ -12,9 +12,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -30,6 +33,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -44,9 +50,10 @@ import com.xunting.ui.theme.LocalHearthColors
 import kotlin.math.roundToInt
 
 /**
- * 统一「添加时段」与「编辑时段与步骤」底部弹层：
- * - 新增态：配置触发时间、时段名称与本场音量
- * - 编辑态：拉高至 86% 屏高，一站式承接时间/名称/音量与串播步骤管理（新增/改参数/上移/下移/删除）
+ * 统一「添加时段」与「编辑时段与步骤」底部弹层（严格回归原设计极简骨架，零套娃、保功能）：
+ * - 纯白弹层底 + 扁平暖米 12.dp 圆角控件，无冗余副标与外包大卡片
+ * - 主弹层点击时间框弹出子 BottomSheet 选时/分；本场音量分段不套外框，自定义时展开紧凑步进卡
+ * - 底栏单全宽深绿主胶囊（新增「添加」/ 编辑「保存时段」）
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -84,29 +91,26 @@ internal fun AddOrEditSlotSheet(
                 .coerceIn(0, headsetSafetyCap.coerceAtLeast(1))
         )
     }
+    var showTimePicker by remember { mutableStateOf(false) }
     var volumeEditKind by remember { mutableStateOf<String?>(null) }
 
+    val formattedTime = "%02d:%02d".format(hour, minute)
+    val sheetTitle = if (isEditing) {
+        "$formattedTime · ${label.trim().ifBlank { "编辑时段" }}"
+    } else {
+        "添加时段"
+    }
+
     HearthBottomSheet(
-        title = if (isEditing) {
-            "编辑时段与步骤 · ${modeLabel(mode, customModeName)}"
-        } else {
-            "添加时段 · ${modeLabel(mode, customModeName)}"
-        },
+        title = sheetTitle,
         onDismissRequest = onDismiss,
         sheetHeightFraction = if (isEditing) 0.86f else null,
         footer = {
             HearthPillButton(
-                text = "取消",
-                onClick = onDismiss,
-                variant = HearthButtonVariant.Secondary,
-                height = 44.dp,
-                modifier = Modifier.weight(1f)
-            )
-            HearthPillButton(
-                text = if (isEditing) "保存" else "添加",
+                text = if (isEditing) "保存时段" else "添加",
                 onClick = {
                     onConfirm(
-                        "%02d:%02d".format(hour, minute),
+                        formattedTime,
                         label,
                         if (customVolume) speakerVol.coerceIn(0, 100) else null,
                         if (customVolume) headsetVol.coerceIn(0, 100) else null
@@ -114,7 +118,7 @@ internal fun AddOrEditSlotSheet(
                 },
                 variant = HearthButtonVariant.Primary,
                 height = 44.dp,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.fillMaxWidth()
             )
         }
     ) {
@@ -124,20 +128,23 @@ internal fun AddOrEditSlotSheet(
                 .then(if (isEditing) Modifier.weight(1f) else Modifier.heightIn(max = 460.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             SlotEditorTimeAndVolumeSection(
-                hour = hour,
-                minute = minute,
-                onHourChange = { hour = it },
-                onMinuteChange = { minute = it },
+                isEditing = isEditing,
+                formattedTime = formattedTime,
+                onOpenTimePicker = { showTimePicker = true },
                 label = label,
-                onLabelChange = { label = it },
+                onLabelChange = { if (it.length <= 16) label = it },
                 customVolume = customVolume,
                 onCustomVolumeChange = { customVolume = it },
                 speakerVol = speakerVol,
                 headsetVol = headsetVol,
                 headsetSafetyCap = headsetSafetyCap,
+                onStepSpeakerVol = { delta -> speakerVol = (speakerVol + delta).coerceIn(0, 100) },
+                onStepHeadsetVol = { delta ->
+                    headsetVol = (headsetVol + delta).coerceIn(0, headsetSafetyCap.coerceIn(1, 100))
+                },
                 onOpenSpeakerVol = { volumeEditKind = "speaker" },
                 onOpenHeadsetVol = { volumeEditKind = "headset" }
             )
@@ -155,6 +162,19 @@ internal fun AddOrEditSlotSheet(
                 )
             }
         }
+    }
+
+    if (showTimePicker) {
+        SlotTimeWheelSheet(
+            initialHour = hour,
+            initialMinute = minute,
+            onDismiss = { showTimePicker = false },
+            onConfirm = { h, m ->
+                hour = h
+                minute = m
+                showTimePicker = false
+            }
+        )
     }
 
     volumeEditKind?.let { kind ->
@@ -175,10 +195,9 @@ internal fun AddOrEditSlotSheet(
 
 @Composable
 private fun SlotEditorTimeAndVolumeSection(
-    hour: Int,
-    minute: Int,
-    onHourChange: (Int) -> Unit,
-    onMinuteChange: (Int) -> Unit,
+    isEditing: Boolean,
+    formattedTime: String,
+    onOpenTimePicker: () -> Unit,
     label: String,
     onLabelChange: (String) -> Unit,
     customVolume: Boolean,
@@ -186,88 +205,273 @@ private fun SlotEditorTimeAndVolumeSection(
     speakerVol: Int,
     headsetVol: Int,
     headsetSafetyCap: Int,
+    onStepSpeakerVol: (Int) -> Unit,
+    onStepHeadsetVol: (Int) -> Unit,
     onOpenSpeakerVol: () -> Unit,
     onOpenHeadsetVol: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
     val extended = LocalHearthColors.current
+    val safeHeadsetCap = headsetSafetyCap.coerceIn(1, 100)
+
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text(
-            text = "%02d:%02d".format(hour, minute),
-            modifier = Modifier.fillMaxWidth(),
-            textAlign = TextAlign.Center,
-            fontSize = 36.sp,
-            lineHeight = 40.sp,
-            fontWeight = FontWeight.Light,
-            color = colors.onSurface,
-            style = MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum")
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            WheelColumn(
-                items = (0..23).toList(),
-                selected = hour,
-                onSelected = onHourChange,
-                labelOf = { "%02d 时".format(it) },
-                modifier = Modifier.weight(1f)
-            )
-            WheelColumn(
-                items = (0..11).map { it * 5 },
-                selected = minute,
-                onSelected = onMinuteChange,
-                labelOf = { "%02d 分".format(it) },
-                modifier = Modifier.weight(1f)
-            )
-        }
-        HearthTextField(
-            value = label,
-            onValueChange = onLabelChange,
-            label = "时段名称（可选）",
-            placeholder = "如：放学磨耳朵"
-        )
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(
-                text = "本场音量",
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = extended.ink3
-            )
-            HearthSegmentedControl(
-                options = listOf("跟随全局", "自定义"),
-                selectedIndex = if (customVolume) 1 else 0,
-                onSelect = { onCustomVolumeChange(it == 1) }
-            )
-            if (customVolume) {
-                Row(
-                    modifier = Modifier.padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    HearthPillButton(
-                        text = "外放 $speakerVol%",
-                        icon = HearthIcons.Speaker,
-                        onClick = onOpenSpeakerVol,
-                        variant = HearthButtonVariant.Secondary,
-                        height = 42.dp,
-                        modifier = Modifier.weight(1f)
-                    )
-                    HearthPillButton(
-                        text = "耳机 $headsetVol%",
-                        icon = HearthIcons.Headphones,
-                        onClick = onOpenHeadsetVol,
-                        variant = HearthButtonVariant.Secondary,
-                        height = 42.dp,
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Text(
-                    text = "耳机不超过安全上限 ${headsetSafetyCap.coerceIn(0, 100)}%",
-                    fontSize = 11.5.sp,
-                    color = extended.ink3,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+        if (isEditing) {
+            SlotSectionLabel("时间与名称")
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SlotFlatTimeBox(
+                    timeText = formattedTime,
+                    onClick = onOpenTimePicker,
+                    modifier = Modifier.width(114.dp)
+                )
+                SlotFlatNameInput(
+                    value = label,
+                    onValueChange = onLabelChange,
+                    placeholder = "名称（可选）",
+                    modifier = Modifier.weight(1f)
                 )
             }
+        } else {
+            SlotSectionLabel("触发时间")
+            SlotFlatTimeBox(
+                timeText = formattedTime,
+                onClick = onOpenTimePicker,
+                modifier = Modifier.fillMaxWidth()
+            )
+            SlotSectionLabel("时段名称")
+            SlotFlatNameInput(
+                value = label,
+                onValueChange = onLabelChange,
+                placeholder = "如：放学磨耳朵",
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        // 本场音量：直接放分段控件，不套外包大卡片；仅自定义时展开紧凑暖米步进卡
+        SlotSectionLabel("本场音量")
+        HearthSegmentedControl(
+            options = listOf("跟随全局", "自定义"),
+            selectedIndex = if (customVolume) 1 else 0,
+            onSelect = { onCustomVolumeChange(it == 1) },
+            height = 36.dp,
+            fontSize = 13f
+        )
+        if (customVolume) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(colors.background)
+                    .border(1.dp, extended.line, RoundedCornerShape(12.dp))
+            ) {
+                SlotVolumeStepperRow(
+                    title = "外放音量",
+                    desc = "点击数字也可滑选",
+                    value = speakerVol.coerceIn(0, 100),
+                    max = 100,
+                    onStep = onStepSpeakerVol,
+                    onOpenWheel = onOpenSpeakerVol
+                )
+                HorizontalDivider(
+                    modifier = Modifier.padding(start = 12.dp),
+                    thickness = 1.dp,
+                    color = extended.line
+                )
+                SlotVolumeStepperRow(
+                    title = "耳机音量",
+                    desc = "不超过 ${headsetSafetyCap.coerceIn(0, 100)}% 安全上限",
+                    value = headsetVol.coerceIn(0, safeHeadsetCap),
+                    max = safeHeadsetCap,
+                    onStep = onStepHeadsetVol,
+                    onOpenWheel = onOpenHeadsetVol
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SlotSectionLabel(text: String) {
+    Text(
+        text = text,
+        fontSize = 12.sp,
+        lineHeight = 16.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = LocalHearthColors.current.ink3,
+        modifier = Modifier.padding(top = 4.dp)
+    )
+}
+
+@Composable
+private fun SlotFlatTimeBox(
+    timeText: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    val shape = RoundedCornerShape(12.dp)
+    Row(
+        modifier = modifier
+            .height(44.dp)
+            .clip(shape)
+            .background(colors.background)
+            .border(1.dp, extended.lineStrong, shape)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text(
+            text = timeText,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.onSurface,
+            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            softWrap = false
+        )
+        Icon(
+            imageVector = HearthIcons.Timer,
+            contentDescription = "选择时间",
+            tint = extended.ink3,
+            modifier = Modifier.size(16.dp)
+        )
+    }
+}
+
+@Composable
+private fun SlotFlatNameInput(
+    value: String,
+    onValueChange: (String) -> Unit,
+    placeholder: String,
+    modifier: Modifier = Modifier
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(12.dp)
+    Box(
+        modifier = modifier
+            .height(44.dp)
+            .clip(shape)
+            .background(colors.background)
+            .border(
+                width = if (focused) 1.5.dp else 1.dp,
+                color = if (focused) colors.primary else extended.lineStrong,
+                shape = shape
+            )
+            .padding(horizontal = 12.dp),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        if (value.isEmpty()) {
+            Text(
+                text = placeholder,
+                fontSize = 15.sp,
+                color = extended.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { focused = it.isFocused },
+            singleLine = true,
+            textStyle = TextStyle(
+                fontSize = 15.sp,
+                color = colors.onSurface
+            ),
+            cursorBrush = SolidColor(colors.primary)
+        )
+    }
+}
+
+@Composable
+private fun SlotVolumeStepperRow(
+    title: String,
+    desc: String,
+    value: Int,
+    max: Int,
+    onStep: (Int) -> Unit,
+    onOpenWheel: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(1.dp)
+        ) {
+            Text(
+                text = title,
+                fontSize = 14.5.sp,
+                lineHeight = 20.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = desc,
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = extended.ink3,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Row(
+            modifier = Modifier
+                .height(36.dp)
+                .clip(CircleShape)
+                .background(colors.surfaceVariant)
+                .padding(horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            SettingsStepperIconButton(
+                icon = HearthIcons.Minus,
+                contentDescription = "减小$title",
+                enabled = value > 0,
+                onClick = { onStep(-5) }
+            )
+            Text(
+                text = "$value%",
+                modifier = Modifier
+                    .widthIn(min = 46.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onOpenWheel)
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+                textAlign = TextAlign.Center,
+                fontSize = 13.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurface,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                softWrap = false
+            )
+            SettingsStepperIconButton(
+                icon = HearthIcons.Plus,
+                contentDescription = "增大$title",
+                enabled = value < max,
+                onClick = { onStep(5) }
+            )
         }
     }
 }
@@ -286,7 +490,9 @@ private fun SlotEditorStepsSection(
     val colors = MaterialTheme.colorScheme
     val extended = LocalHearthColors.current
     Column(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
@@ -296,33 +502,33 @@ private fun SlotEditorStepsSection(
         ) {
             Text(
                 text = "串播步骤（${steps.size}）",
-                fontSize = 12.5.sp,
+                fontSize = 12.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = extended.ink3,
                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
             )
             if (onAddStep != null) {
-                HearthCompactPill(
-                    height = 28.dp,
-                    shape = CircleShape,
-                    containerColor = colors.primaryContainer,
-                    horizontalPadding = 10.dp,
-                    contentGap = 4.dp,
-                    onClick = onAddStep
+                Row(
+                    modifier = Modifier
+                        .height(28.dp)
+                        .clip(CircleShape)
+                        .clickable(onClick = onAddStep)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    val accentFg = if (extended.isDark) colors.primary else colors.onPrimaryContainer
                     Icon(
                         imageVector = HearthIcons.Plus,
                         contentDescription = null,
-                        tint = accentFg,
+                        tint = colors.primary,
                         modifier = Modifier.size(13.dp)
                     )
                     Text(
                         text = "添加步骤",
-                        fontSize = 12.sp,
+                        fontSize = 12.5.sp,
                         lineHeight = 14.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = accentFg,
+                        color = colors.primary,
                         maxLines = 1,
                         softWrap = false
                     )
@@ -333,17 +539,17 @@ private fun SlotEditorStepsSection(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(12.dp))
                 .background(colors.background)
-                .border(1.dp, extended.line, RoundedCornerShape(16.dp))
+                .border(1.dp, extended.line, RoundedCornerShape(12.dp))
         ) {
             if (steps.isEmpty()) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(min = 52.dp)
+                        .heightIn(min = 48.dp)
                         .then(if (onAddStep != null) Modifier.clickable(onClick = onAddStep) else Modifier)
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
                     contentAlignment = Alignment.CenterStart
                 ) {
                     Text(
@@ -356,7 +562,7 @@ private fun SlotEditorStepsSection(
                 steps.forEachIndexed { idx, step ->
                     if (idx > 0) {
                         HorizontalDivider(
-                            modifier = Modifier.padding(start = 14.dp),
+                            modifier = Modifier.padding(start = 12.dp),
                             thickness = 1.dp,
                             color = extended.line
                         )
@@ -489,6 +695,72 @@ private fun SlotEditorStepRow(
                     contentDescription = "删除步骤",
                     tint = colors.error.copy(alpha = 0.85f),
                     modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SlotTimeWheelSheet(
+    initialHour: Int,
+    initialMinute: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (Int, Int) -> Unit
+) {
+    var hour by remember(initialHour) { mutableIntStateOf(initialHour.coerceIn(0, 23)) }
+    var minute by remember(initialMinute) {
+        mutableIntStateOf((initialMinute.coerceIn(0, 59) / 5 * 5).coerceIn(0, 55))
+    }
+    val colors = MaterialTheme.colorScheme
+    HearthBottomSheet(
+        title = "选择触发时间",
+        onDismissRequest = onDismiss,
+        footer = {
+            HearthPillButton(
+                text = "取消",
+                onClick = onDismiss,
+                variant = HearthButtonVariant.Secondary,
+                height = 44.dp,
+                modifier = Modifier.weight(1f)
+            )
+            HearthPillButton(
+                text = "确定",
+                onClick = { onConfirm(hour, minute) },
+                variant = HearthButtonVariant.Primary,
+                height = 44.dp,
+                modifier = Modifier.weight(1f)
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = "%02d:%02d".format(hour, minute),
+                fontSize = 36.sp,
+                lineHeight = 40.sp,
+                fontWeight = FontWeight.Light,
+                color = colors.onSurface,
+                style = MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum")
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                WheelColumn(
+                    items = (0..23).toList(),
+                    selected = hour,
+                    onSelected = { hour = it },
+                    labelOf = { "%02d 时".format(it) },
+                    modifier = Modifier.weight(1f)
+                )
+                WheelColumn(
+                    items = (0..11).map { it * 5 },
+                    selected = minute,
+                    onSelected = { minute = it },
+                    labelOf = { "%02d 分".format(it) },
+                    modifier = Modifier.weight(1f)
                 )
             }
         }

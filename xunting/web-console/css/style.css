@@ -1546,3 +1546,92 @@ svg.i.is-spinning { animation: lib-spin .8s linear infinite; }
   background: var(--accent-soft);
   color: var(--on-accent-soft);
 }
+
+/* 批次二第 1 弹：时段新增 / 编辑弹层专属作用域样式（回归原设计极简扁平骨架，不改全局通用类） */
+.slot-editor-sheet .slot-inline-row {
+  display: grid;
+  grid-template-columns: 114px minmax(0, 1fr);
+  gap: 8px;
+  align-items: center;
+}
+.slot-editor-sheet .slot-time-box {
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  font-size: 15px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.slot-editor-sheet .slot-time-box:active {
+  border-color: var(--accent);
+}
+.slot-editor-sheet .slot-name-in {
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line-strong);
+  color: var(--ink);
+  font-size: 15px;
+  outline: none;
+}
+.slot-editor-sheet .slot-name-in:focus {
+  border-color: var(--accent);
+}
+.slot-editor-sheet .slot-flat-card {
+  border-radius: 12px;
+  background: var(--bg);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.slot-editor-sheet .slot-flat-card .row {
+  min-height: 52px;
+  padding: 10px 12px;
+}
+.slot-editor-sheet .slot-flat-card .row + .row::before {
+  left: 12px;
+}
+.slot-editor-sheet .slot-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+}
+.slot-editor-sheet .slot-step-add {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 28px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+}
+.slot-editor-sheet .slot-step-row {
+  padding: 10px 8px 10px 12px;
+}
+.slot-editor-sheet .slot-step-row .ibtn {
+  width: 30px;
+  height: 30px;
+}
+.slot-editor-sheet .slot-step-empty {
+  padding: 12px;
+  min-height: 48px;
+  font-size: 13px;
+  color: var(--ink-3);
+  cursor: pointer;
+}

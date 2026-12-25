@@ -497,7 +497,7 @@
           <div class="sec-h">
             <h2 x-text="modeLabel(schedMode) + ' · ' + modeSlots().length + ' 个时段'"></h2>
             <div class="sec-h-acts" x-show="!selectionMode">
-              <button type="button" class="btn ghost sm" style="height:28px" @click="addSlotSheetOpen = true">
+              <button type="button" class="btn ghost sm" style="height:28px" @click="openAddSlotSheet()">
                 <svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>加时段
               </button>
               <button type="button" class="ibtn faint mode-more-btn"
@@ -1563,21 +1563,43 @@
 
   <!-- 添加时段弹窗 -->
   <div class="modal-backdrop" x-show="addSlotSheetOpen" :hidden="!addSlotSheetOpen" hidden @click.self="addSlotSheetOpen = false" style="z-index:72;" x-cloak>
-    <div class="modal-sheet">
+    <div class="modal-sheet slot-editor-sheet">
       <div class="grab"></div>
-      <div class="sh-h"><h3 x-text="'添加时段 · ' + modeLabel(schedMode)"></h3><button type="button" class="ibtn faint" @click="addSlotSheetOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-h"><h3>添加时段</h3><button type="button" class="ibtn faint" @click="addSlotSheetOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
       <div class="sh-b">
         <div class="sh-label">触发时间</div>
-        <button type="button" class="btn surface block num" style="justify-content:space-between" @click="openSlotTimeWheel()">
-          <span x-text="newSlotTime || '选择时间'"></span>
-          <svg class="i sm faint" aria-hidden="true"><use href="#i-chev-d"/></svg>
+        <button type="button" class="slot-time-box num" @click="openSlotTimeWheel()">
+          <span x-text="newSlotTime || '16:25'"></span>
+          <svg class="i xs faint" aria-hidden="true"><use href="#i-timer"/></svg>
         </button>
-        <div class="sh-label">时段名称（可选）</div>
-        <input type="text" class="h-in" x-model="newSlotLabel" maxlength="16" placeholder="如：放学磨耳朵" />
+        <div class="sh-label">时段名称</div>
+        <input id="newSlotLabelInput" type="text" class="slot-name-in" x-model="newSlotLabel" maxlength="16" placeholder="如：放学磨耳朵" />
+        <div class="sh-label">本场音量</div>
+        <div class="seg">
+          <button type="button" :class="!isSlotVolumeCustom('add') ? 'on' : ''" @click="setSlotVolumeGlobal('add')">跟随全局</button>
+          <button type="button" :class="isSlotVolumeCustom('add') ? 'on' : ''" @click="setSlotVolumeCustom('add')">自定义</button>
+        </div>
+        <div class="slot-flat-card" x-show="isSlotVolumeCustom('add')">
+          <div class="row">
+            <div class="r-main"><div class="r-t">外放音量</div><div class="r-s">点击数字也可滑选</div></div>
+            <div class="mini">
+              <button type="button" :disabled="Number(newSlotSpeakerVol) <= 0" @click="stepSlotVolume('add', 'speaker', -5)" aria-label="减小外放音量"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+              <b class="num" style="cursor:pointer" @click="openSlotVolumeWheel('speaker', 'add')" x-text="newSlotSpeakerVol === '' ? '50%' : newSlotSpeakerVol + '%'"></b>
+              <button type="button" :disabled="Number(newSlotSpeakerVol) >= 100" @click="stepSlotVolume('add', 'speaker', 5)" aria-label="增大外放音量"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+            </div>
+          </div>
+          <div class="row">
+            <div class="r-main"><div class="r-t">耳机音量</div><div class="r-s num" x-text="'不超过 ' + slotHeadsetSafetyCap() + '% 安全上限'"></div></div>
+            <div class="mini">
+              <button type="button" :disabled="Number(newSlotHeadsetVol) <= 0" @click="stepSlotVolume('add', 'headset', -5)" aria-label="减小耳机音量"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+              <b class="num" style="cursor:pointer" @click="openSlotVolumeWheel('headset', 'add')" x-text="newSlotHeadsetVol === '' ? '45%' : newSlotHeadsetVol + '%'"></b>
+              <button type="button" :disabled="Number(newSlotHeadsetVol) >= slotHeadsetSafetyCap()" @click="stepSlotVolume('add', 'headset', 5)" aria-label="增大耳机音量"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+            </div>
+          </div>
+        </div>
       </div>
       <div class="sh-f">
-        <button type="button" class="btn" @click="addSlotSheetOpen = false">取消</button>
-        <button type="button" class="btn primary" @click="addSlotSheetOpen = false; addSlot()">添加</button>
+        <button type="button" class="btn primary block" :disabled="isPending('addSlot')" @click="addSlot()" x-text="isPending('addSlot') ? '添加中…' : '添加'"></button>
       </div>
     </div>
   </div>
@@ -1601,46 +1623,62 @@
 
   <!-- 编辑时段与步骤 -->
   <div class="modal-backdrop" x-show="slotEditOpen" :hidden="!slotEditOpen" hidden @click.self="slotEditOpen = false" style="z-index:60;" x-cloak>
-    <div class="modal-sheet tall">
+    <div class="modal-sheet tall slot-editor-sheet">
       <div class="grab"></div>
-      <div class="sh-h"><h3 x-text="'编辑时段与步骤（' + modeLabel(slotEditDraft.mode) + '）'"></h3><button type="button" class="ibtn faint" @click="slotEditOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-h"><h3 class="num" x-text="(slotEditDraft.startTime || '08:00') + ' · ' + ((slotEditDraft.label || '').trim() || '编辑时段')"></h3><button type="button" class="ibtn faint" @click="slotEditOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
       <div class="sh-b">
         <div class="sh-label">时间与名称</div>
-        <div style="display:grid;grid-template-columns:110px minmax(0,1fr);gap:8px">
-          <button type="button" class="btn surface num" style="height:44px" @click="openSlotTimeWheel(slotEditDraft.startTime, (v) => { slotEditDraft.startTime = v; })" x-text="slotEditDraft.startTime || '时间'"></button>
-          <input type="text" class="h-in" x-model="slotEditDraft.label" placeholder="名称（可选）" />
+        <div class="slot-inline-row">
+          <button type="button" class="slot-time-box num" @click="openSlotTimeWheel(slotEditDraft.startTime, (v) => { slotEditDraft.startTime = v; })">
+            <span x-text="slotEditDraft.startTime || '08:00'"></span>
+            <svg class="i xs faint" aria-hidden="true"><use href="#i-timer"/></svg>
+          </button>
+          <input id="editSlotLabelInput" type="text" class="slot-name-in" x-model="slotEditDraft.label" maxlength="16" placeholder="名称（可选）" />
         </div>
         <div class="sh-label">本场音量</div>
         <div class="seg">
-          <button type="button" :class="slotEditDraft.speakerVol === '' && slotEditDraft.headsetVol === '' ? 'on' : ''" @click="setSlotVolumeGlobal()">跟随全局</button>
-          <button type="button" :class="slotEditDraft.speakerVol === '' && slotEditDraft.headsetVol === '' ? '' : 'on'" @click="setSlotVolumeCustom()">自定义</button>
+          <button type="button" :class="!isSlotVolumeCustom('edit') ? 'on' : ''" @click="setSlotVolumeGlobal('edit')">跟随全局</button>
+          <button type="button" :class="isSlotVolumeCustom('edit') ? 'on' : ''" @click="setSlotVolumeCustom('edit')">自定义</button>
         </div>
-        <div class="form-grid-2" x-show="slotEditDraft.speakerVol !== '' || slotEditDraft.headsetVol !== ''">
-          <div class="field"><label>外放音量</label><button type="button" class="btn surface" @click="openSlotVolumeWheel('speaker')" x-text="slotEditDraft.speakerVol === '' ? '跟随全局' : slotEditDraft.speakerVol + '%'"></button></div>
-          <div class="field"><label>耳机音量</label><button type="button" class="btn surface" @click="openSlotVolumeWheel('headset')" x-text="slotEditDraft.headsetVol === '' ? '跟随全局' : slotEditDraft.headsetVol + '%'"></button></div>
+        <div class="slot-flat-card" x-show="isSlotVolumeCustom('edit')">
+          <div class="row">
+            <div class="r-main"><div class="r-t">外放音量</div><div class="r-s">点击数字也可滑选</div></div>
+            <div class="mini">
+              <button type="button" :disabled="Number(slotEditDraft.speakerVol) <= 0" @click="stepSlotVolume('edit', 'speaker', -5)" aria-label="减小外放音量"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+              <b class="num" style="cursor:pointer" @click="openSlotVolumeWheel('speaker', 'edit')" x-text="slotEditDraft.speakerVol === '' ? '跟随' : slotEditDraft.speakerVol + '%'"></b>
+              <button type="button" :disabled="Number(slotEditDraft.speakerVol) >= 100" @click="stepSlotVolume('edit', 'speaker', 5)" aria-label="增大外放音量"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+            </div>
+          </div>
+          <div class="row">
+            <div class="r-main"><div class="r-t">耳机音量</div><div class="r-s num" x-text="'不超过 ' + slotHeadsetSafetyCap() + '% 安全上限'"></div></div>
+            <div class="mini">
+              <button type="button" :disabled="Number(slotEditDraft.headsetVol) <= 0" @click="stepSlotVolume('edit', 'headset', -5)" aria-label="减小耳机音量"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+              <b class="num" style="cursor:pointer" @click="openSlotVolumeWheel('headset', 'edit')" x-text="slotEditDraft.headsetVol === '' ? '跟随' : slotEditDraft.headsetVol + '%'"></b>
+              <button type="button" :disabled="Number(slotEditDraft.headsetVol) >= slotHeadsetSafetyCap()" @click="stepSlotVolume('edit', 'headset', 5)" aria-label="增大耳机音量"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+            </div>
+          </div>
         </div>
-        <div class="sec-h" style="margin:6px 0 0">
-          <div class="sh-label" style="margin:0">串播步骤排序</div>
-          <button type="button" class="btn ghost sm" style="height:26px" @click="const cur = modeSlots().find(s => s.id === slotEditDraft.id); if (cur) addStep(cur);"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>添加步骤</button>
+        <div class="slot-step-head">
+          <div class="sh-label num" style="margin:0" x-text="'串播步骤（' + (((modeSlots().find(s => s.id === slotEditDraft.id) || {}).steps || []).length) + '）'"></div>
+          <button type="button" class="slot-step-add" @click="const cur = modeSlots().find(s => s.id === slotEditDraft.id); if (cur) addStep(cur);"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>添加步骤</button>
         </div>
         <template x-for="slot in modeSlots().filter(s => s.id === slotEditDraft.id)" :key="'es_' + slot.id">
-          <div class="group plain">
+          <div class="slot-flat-card">
             <template x-for="(step, idx) in slot.steps" :key="'est_' + step.id">
-              <div class="row" style="padding:10px 8px 10px 14px">
+              <div class="row slot-step-row">
                 <span class="cap faint num" x-text="(idx + 1) + '.'"></span>
                 <div class="r-main" @click="openStepEditor(step, slot.id)"><div class="r-t ellipsis" x-text="planName(step.planId)"></div><div class="r-s ellipsis" x-text="stepSummary(step)"></div></div>
-                <button type="button" class="ibtn faint" style="width:30px;height:30px" :disabled="idx === 0" @click="moveStep(step, true)" aria-label="上移"><svg class="i xs" aria-hidden="true"><use href="#i-arrow-up"/></svg></button>
-                <button type="button" class="ibtn faint" style="width:30px;height:30px" :disabled="idx === slot.steps.length - 1" @click="moveStep(step, false)" aria-label="下移"><svg class="i xs" aria-hidden="true"><use href="#i-arrow-down"/></svg></button>
-                <button type="button" class="ibtn danger" style="width:30px;height:30px" @click="deleteStep(step)" aria-label="删除步骤"><svg class="i xs" aria-hidden="true"><use href="#i-trash"/></svg></button>
+                <button type="button" class="ibtn faint" :disabled="idx === 0" @click="moveStep(step, true)" aria-label="上移"><svg class="i xs" aria-hidden="true"><use href="#i-arrow-up"/></svg></button>
+                <button type="button" class="ibtn faint" :disabled="idx === slot.steps.length - 1" @click="moveStep(step, false)" aria-label="下移"><svg class="i xs" aria-hidden="true"><use href="#i-arrow-down"/></svg></button>
+                <button type="button" class="ibtn danger" @click="deleteStep(step)" aria-label="删除步骤"><svg class="i xs" aria-hidden="true"><use href="#i-trash"/></svg></button>
               </div>
             </template>
-            <div class="row" x-show="slot.steps.length === 0"><div class="r-s">暂无步骤</div></div>
+            <div class="row slot-step-empty" x-show="slot.steps.length === 0" @click="addStep(slot)">暂无步骤，点右上角「+ 添加步骤」编排串播顺序</div>
           </div>
         </template>
       </div>
       <div class="sh-f">
-        <button type="button" class="btn" @click="slotEditOpen = false">取消</button>
-        <button type="button" class="btn primary" :disabled="isPending('saveSlot')" @click="saveSlotEdit()" x-text="isPending('saveSlot') ? '保存中…' : '保存'"></button>
+        <button type="button" class="btn primary block" :disabled="isPending('saveSlot')" @click="saveSlotEdit()" x-text="isPending('saveSlot') ? '保存中…' : '保存时段'"></button>
       </div>
     </div>
   </div>
