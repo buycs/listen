@@ -51,6 +51,9 @@ internal enum class AudioFolderSourceTab {
     CLOUD
 }
 
+/** 统一目录选择弹层来源标签（与 Web 端目录选择弹层语义对齐） */
+internal fun audioFolderSourceTabLabels(): List<String> = listOf("本机目录", "网盘目录")
+
 /** 点击本地目录行的交互动作 */
 internal enum class LocalFolderRowTapAction {
     ENTER_DIRECTORY,
@@ -133,7 +136,7 @@ internal fun isCloudPickEnabled(loading: Boolean, error: String?): Boolean =
 
 /**
  * 炉边 v3 统一音频目录选择弹层：
- * - 对齐 Web 新版 1×2 顶部分段轨（本地目录 | 从网盘选择）
+ * - 对齐 Web 新版 1×2 顶部分段轨（本机目录 | 网盘目录）
  * - 固定 0.78f 屏高，切源与进出子目录外框零跳动
  * - 暖底 18dp 圆角列表卡 + 1dp 描边 + 行间细线
  */
@@ -225,7 +228,7 @@ internal fun AudioFolderPickerSheet(
         ) {
             // 炉边 v3 统一 1×2 来源切换分段轨
             HearthSegmentedControl(
-                options = listOf("本地目录", "从网盘选择"),
+                options = audioFolderSourceTabLabels(),
                 selectedIndex = if (sourceTab == AudioFolderSourceTab.CLOUD) 1 else 0,
                 onSelect = { index ->
                     sourceTab = if (index == 1) {

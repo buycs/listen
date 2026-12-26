@@ -123,4 +123,9 @@ class ScheduleFolderPickerHelperTest {
         assertFalse(isCloudPickEnabled(loading = false, error = "网盘连接失败"))
         assertTrue(isCloudPickEnabled(loading = false, error = null))
     }
+
+    @Test
+    fun `目录选择弹层来源标签统一为本机目录与网盘目录`() {
+        assertEquals(listOf("本机目录", "网盘目录"), audioFolderSourceTabLabels())
+    }
 }

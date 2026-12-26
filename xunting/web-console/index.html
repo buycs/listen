@@ -2017,8 +2017,8 @@
       <div class="sh-h"><h3 x-text="planSourceChangePlanId ? '更换计划目录' : '选择音频目录'"></h3><button type="button" class="ibtn faint" @click="closePlanFolderPicker()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
       <div class="sh-b">
         <div class="seg">
-          <button type="button" :class="planCloudMode ? '' : 'on'" @click="planCloudMode = false">本地目录</button>
-          <button type="button" :class="planCloudMode ? 'on' : ''" @click="openPlanCloud()">从网盘选择</button>
+          <button type="button" :class="planCloudMode ? '' : 'on'" @click="planCloudMode = false">设备本地</button>
+          <button type="button" :class="planCloudMode ? 'on' : ''" @click="openPlanCloud()">网盘目录</button>
         </div>
         <div x-show="!planCloudMode" class="col-flex">
           <div class="row-flex">
