@@ -1040,13 +1040,13 @@ private fun ScheduleOverlayEditors(
     copySlotTarget?.let { slot ->
         ScheduleCopySlotSheet(
             slot = slot,
+            allSlots = ui.slots,
+            stepCount = ui.stepsBySlot[slot.id].orEmpty().size,
             customModeName = customModeName,
             onDismiss = { onCopySlotTargetChange(null) },
             onSelectMode = { mode ->
                 onCopySlotTargetChange(null)
-                val conflict = ui.slots.any {
-                    it.mode == mode && it.startTime == slot.startTime
-                }
+                val conflict = hasSingleSlotTimeConflict(slot, mode, ui.slots)
                 if (conflict) {
                     onCopyOverwriteTargetChange(slot to mode)
                 } else {
@@ -1058,6 +1058,7 @@ private fun ScheduleOverlayEditors(
 
     ScheduleConfirmDialogs(
         ui = ui,
+        customModeName = customModeName,
         deletingPlan = deletingPlan,
         deletingSlot = deletingSlot,
         deletingStep = deletingStep,
@@ -2083,24 +2084,70 @@ private fun DuplicatePlanReuseDialog(
 @Composable
 private fun ScheduleCopySlotSheet(
     slot: ScheduleSlotEntity,
+    allSlots: List<ScheduleSlotEntity>,
+    stepCount: Int,
     customModeName: String,
     onDismiss: () -> Unit,
     onSelectMode: (ScheduleMode) -> Unit
 ) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
     HearthBottomSheet(
         title = "复制时段到…",
-        subtitle = "复制 ${slot.startTime} 及其全部步骤，学习进度继续共用。",
+        subtitle = buildSingleSlotCopySubtitle(slot, stepCount),
         onDismissRequest = onDismiss
     ) {
         HearthSheetGroupCard {
             val targetModes = ScheduleMode.entries.filter { it != slot.mode }
             targetModes.forEachIndexed { idx, mode ->
                 if (idx > 0) HearthSheetDivider()
-                HearthSheetActionRow(
-                    title = modeLabel(mode, customModeName),
-                    showChevron = true,
-                    onClick = { onSelectMode(mode) }
-                )
+                val targetCount = allSlots.count { it.mode == mode }
+                val hasConflict = hasSingleSlotTimeConflict(slot, mode, allSlots)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 56.dp)
+                        .clickable { onSelectMode(mode) }
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = modeLabel(mode, customModeName),
+                            fontSize = 15.sp,
+                            lineHeight = 20.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = buildSingleSlotTargetSubtitle(targetCount, hasConflict),
+                            fontSize = 12.sp,
+                            lineHeight = 16.sp,
+                            color = extended.ink3,
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (hasConflict) {
+                        HearthChip(
+                            text = "同时间将覆盖",
+                            tone = HearthChipTone.AmberSoft,
+                            height = 24.dp,
+                            horizontalPadding = 8.dp,
+                            fontSize = 11f
+                        )
+                    }
+                    Icon(
+                        imageVector = HearthIcons.ChevronRight,
+                        contentDescription = null,
+                        tint = extended.ink3,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
     }
@@ -2109,6 +2156,7 @@ private fun ScheduleCopySlotSheet(
 @Composable
 private fun ScheduleConfirmDialogs(
     ui: ScheduleUiState,
+    customModeName: String,
     deletingPlan: ListeningPlanEntity?,
     deletingSlot: ScheduleSlotEntity?,
     deletingStep: ScheduleStepEntity?,
@@ -2199,8 +2247,8 @@ private fun ScheduleConfirmDialogs(
     }
     copyOverwriteTarget?.let { (slot, mode) ->
         HearthConfirmDialog(
-            title = "覆盖目标时段？",
-            message = "目标模式已有 ${slot.startTime} 时段，是否覆盖其原有步骤？",
+            title = "覆盖目标时段",
+            message = buildSingleSlotOverwriteMessage(modeLabel(mode, customModeName), slot.startTime),
             confirmLabel = "覆盖",
             dismissLabel = "取消",
             isDestructive = true,

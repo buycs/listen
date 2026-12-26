@@ -619,14 +619,19 @@
 
     <!-- 复制单时段到 -->
     <div class="modal-backdrop" x-show="copySlotTarget !== null" :hidden="!(copySlotTarget !== null)" hidden @click.self="copySlotTarget = null" style="z-index:65;" x-cloak>
-      <div class="modal-sheet">
+      <div class="modal-sheet copy-slot-sheet">
         <div class="grab"></div>
         <div class="sh-h"><h3>复制时段到…</h3><button type="button" class="ibtn faint" @click="copySlotTarget = null" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+        <div class="sh-sub" x-text="copySlotSubtitle()"></div>
         <div class="sh-b">
           <div class="group plain">
             <template x-for="m in ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM', 'LONG_HOLIDAY']" :key="'cs_' + m">
-              <button type="button" class="row" x-show="copySlotTarget && m !== copySlotTarget.mode" @click="doCopySlot(m)">
-                <div class="r-main"><div class="r-t" x-text="modeLabel(m)"></div></div>
+              <button type="button" class="row cs-target-row" x-show="copySlotTarget && m !== copySlotTarget.mode" @click="doCopySlot(m)">
+                <div class="r-main">
+                  <div class="r-t" x-text="modeLabel(m)"></div>
+                  <div class="r-s num" x-text="copySlotTargetMeta(m)"></div>
+                </div>
+                <span class="cs-conflict-pill" x-show="copySlotTargetHasConflict(m)">同时间将覆盖</span>
                 <svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg>
               </button>
             </template>
@@ -661,74 +666,134 @@
 
     <!-- 统一复制配置弹窗 -->
     <div class="modal-backdrop" x-show="bulkCopyOpen" :hidden="!bulkCopyOpen" hidden @click.self="closeBulkCopyDialog()" style="z-index:67;" x-cloak>
-      <div class="modal-sheet tall">
+      <div class="modal-sheet bulk-copy-sheet">
         <div class="grab"></div>
         <div class="sh-h"><h3>跨模式复制排课</h3><button type="button" class="ibtn faint" @click="closeBulkCopyDialog()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-        <div class="sh-b">
-          <div class="sh-label" x-text="'来源模式' + (bulkSourceLocked() ? '（锁定）' : '')"></div>
-          <div class="info calm" x-show="bulkSourceLocked()" x-text="bulkModeOptionLabel(bulkCopySource)"></div>
-          <div class="chips" x-show="!bulkSourceLocked()">
-            <template x-for="m in bulkSourceOptions()" :key="'bcs_' + m">
-              <button type="button" class="chip" :class="bulkCopySource === m ? 'on' : ''" @click="selectBulkCopySource(m)" x-text="bulkModeOptionLabel(m)"></button>
-            </template>
-          </div>
+        <div class="sh-sub ellipsis num" x-text="bulkCopyStepSubtitle()"></div>
+        <div class="bc-progress" aria-hidden="true">
+          <i :class="bulkCopyStep >= 1 ? 'on' : ''"></i>
+          <i :class="bulkCopyStep >= 2 ? 'on' : ''"></i>
+          <i :class="bulkCopyStep >= 3 ? 'on' : ''"></i>
+        </div>
+        <div class="sh-b" x-ref="bulkCopyBody">
+          <!-- 第 1/3 步：选模式与时段 -->
+          <div class="bc-step-pane" x-show="bulkCopyStep === 1">
+            <div class="bc-sec">
+              <div class="sh-label" x-text="bulkTargetLocked() ? '从哪个模式导入' : '复制到哪个模式'"></div>
+              <div class="bc-mode-grid" x-show="!bulkTargetLocked()">
+                <template x-for="m in bulkTargetOptions()" :key="'bct_' + m">
+                  <button type="button" class="bc-mode-pill num" :class="bulkCopyTarget === m ? 'on' : ''" @click="selectBulkCopyTarget(m)" x-text="bulkModePillLabel(m)"></button>
+                </template>
+              </div>
+              <div class="bc-mode-grid" x-show="bulkTargetLocked()">
+                <template x-for="m in bulkSourceOptions()" :key="'bcs_' + m">
+                  <button type="button" class="bc-mode-pill num" :class="bulkCopySource === m ? 'on' : ''" @click="selectBulkCopySource(m)" x-text="bulkModePillLabel(m)"></button>
+                </template>
+              </div>
+            </div>
 
-          <div class="sh-label" x-text="'目标模式' + (bulkTargetLocked() ? '（锁定）' : '')"></div>
-          <div class="info calm" x-show="bulkTargetLocked()" x-text="bulkModeOptionLabel(bulkCopyTarget)"></div>
-          <div class="chips" x-show="!bulkTargetLocked()">
-            <template x-for="m in bulkTargetOptions()" :key="'bct_' + m">
-              <button type="button" class="chip" :class="bulkCopyTarget === m ? 'on' : ''" @click="selectBulkCopyTarget(m)" x-text="bulkModeOptionLabel(m)"></button>
-            </template>
-          </div>
-
-          <div class="sh-label">要复制的时段</div>
-          <div class="cap faint" x-text="bulkCopySelectionSummary()"></div>
-          <template x-if="bulkSourceSlots().length > 0">
-            <div class="col-flex">
-              <div class="row-flex between">
-                <button type="button" class="btn sm" @click="bulkCopySlotsExpanded = !bulkCopySlotsExpanded" x-text="bulkCopySlotsExpanded ? '收起列表' : '展开选择'"></button>
-                <div class="row-flex" x-show="bulkCopySlotsExpanded">
-                  <button type="button" class="btn sm" @click="selectAllBulkSourceSlots()">全选</button>
-                  <button type="button" class="btn sm" @click="clearBulkSelectedSlots()">清空</button>
+            <div class="bc-sec">
+              <div class="bc-sec-head">
+                <span class="sh-label num" x-text="'选择时段（已选 ' + bulkSelectedSourceSlots().length + '/' + bulkSourceSlots().length + '）'"></span>
+                <div class="bc-text-acts" x-show="bulkSourceSlots().length > 0">
+                  <button type="button" class="bc-link-btn primary" @click="selectAllBulkSourceSlots()">全选</button>
+                  <button type="button" class="bc-link-btn" @click="clearBulkSelectedSlots()">清空</button>
                 </div>
               </div>
-              <div class="group plain" x-show="bulkCopySlotsExpanded">
+              <div class="group plain bc-slots-card">
+                <div class="bc-empty-tip" x-show="bulkSourceSlots().length === 0">该模式暂无可复制时段</div>
                 <template x-for="slot in bulkSourceSlots()" :key="'bcslot_' + slot.id">
-                  <label class="row" style="cursor:pointer">
-                    <input type="checkbox" :checked="isBulkSlotSelected(slot.id)" @change="toggleBulkSlotSelected(slot.id)" style="width:18px;height:18px;accent-color:var(--accent);flex:none" />
-                    <div class="r-main"><div class="r-t ellipsis num" x-text="slot.startTime + (slot.label ? ' · ' + slot.label : '')"></div></div>
-                    <span class="cap faint nowrap" x-text="(slot.steps || []).length + ' 步'"></span>
+                  <label class="row bc-slot-row">
+                    <input class="bc-sr-input" type="checkbox" :checked="isBulkSlotSelected(slot.id)" @change="toggleBulkSlotSelected(slot.id)" />
+                    <span class="bc-chk" :class="isBulkSlotSelected(slot.id) ? 'on' : ''" aria-hidden="true">
+                      <svg class="i xs" aria-hidden="true"><use href="#i-check"/></svg>
+                    </span>
+                    <span class="bc-slot-title ellipsis num" :class="isBulkSlotSelected(slot.id) ? 'on' : ''" x-text="slot.startTime + (slot.label ? ' · ' + slot.label : '')"></span>
+                    <span class="cap faint nowrap num" x-text="(slot.steps || []).length + ' 步'"></span>
                   </label>
                 </template>
               </div>
             </div>
-          </template>
+          </div>
 
-          <template x-if="!bulkTargetEmpty()">
-            <div class="col-flex">
+          <!-- 第 2/3 步：竖排定规则 -->
+          <div class="bc-step-pane" x-show="bulkCopyStep === 2">
+            <div class="bc-sec">
               <div class="sh-label">写入方式</div>
               <div class="group plain">
-                <div class="opt-wrap"><label class="opt"><input type="radio" name="bulkStrategy" value="MERGE" :checked="bulkEffectiveStrategy() === 'MERGE'" @change="bulkCopyManualStrategy = 'MERGE'" /><span class="ot"><b>合并到目标模式</b><span>保留目标原有排课，仅按冲突策略合入</span></span></label></div>
-                <div class="opt-wrap"><label class="opt"><input type="radio" name="bulkStrategy" value="OVERWRITE" :checked="bulkEffectiveStrategy() === 'OVERWRITE'" @change="bulkCopyManualStrategy = 'OVERWRITE'" /><span class="ot"><b>覆盖目标模式</b><span>清空目标原有排课后写入</span></span></label></div>
+                <div class="opt-wrap">
+                  <label class="opt bc-opt">
+                    <input class="bc-sr-input" type="radio" name="bulkStrategy" value="MERGE" :checked="bulkEffectiveStrategy() === 'MERGE'" @change="bulkCopyManualStrategy = 'MERGE'" />
+                    <span class="bc-radio" :class="bulkEffectiveStrategy() === 'MERGE' ? 'on' : ''" aria-hidden="true"></span>
+                    <span class="ot"><b>合并到目标模式</b><span>保留原排课，按冲突策略合入</span></span>
+                  </label>
+                </div>
+                <div class="opt-wrap">
+                  <label class="opt bc-opt">
+                    <input class="bc-sr-input" type="radio" name="bulkStrategy" value="OVERWRITE" :checked="bulkEffectiveStrategy() === 'OVERWRITE'" @change="bulkCopyManualStrategy = 'OVERWRITE'" />
+                    <span class="bc-radio" :class="bulkEffectiveStrategy() === 'OVERWRITE' ? 'on' : ''" aria-hidden="true"></span>
+                    <span class="ot"><b>覆盖目标模式</b><span>清空目标原有排课后写入</span></span>
+                  </label>
+                </div>
               </div>
             </div>
-          </template>
 
-          <template x-if="bulkShowConflictBlock()">
-            <div class="col-flex">
-              <div class="info err"><svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg><span x-text="'检测到 ' + bulkConflictTimes().length + ' 个同时段冲突：' + bulkConflictTimes().join('、')"></span></div>
-              <div class="group plain">
-                <div class="opt-wrap"><label class="opt"><input type="radio" name="bulkConflict" value="SKIP" :checked="bulkCopyConflictPolicy === 'SKIP'" @change="bulkCopyConflictPolicy = 'SKIP'" /><span class="ot"><b>跳过同时段</b><span>保留目标原时段不动</span></span></label></div>
-                <div class="opt-wrap"><label class="opt"><input type="radio" name="bulkConflict" value="REPLACE" :checked="bulkCopyConflictPolicy === 'REPLACE'" @change="bulkCopyConflictPolicy = 'REPLACE'" /><span class="ot"><b>替换同时段</b><span>用源时段覆盖目标同时段</span></span></label></div>
-                <div class="opt-wrap"><label class="opt"><input type="radio" name="bulkConflict" value="APPEND_STEPS" :checked="bulkCopyConflictPolicy === 'APPEND_STEPS'" @change="bulkCopyConflictPolicy = 'APPEND_STEPS'" /><span class="ot"><b>追加步骤</b><span>追加到目标同时段末尾</span></span></label></div>
+            <template x-if="bulkShowConflictBlock()">
+              <div class="bc-sec">
+                <div class="sh-label num" x-text="'同时段冲突（' + bulkConflictTimes().length + ' 处）'"></div>
+                <div class="group plain">
+                  <div class="opt-wrap">
+                    <label class="opt bc-opt">
+                      <input class="bc-sr-input" type="radio" name="bulkConflict" value="SKIP" :checked="bulkCopyConflictPolicy === 'SKIP'" @change="bulkCopyConflictPolicy = 'SKIP'" />
+                      <span class="bc-radio" :class="bulkCopyConflictPolicy === 'SKIP' ? 'on' : ''" aria-hidden="true"></span>
+                      <span class="ot"><b>跳过同时段</b><span>保留目标原时段</span></span>
+                    </label>
+                  </div>
+                  <div class="opt-wrap">
+                    <label class="opt bc-opt">
+                      <input class="bc-sr-input" type="radio" name="bulkConflict" value="REPLACE" :checked="bulkCopyConflictPolicy === 'REPLACE'" @change="bulkCopyConflictPolicy = 'REPLACE'" />
+                      <span class="bc-radio" :class="bulkCopyConflictPolicy === 'REPLACE' ? 'on' : ''" aria-hidden="true"></span>
+                      <span class="ot"><b>替换同时段</b><span>用来源时段覆盖目标</span></span>
+                    </label>
+                  </div>
+                  <div class="opt-wrap">
+                    <label class="opt bc-opt">
+                      <input class="bc-sr-input" type="radio" name="bulkConflict" value="APPEND_STEPS" :checked="bulkCopyConflictPolicy === 'APPEND_STEPS'" @change="bulkCopyConflictPolicy = 'APPEND_STEPS'" />
+                      <span class="bc-radio" :class="bulkCopyConflictPolicy === 'APPEND_STEPS' ? 'on' : ''" aria-hidden="true"></span>
+                      <span class="ot"><b>追加步骤</b><span>追加到目标同时段末尾</span></span>
+                    </label>
+                  </div>
+                </div>
               </div>
+            </template>
+          </div>
+
+          <!-- 第 3/3 步：纯结果预览（无任何单选/切换控件） -->
+          <div class="bc-step-pane" x-show="bulkCopyStep === 3">
+            <div class="bc-summary" :class="bulkCopyResultPlan().summaryTone === 'danger' ? 'is-danger' : 'is-calm'">
+              <svg class="i sm" x-show="bulkCopyResultPlan().summaryTone === 'danger'" aria-hidden="true"><use href="#i-alert"/></svg>
+              <span class="num" x-text="bulkCopyResultPlan().summaryText"></span>
             </div>
-          </template>
-          <div class="info" x-show="!!bulkCopyWarningHint()"><svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg><span x-text="bulkCopyWarningHint()"></span></div>
+            <div class="group plain bc-result-list">
+              <template x-for="(item, idx) in bulkCopyResultPlan().items" :key="'bcres_' + item.sortKey + '_' + idx">
+                <div class="bc-result-row">
+                  <span class="bc-res-time num" :class="item.badgeKind === 'keep' ? 'is-keep' : ''" x-text="item.time"></span>
+                  <div class="bc-res-main">
+                    <b class="ellipsis" :class="item.badgeKind === 'keep' ? 'is-keep' : ''" x-text="item.title"></b>
+                    <span class="ellipsis num" x-text="item.subtitle"></span>
+                  </div>
+                  <span class="bc-badge" :class="'is-' + item.badgeKind" x-text="item.badgeText"></span>
+                </div>
+              </template>
+            </div>
+            <div class="bc-foot-note">共用原计划进度</div>
+          </div>
         </div>
         <div class="sh-f">
-          <button type="button" class="btn" @click="closeBulkCopyDialog()">取消</button>
-          <button type="button" class="btn" :class="bulkCopyWarningHint() ? 'danger' : 'primary'" :disabled="!canConfirmBulkCopy()" @click="submitBulkCopy()" x-text="isPending('bulkCopy') ? '复制中…' : ('确认复制（' + bulkSelectedSourceSlots().length + '）')"></button>
+          <button type="button" class="btn" x-show="bulkCopyStep === 1" @click="closeBulkCopyDialog()">取消</button>
+          <button type="button" class="btn" x-show="bulkCopyStep > 1" @click="goBulkCopyStep(bulkCopyStep - 1)">上一步</button>
+          <button type="button" class="btn primary" x-show="bulkCopyStep < 3" :disabled="!canProceedBulkCopyStep1()" @click="goBulkCopyStep(bulkCopyStep + 1)">下一步</button>
+          <button type="button" class="btn" x-show="bulkCopyStep === 3" :class="bulkCopyResultPlan().isDestructiveOverwrite ? 'danger' : 'primary'" :disabled="!canConfirmBulkCopy()" @click="submitBulkCopy()" x-text="bulkCopyConfirmLabel()"></button>
         </div>
       </div>
     </div>

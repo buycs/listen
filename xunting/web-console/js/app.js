@@ -199,12 +199,13 @@ function xuntingApp() {
     clearModeTargetMode: '',
     batchDeleteOpen: false,
     bulkCopyOpen: false,
+    bulkCopyStep: 1,
     bulkCopyEntry: '', // current | selected | import
     bulkCopySource: '',
     bulkCopyTarget: '',
     bulkCopySlotIds: [],
     bulkCopySlotsExpanded: false,
-    bulkCopyManualStrategy: '', // '' | MERGE | OVERWRITE（空表示按全选/部分选中智能联动）
+    bulkCopyManualStrategy: '', // '' | MERGE | OVERWRITE（空表示按全选/空目标智能联动）
     bulkCopyConflictPolicy: 'SKIP',
     modeMenuOpen: false,
     modeLongPressTimer: null,
@@ -4304,12 +4305,38 @@ function xuntingApp() {
 
     copySlot(slot) { this.copySlotTarget = slot; },
 
+    copySlotStepCount(slot) {
+      return ((slot && slot.steps) || []).length;
+    },
+
+    copySlotSubtitle() {
+      const slot = this.copySlotTarget;
+      if (!slot) return '';
+      const labelPart = slot.label ? (' · ' + slot.label) : '';
+      return '复制 ' + slot.startTime + labelPart + '（共 ' + this.copySlotStepCount(slot) + ' 个步骤），共用原计划学习进度。';
+    },
+
+    copySlotTargetHasConflict(mode) {
+      const slot = this.copySlotTarget;
+      if (!slot || !mode) return false;
+      const key = this.normalizeSlotTimeKey(slot.startTime);
+      return (this.scheduleState.slots || []).some(
+        (s) => s.mode === mode && this.normalizeSlotTimeKey(s.startTime) === key
+      );
+    },
+
+    copySlotTargetMeta(mode) {
+      const count = this.slotsOfMode(mode).length;
+      if (this.copySlotTargetHasConflict(mode)) {
+        return '已有 ' + count + ' 个时段 · 同时间将覆盖';
+      }
+      return this.bulkSlotCountText(count);
+    },
+
     async doCopySlot(mode) {
       const slot = this.copySlotTarget;
       if (!slot) return;
-      const conflict = (this.scheduleState.slots || []).some(
-        (s) => s.mode === mode && s.startTime === slot.startTime
-      );
+      const conflict = this.copySlotTargetHasConflict(mode);
       const runCopy = async () => {
         const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
         this.copySlotTarget = null;
@@ -4320,12 +4347,12 @@ function xuntingApp() {
         });
         if (this.lastCmdError) return;
         this._schedulePostWriteFallback(baseRev);
-        this.toast('已复制到 ' + this.modeLabel(mode));
+        this.toast('已复制到' + this.modeLabel(mode));
       };
       if (conflict) {
         this.openConfirmDialog({
           title: '覆盖目标时段',
-          message: '目标模式「' + this.modeLabel(mode) + '」已有 ' + slot.startTime + ' 时段，确认覆盖？',
+          message: '目标模式「' + this.modeLabel(mode) + '」已有 ' + slot.startTime + ' 时段，确认覆盖其原有步骤？',
           confirmText: '覆盖',
           danger: true,
           onConfirm: runCopy
@@ -4343,6 +4370,7 @@ function xuntingApp() {
       if (!mode) return;
       this.closeModeMenu();
       this.cancelModeLongPress();
+      this.bulkCopyStep = 1;
       this.bulkCopyEntry = 'current';
       this.bulkCopySource = mode;
       this.bulkCopyTarget = this.scheduleModeList().find((m) => m !== mode) || '';
@@ -4364,6 +4392,7 @@ function xuntingApp() {
         return;
       }
       const source = others.find((m) => this.slotsOfMode(m).length > 0) || others[0] || '';
+      this.bulkCopyStep = 1;
       this.bulkCopyEntry = 'import';
       this.bulkCopySource = source;
       this.bulkCopyTarget = target;
@@ -4388,6 +4417,7 @@ function xuntingApp() {
         .map(Number)
         .filter((id) => sourceIds.has(id));
       if (!pre.length) return;
+      this.bulkCopyStep = 1;
       this.bulkCopyEntry = 'selected';
       this.bulkCopySource = mode;
       this.bulkCopyTarget = this.scheduleModeList().find((m) => m !== mode) || '';
@@ -4400,6 +4430,7 @@ function xuntingApp() {
 
     closeBulkCopyDialog() {
       this.bulkCopyOpen = false;
+      this.bulkCopyStep = 1;
       this.bulkCopyEntry = '';
       this.bulkCopySource = '';
       this.bulkCopyTarget = '';
@@ -4620,9 +4651,13 @@ function xuntingApp() {
       return !this.bulkCopyTarget || this.bulkTargetSlots().length === 0;
     },
 
+    bulkSlotCountText(count) {
+      return count > 0 ? ('已有 ' + count + ' 个时段') : '当前为空';
+    },
+
     bulkModeOptionLabel(mode) {
       const count = this.slotsOfMode(mode).length;
-      return this.modeLabel(mode) + '（' + (count > 0 ? '已有 ' + count + ' 个时段' : '空') + '）';
+      return this.modeLabel(mode) + '（' + this.bulkSlotCountText(count) + '）';
     },
 
     isBulkSlotSelected(id) {
@@ -4651,12 +4686,17 @@ function xuntingApp() {
       if (!mode || mode === this.bulkCopyTarget) return;
       this.bulkCopySource = mode;
       this.bulkCopySlotIds = this.slotsOfMode(mode).map((s) => Number(s.id));
+      this.bulkCopyManualStrategy = '';
       this.bulkCopyConflictPolicy = 'SKIP';
     },
 
     selectBulkCopyTarget(mode) {
       if (!mode || mode === this.bulkCopySource) return;
       this.bulkCopyTarget = mode;
+      if (this.bulkCopyEntry === 'current') {
+        this.bulkCopySlotIds = this.bulkSourceSlots().map((s) => Number(s.id));
+      }
+      this.bulkCopyManualStrategy = '';
       this.bulkCopyConflictPolicy = 'SKIP';
     },
 
@@ -4673,11 +4713,10 @@ function xuntingApp() {
     },
 
     bulkEffectiveStrategy() {
-      if (this.bulkTargetEmpty()) return 'OVERWRITE';
       if (this.bulkCopyManualStrategy === 'MERGE' || this.bulkCopyManualStrategy === 'OVERWRITE') {
         return this.bulkCopyManualStrategy;
       }
-      return this.bulkAllSourceSelected() ? 'OVERWRITE' : 'MERGE';
+      return (this.bulkTargetEmpty() || this.bulkAllSourceSelected()) ? 'OVERWRITE' : 'MERGE';
     },
 
     bulkConflictTimes() {
@@ -4694,8 +4733,7 @@ function xuntingApp() {
     },
 
     bulkShowConflictBlock() {
-      return !this.bulkTargetEmpty() &&
-        this.bulkEffectiveStrategy() === 'MERGE' &&
+      return this.bulkEffectiveStrategy() === 'MERGE' &&
         this.bulkConflictTimes().length > 0;
     },
 
@@ -4703,29 +4741,174 @@ function xuntingApp() {
       return this.bulkShowConflictBlock() ? this.bulkCopyConflictPolicy : 'SKIP';
     },
 
-    bulkCopyWarningHint() {
-      if (this.bulkTargetEmpty()) return '';
-      if (this.bulkEffectiveStrategy() === 'OVERWRITE') return '将覆盖目标现有排课';
-      if (this.bulkShowConflictBlock() && this.bulkCopyConflictPolicy === 'REPLACE') return '将替换同时段原排课';
-      return '';
+    bulkCopyStepSubtitle() {
+      return '第 ' + this.bulkCopyStep + '/3 步 · ' + this.modeLabel(this.bulkCopySource) + ' → ' + this.modeLabel(this.bulkCopyTarget);
     },
 
-    canConfirmBulkCopy() {
-      const selected = this.bulkSelectedSourceSlots();
-      return !this.isPending('bulkCopy') &&
-        selected.length > 0 &&
+    bulkModePillLabel(mode) {
+      const count = this.slotsOfMode(mode).length;
+      return this.modeLabel(mode) + '(' + (count > 0 ? count : '空') + ')';
+    },
+
+    canProceedBulkCopyStep1() {
+      return this.bulkSelectedSourceSlots().length > 0 &&
         !!this.bulkCopySource &&
         !!this.bulkCopyTarget &&
         this.bulkCopySource !== this.bulkCopyTarget;
     },
 
-    bulkCopySelectionSummary() {
-      const source = this.bulkSourceSlots();
-      const selected = this.bulkSelectedSourceSlots();
-      const preview = selected.slice(0, 4).map((s) => s.startTime).join('、') +
-        (selected.length > 4 ? '…' : '');
-      const base = '已选 ' + selected.length + ' / ' + source.length + ' 个时段';
-      return preview ? (base + '（' + preview + '）') : base;
+    goBulkCopyStep(next) {
+      const step = Number(next);
+      if (step < 1 || step > 3) return;
+      if (step > 1 && !this.canProceedBulkCopyStep1()) return;
+      this.bulkCopyStep = step;
+      if (this.$nextTick) {
+        this.$nextTick(() => {
+          const el = this.$refs && this.$refs.bulkCopyBody;
+          if (el) el.scrollTop = 0;
+        });
+      }
+    },
+
+    bulkCopyResultPlan() {
+      const targetLabel = this.modeLabel(this.bulkCopyTarget);
+      const selectedSlots = this.bulkSelectedSourceSlots();
+      const targetSlots = this.bulkTargetSlots();
+      const strategy = this.bulkEffectiveStrategy();
+      const conflictPolicy = this.bulkEffectiveConflictPolicy();
+
+      if (strategy === 'OVERWRITE') {
+        const items = selectedSlots
+          .slice()
+          .sort((a, b) => this.normalizeSlotTimeKey(a.startTime).localeCompare(this.normalizeSlotTimeKey(b.startTime)))
+          .map((slot) => ({
+            time: slot.startTime,
+            sortKey: this.normalizeSlotTimeKey(slot.startTime),
+            title: slot.label || '串播',
+            subtitle: ((slot.steps || []).length) + ' 步',
+            badgeText: '写入',
+            badgeKind: 'add'
+          }));
+        const isDestructive = targetSlots.length > 0;
+        const summaryText = isDestructive
+          ? ('清空「' + targetLabel + '」原有 ' + targetSlots.length + ' 个时段，写入 ' + selectedSlots.length + ' 个')
+          : ('将写入 ' + selectedSlots.length + ' 个时段到「' + targetLabel + '」');
+        return {
+          summaryText,
+          summaryTone: isDestructive ? 'danger' : 'calm',
+          isDestructiveOverwrite: isDestructive,
+          addedCount: selectedSlots.length,
+          replacedCount: 0,
+          appendedCount: 0,
+          keptCount: 0,
+          targetOriginalCount: targetSlots.length,
+          selectedCount: selectedSlots.length,
+          items
+        };
+      }
+
+      const sourceByKey = new Map();
+      selectedSlots.forEach((s) => sourceByKey.set(this.normalizeSlotTimeKey(s.startTime), s));
+      const targetByKey = new Map();
+      targetSlots.forEach((s) => targetByKey.set(this.normalizeSlotTimeKey(s.startTime), s));
+      const allKeys = Array.from(new Set([...sourceByKey.keys(), ...targetByKey.keys()])).sort();
+
+      let addedCount = 0;
+      let replacedCount = 0;
+      let appendedCount = 0;
+      let keptCount = 0;
+      const items = [];
+
+      allKeys.forEach((key) => {
+        const src = sourceByKey.get(key) || null;
+        const tgt = targetByKey.get(key) || null;
+        if (src && !tgt) {
+          addedCount++;
+          items.push({
+            time: src.startTime,
+            sortKey: key,
+            title: src.label || '串播',
+            subtitle: ((src.steps || []).length) + ' 步',
+            badgeText: '新增',
+            badgeKind: 'add'
+          });
+        } else if (!src && tgt) {
+          keptCount++;
+          items.push({
+            time: tgt.startTime,
+            sortKey: key,
+            title: tgt.label || '串播',
+            subtitle: '保留原时段',
+            badgeText: '保留',
+            badgeKind: 'keep'
+          });
+        } else if (src && tgt) {
+          const srcSteps = (src.steps || []).length;
+          const tgtSteps = (tgt.steps || []).length;
+          if (conflictPolicy === 'SKIP') {
+            keptCount++;
+            items.push({
+              time: tgt.startTime,
+              sortKey: key,
+              title: tgt.label || '串播',
+              subtitle: '保留原时段',
+              badgeText: '保留',
+              badgeKind: 'keep'
+            });
+          } else if (conflictPolicy === 'REPLACE') {
+            replacedCount++;
+            const oldName = tgt.label || '串播';
+            items.push({
+              time: src.startTime,
+              sortKey: key,
+              title: src.label || '串播',
+              subtitle: '替换原「' + oldName + '」',
+              badgeText: '替换',
+              badgeKind: 'replace'
+            });
+          } else {
+            appendedCount++;
+            items.push({
+              time: tgt.startTime,
+              sortKey: key,
+              title: tgt.label || '串播',
+              subtitle: '原 ' + tgtSteps + ' 步 + 新 ' + srcSteps + ' 步',
+              badgeText: '追加',
+              badgeKind: 'append'
+            });
+          }
+        }
+      });
+
+      const parts = [];
+      if (addedCount > 0) parts.push('新增 ' + addedCount);
+      if (replacedCount > 0) parts.push('替换 ' + replacedCount);
+      if (appendedCount > 0) parts.push('追加 ' + appendedCount);
+      if (keptCount > 0) parts.push('保留 ' + keptCount);
+      const summaryText = '合入「' + targetLabel + '」：' + parts.join(' · ');
+
+      return {
+        summaryText,
+        summaryTone: 'calm',
+        isDestructiveOverwrite: false,
+        addedCount,
+        replacedCount,
+        appendedCount,
+        keptCount,
+        targetOriginalCount: targetSlots.length,
+        selectedCount: selectedSlots.length,
+        items
+      };
+    },
+
+    bulkCopyConfirmLabel() {
+      if (this.isPending('bulkCopy')) return '复制中…';
+      const prefix = this.bulkCopyResultPlan().isDestructiveOverwrite ? '确认覆盖 (' : '确认复制 (';
+      return prefix + this.bulkSelectedSourceSlots().length + ')';
+    },
+
+    canConfirmBulkCopy() {
+      return !this.isPending('bulkCopy') && this.canProceedBulkCopyStep1();
     },
 
     async submitBulkCopy() {

@@ -1555,6 +1555,336 @@ svg.i.is-spinning { animation: lib-spin .8s linear infinite; }
   color: var(--on-accent-soft);
 }
 
+/* 批次二第 4 弹：跨模式复制与单时段复制弹层专属作用域样式 */
+.copy-slot-sheet .cs-target-row {
+  min-height: 56px;
+  padding: 12px 16px;
+  gap: 10px;
+}
+.copy-slot-sheet .cs-conflict-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bulk-copy-sheet {
+  height: 78vh;
+  height: 78dvh;
+}
+.bulk-copy-sheet .bc-progress {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  padding: 2px var(--px) 8px;
+  flex: none;
+}
+.bulk-copy-sheet .bc-progress i {
+  display: block;
+  height: 4px;
+  border-radius: var(--r-pill);
+  background: var(--surface-3);
+  transition: background var(--fast);
+}
+.bulk-copy-sheet .bc-progress i.on {
+  background: var(--accent);
+}
+.bulk-copy-sheet .sh-b {
+  gap: 0;
+  padding-top: 8px;
+  padding-bottom: 16px;
+}
+.bulk-copy-sheet .bc-step-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.bulk-copy-sheet .bc-sec {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.bulk-copy-sheet .sh-label {
+  margin: 0;
+}
+.bulk-copy-sheet .bc-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.bulk-copy-sheet .bc-text-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.bulk-copy-sheet .bc-link-btn {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+.bulk-copy-sheet .bc-link-btn.primary {
+  font-weight: 600;
+  color: var(--accent);
+}
+.bulk-copy-sheet .bc-mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+.bulk-copy-sheet .bc-mode-pill {
+  min-width: 0;
+  height: 38px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 38px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  transition: background var(--fast), color var(--fast);
+}
+.bulk-copy-sheet .bc-mode-pill.on {
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+  font-weight: 600;
+}
+[data-theme="dark"] .bulk-copy-sheet .bc-mode-pill.on {
+  color: var(--accent);
+}
+.bulk-copy-sheet .bc-sr-input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.bulk-copy-sheet .bc-radio {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-strong);
+  box-sizing: border-box;
+  flex: none;
+  transition: border-color var(--fast), border-width var(--fast);
+}
+.bulk-copy-sheet .bc-radio.on {
+  border-width: 6px;
+  border-color: var(--accent);
+}
+.bulk-copy-sheet .bc-chk {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  border: 1.5px solid var(--line-strong);
+  box-sizing: border-box;
+  display: inline-grid;
+  place-items: center;
+  color: transparent;
+  flex: none;
+  transition: background var(--fast), border-color var(--fast);
+}
+.bulk-copy-sheet .bc-chk.on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.bulk-copy-sheet .bc-slots-card {
+  overflow: hidden;
+}
+.bulk-copy-sheet .bc-empty-tip {
+  padding: 14px;
+  font-size: 13px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bulk-copy-sheet .bc-slot-row {
+  position: relative;
+  min-height: 48px;
+  padding: 10px 14px;
+  gap: 10px;
+  cursor: pointer;
+}
+.bulk-copy-sheet .bc-slot-row + .bc-slot-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 44px;
+  right: 0;
+  height: 1px;
+  background: var(--line);
+}
+.bulk-copy-sheet .bc-slot-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bulk-copy-sheet .bc-slot-title.on {
+  font-weight: 600;
+}
+.bulk-copy-sheet .bc-opt {
+  position: relative;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+}
+.bulk-copy-sheet .bc-opt .ot b,
+.bulk-copy-sheet .bc-opt .ot span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bulk-copy-sheet .opt-wrap + .opt-wrap::before {
+  left: 44px;
+}
+.bulk-copy-sheet .bc-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 13px;
+  border-radius: 14px;
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 500;
+}
+.bulk-copy-sheet .bc-summary > svg {
+  flex-shrink: 0;
+}
+.bulk-copy-sheet .bc-summary > span {
+  flex: 1;
+  min-width: 0;
+}
+.bulk-copy-sheet .bc-summary.is-calm {
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+}
+[data-theme="dark"] .bulk-copy-sheet .bc-summary.is-calm {
+  color: var(--accent);
+}
+.bulk-copy-sheet .bc-summary.is-danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.bulk-copy-sheet .bc-result-list {
+  overflow: hidden;
+}
+.bulk-copy-sheet .bc-result-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 52px;
+  padding: 9px 14px;
+}
+.bulk-copy-sheet .bc-result-row + .bc-result-row::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 72px;
+  right: 0;
+  height: 1px;
+  background: var(--line);
+}
+.bulk-copy-sheet .bc-res-time {
+  width: 46px;
+  flex: none;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.bulk-copy-sheet .bc-res-time.is-keep {
+  color: var(--ink-3);
+}
+.bulk-copy-sheet .bc-res-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.bulk-copy-sheet .bc-res-main b {
+  font-size: 14px;
+  line-height: 19px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.bulk-copy-sheet .bc-res-main b.is-keep {
+  font-weight: 400;
+  color: var(--ink-2);
+}
+.bulk-copy-sheet .bc-res-main span {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-3);
+}
+.bulk-copy-sheet .bc-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: var(--r-pill);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex: none;
+}
+.bulk-copy-sheet .bc-badge.is-add {
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+}
+[data-theme="dark"] .bulk-copy-sheet .bc-badge.is-add {
+  color: var(--accent);
+}
+.bulk-copy-sheet .bc-badge.is-replace {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.bulk-copy-sheet .bc-badge.is-append {
+  background: var(--surface);
+  color: var(--accent);
+  border: 1px solid var(--accent);
+}
+.bulk-copy-sheet .bc-badge.is-keep {
+  background: var(--surface-2);
+  color: var(--ink-3);
+}
+.bulk-copy-sheet .bc-foot-note {
+  text-align: center;
+  font-size: 12px;
+  color: var(--ink-3);
+  padding-top: 2px;
+}
+.bulk-copy-sheet .sh-f .btn:first-child {
+  flex: 1;
+}
+.bulk-copy-sheet .sh-f .btn:last-child {
+  flex: 1.2;
+}
+
 /* 批次二第 3 弹配套：计划库列表瘦身 / 选曲弹层 / 计划库菜单 / 详情轻浮层专属样式 */
 .plan-lib-group .lp-row {
   padding: 12px;
