@@ -182,7 +182,6 @@ fun ScheduleScreen(
     var selectedSlotIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var showFolderPicker by remember { mutableStateOf(false) }
-    var showCloudPicker by remember { mutableStateOf(false) }
     var editingPlanId by remember { mutableStateOf<Long?>(null) }
     val editingPlan = editingPlanId?.let { id -> ui.plans.firstOrNull { it.id == id } }
     var deletingPlan by remember { mutableStateOf<ListeningPlanEntity?>(null) }
@@ -519,16 +518,10 @@ fun ScheduleScreen(
             showFolderPicker = true
         },
         showFolderPicker = showFolderPicker,
-        showCloudPicker = showCloudPicker,
         changeSourcePlanId = changeSourcePlanId,
         newPlanSlotId = newPlanSlotId,
-        onSwitchFolderToCloud = {
-            showFolderPicker = false
-            showCloudPicker = true
-        },
         onClearPickers = {
             showFolderPicker = false
-            showCloudPicker = false
             changeSourcePlanId = null
             newPlanSlotId = null
         },
@@ -827,10 +820,8 @@ private fun ScheduleOverlayEditors(
     onDismissAddStep: () -> Unit,
     onRequestNewPlanForSlot: (Long) -> Unit,
     showFolderPicker: Boolean,
-    showCloudPicker: Boolean,
     changeSourcePlanId: Long?,
     newPlanSlotId: Long?,
-    onSwitchFolderToCloud: () -> Unit,
     onClearPickers: () -> Unit,
     onPlanEditSelected: (Long) -> Unit,
     duplicatePlanCandidate: DuplicatePlanCandidate?,
@@ -916,16 +907,18 @@ private fun ScheduleOverlayEditors(
     }
 
     if (showFolderPicker) {
-        FolderPickerSheet(
+        val targetSlotId = newPlanSlotId
+        val targetChangePlanId = changeSourcePlanId
+        AudioFolderPickerSheet(
             folders = allFolders.filter { it.id in ui.visibleFolderIds },
             playableAlbumIds = ui.playableAlbumIds,
-            title = if (changeSourcePlanId != null) "更换计划目录" else "新建计划：选择音频目录",
+            loadCloudDirs = viewModel::loadCloudFolders,
+            isChangingSource = targetChangePlanId != null,
             onDismiss = onClearPickers,
-            onCloud = onSwitchFolderToCloud,
-            onPick = { folder ->
+            onPickLocal = { folder ->
                 onClearPickers()
                 when {
-                    newPlanSlotId != null -> {
+                    targetSlotId != null -> {
                         val folderSource = LibrarySource.normalize(folder.source)
                         val normalizedUri = folder.relativePath.trim('/')
                         val existing = ui.plans.firstOrNull {
@@ -935,34 +928,30 @@ private fun ScheduleOverlayEditors(
                         if (existing != null) {
                             onDuplicatePlanCandidateChange(
                                 DuplicatePlanCandidate(
-                                    slotId = newPlanSlotId,
+                                    slotId = targetSlotId,
                                     existingPlan = existing,
                                     localFolder = folder
                                 )
                             )
                         } else {
-                            viewModel.createPlanForSlot(newPlanSlotId, folder)
+                            viewModel.createPlanForSlot(targetSlotId, folder)
                         }
                     }
-                    changeSourcePlanId != null -> {
-                        viewModel.changePlanSource(changeSourcePlanId, folder.relativePath)
-                        onPlanEditSelected(changeSourcePlanId)
+                    targetChangePlanId != null -> {
+                        viewModel.changePlanSource(
+                            targetChangePlanId,
+                            folder.relativePath,
+                            LibrarySource.normalize(folder.source)
+                        )
+                        onPlanEditSelected(targetChangePlanId)
                     }
                     else -> viewModel.createPlanFromFolder(folder)
                 }
-            }
-        )
-    }
-
-    if (showCloudPicker) {
-        CloudFolderPickerSheet(
-            loadDirs = viewModel::loadCloudFolders,
-            title = if (changeSourcePlanId != null) "更换计划目录（网盘）" else "新建计划：从网盘选择",
-            onDismiss = onClearPickers,
-            onPick = { path, name ->
+            },
+            onPickCloud = { path, name ->
                 onClearPickers()
                 when {
-                    newPlanSlotId != null -> {
+                    targetSlotId != null -> {
                         val normalizedUri = path.trim('/')
                         val existing = ui.plans.firstOrNull {
                             LibrarySource.normalize(it.source) == LibrarySource.NETDISK &&
@@ -971,19 +960,19 @@ private fun ScheduleOverlayEditors(
                         if (existing != null) {
                             onDuplicatePlanCandidateChange(
                                 DuplicatePlanCandidate(
-                                    slotId = newPlanSlotId,
+                                    slotId = targetSlotId,
                                     existingPlan = existing,
                                     cloudPath = path,
                                     cloudName = name
                                 )
                             )
                         } else {
-                            viewModel.createPlanForSlotFromCloud(newPlanSlotId, path, name)
+                            viewModel.createPlanForSlotFromCloud(targetSlotId, path, name)
                         }
                     }
-                    changeSourcePlanId != null -> {
-                        viewModel.changePlanSourceFromCloud(changeSourcePlanId, path)
-                        onPlanEditSelected(changeSourcePlanId)
+                    targetChangePlanId != null -> {
+                        viewModel.changePlanSourceFromCloud(targetChangePlanId, path)
+                        onPlanEditSelected(targetChangePlanId)
                     }
                     else -> viewModel.createPlanFromCloudFolder(path, name)
                 }
@@ -3257,135 +3246,6 @@ internal fun WheelColumn(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun CloudFolderPickerSheet(
-    loadDirs: suspend (String) -> List<CloudFolderEntry>,
-    title: String = "新建计划：从网盘选择",
-    onDismiss: () -> Unit,
-    onPick: (String, String) -> Unit
-) {
-    var path by remember { mutableStateOf("/") }
-    var entries by remember { mutableStateOf<List<CloudFolderEntry>>(emptyList()) }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-    val colors = MaterialTheme.colorScheme
-    val extended = LocalHearthColors.current
-
-    LaunchedEffect(path) {
-        loading = true
-        error = null
-        runCatching { loadDirs(path) }
-            .onSuccess { entries = it }
-            .onFailure {
-                entries = emptyList()
-                error = it.message ?: "网盘连接失败"
-            }
-        loading = false
-    }
-
-    val dirName = path.trim('/').substringAfterLast('/').ifBlank { "网盘目录" }
-    HearthBottomSheet(
-        title = title,
-        subtitle = "只同步目录与曲目信息，不下载音频；创建计划后可按需缓存。",
-        onDismissRequest = onDismiss,
-        footer = {
-            HearthPillButton(
-                text = "取消",
-                onClick = onDismiss,
-                variant = HearthButtonVariant.Secondary,
-                height = 44.dp,
-                modifier = Modifier.weight(1f)
-            )
-            HearthPillButton(
-                text = "选择此目录",
-                onClick = { onPick(path, dirName) },
-                variant = HearthButtonVariant.Primary,
-                height = 44.dp,
-                enabled = !loading && error == null,
-                modifier = Modifier.weight(1.2f)
-            )
-        }
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                if (path != "/") {
-                    HearthChip(
-                        text = "上一级",
-                        icon = HearthIcons.ChevronLeft,
-                        tone = HearthChipTone.SurfaceVariant,
-                        height = 28.dp,
-                        horizontalPadding = 10.dp,
-                        fontSize = 11.5f,
-                        onClick = { path = cloudParentPath(path) }
-                    )
-                }
-                Text(
-                    text = path,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontSize = 12.5.sp,
-                    color = colors.onSurfaceVariant
-                )
-            }
-            when {
-                loading -> Text(
-                    text = "正在读取网盘目录…",
-                    fontSize = 13.5.sp,
-                    color = extended.ink3,
-                    modifier = Modifier.padding(vertical = 18.dp)
-                )
-                error != null -> Text(
-                    text = error!!,
-                    fontSize = 13.5.sp,
-                    color = colors.error,
-                    modifier = Modifier.padding(vertical = 12.dp)
-                )
-                entries.isEmpty() -> Text(
-                    text = "该目录下没有子目录",
-                    fontSize = 13.5.sp,
-                    color = extended.ink3,
-                    modifier = Modifier.padding(vertical = 18.dp)
-                )
-                else -> Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 340.dp)
-                        .verticalScroll(rememberScrollState())
-                ) {
-                    HearthSheetGroupCard {
-                        entries.forEachIndexed { idx, entry ->
-                            if (idx > 0) HearthSheetDivider(startPadding = 46.dp)
-                            HearthSheetActionRow(
-                                title = entry.name,
-                                icon = HearthIcons.Folder,
-                                showChevron = true,
-                                onClick = { path = entry.path }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/** 网盘路径的上一级 */
-private fun cloudParentPath(path: String): String {
-    val trimmed = path.trimEnd('/')
-    if (trimmed.isEmpty() || trimmed == "/") return "/"
-    val index = trimmed.lastIndexOf('/')
-    return if (index <= 0) "/" else trimmed.substring(0, index)
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
 private fun PlanPickerSheet(
     plans: List<ListeningPlanEntity>,
     planUsage: Map<Long, Int>,
@@ -3438,143 +3298,6 @@ private fun PlanPickerSheet(
                             showChevron = true,
                             onClick = { onPick(plan) }
                         )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun FolderPickerSheet(
-    folders: List<FolderEntity>,
-    playableAlbumIds: Set<Long>,
-    title: String = "新建计划：选择音频目录",
-    onDismiss: () -> Unit,
-    onCloud: () -> Unit,
-    onPick: (FolderEntity) -> Unit
-) {
-    var currentId by remember { mutableStateOf<Long?>(null) }
-    val byId = remember(folders) { folders.associateBy { it.id } }
-    val children = remember(folders, currentId) {
-        folders.filter { it.parentId == currentId }.sortedBy { it.name }
-    }
-    val path = remember(currentId, byId) {
-        val chain = mutableListOf<String>()
-        var id = currentId
-        while (id != null) {
-            val f = byId[id] ?: break
-            chain.add(0, f.name)
-            id = f.parentId
-        }
-        chain
-    }
-    val colors = MaterialTheme.colorScheme
-    val extended = LocalHearthColors.current
-
-    HearthBottomSheet(
-        title = title,
-        onDismissRequest = onDismiss
-    ) {
-        Column(
-            modifier = Modifier.fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                if (currentId != null) {
-                    HearthChip(
-                        text = "上一级",
-                        icon = HearthIcons.ChevronLeft,
-                        tone = HearthChipTone.SurfaceVariant,
-                        height = 28.dp,
-                        horizontalPadding = 9.dp,
-                        fontSize = 11.5f,
-                        onClick = { currentId = byId[currentId]?.parentId }
-                    )
-                }
-                Text(
-                    text = if (path.isEmpty()) "全部目录" else path.joinToString(" / "),
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    fontSize = 12.5.sp,
-                    color = colors.onSurfaceVariant
-                )
-                HearthChip(
-                    text = "从网盘选择",
-                    tone = HearthChipTone.AccentSoft,
-                    height = 28.dp,
-                    horizontalPadding = 10.dp,
-                    fontSize = 11.5f,
-                    onClick = onCloud
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 360.dp)
-                    .verticalScroll(rememberScrollState())
-            ) {
-                if (children.isEmpty()) {
-                    Text(
-                        text = "该目录下没有子目录",
-                        fontSize = 13.5.sp,
-                        color = extended.ink3,
-                        modifier = Modifier.padding(vertical = 18.dp)
-                    )
-                } else {
-                    HearthSheetGroupCard {
-                        children.forEachIndexed { idx, folder ->
-                            if (idx > 0) HearthSheetDivider(startPadding = 46.dp)
-                            val hasChildren = folders.any { it.parentId == folder.id }
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 52.dp)
-                                    .clickable { currentId = folder.id }
-                                    .padding(start = 14.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    imageVector = HearthIcons.Folder,
-                                    contentDescription = null,
-                                    tint = colors.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = folder.name,
-                                    modifier = Modifier.weight(1f),
-                                    fontSize = 14.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = colors.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (folder.isAlbum == 1 && folder.id in playableAlbumIds) {
-                                    HearthChip(
-                                        text = "选择",
-                                        tone = HearthChipTone.AccentSoft,
-                                        height = 28.dp,
-                                        horizontalPadding = 12.dp,
-                                        fontSize = 12f,
-                                        onClick = { onPick(folder) }
-                                    )
-                                } else if (hasChildren) {
-                                    Icon(
-                                        imageVector = HearthIcons.ChevronRight,
-                                        contentDescription = "进入",
-                                        tint = extended.ink3,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
             }
