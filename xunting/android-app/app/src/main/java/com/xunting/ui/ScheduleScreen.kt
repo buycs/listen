@@ -92,7 +92,10 @@ import com.xunting.domain.compiler.PlanModeParams
 import com.xunting.domain.compiler.PlanTrackSelection
 import com.xunting.domain.compiler.StepPreviewCalculator
 import com.xunting.domain.schedule.CrossDayPreview
+import com.xunting.domain.schedule.ScheduleEmptyGuideMode
 import com.xunting.domain.schedule.ScheduleModeResolver
+import com.xunting.domain.schedule.ScheduleSlotTemplate
+import com.xunting.domain.schedule.ScheduleSlotTemplatePolicy
 import com.xunting.domain.schedule.SlidingRoundsRuntime
 import com.xunting.domain.schedule.SlidingWindowCalculator
 import com.xunting.ui.theme.LocalHearthColors
@@ -168,6 +171,7 @@ fun ScheduleScreen(
     var planMenuTarget by remember { mutableStateOf<ListeningPlanEntity?>(null) }
 
     var showAddSlot by remember { mutableStateOf(false) }
+    var addSlotTemplate by remember { mutableStateOf<ScheduleSlotTemplate?>(null) }
     var editingSlotId by remember { mutableStateOf<Long?>(null) }
     val editingSlot = editingSlotId?.let { id -> ui.slots.firstOrNull { it.id == id } }
     var changeSourcePlanId by remember { mutableStateOf<Long?>(null) }
@@ -366,7 +370,14 @@ fun ScheduleScreen(
                 )
             },
             onToggleWeekday = { viewModel.toggleWeekday(selectedMode, it) },
-            onAddSlot = { showAddSlot = true },
+            onAddSlot = {
+                addSlotTemplate = null
+                showAddSlot = true
+            },
+            onApplyTemplate = { template ->
+                addSlotTemplate = template
+                showAddSlot = true
+            },
             onOpenModeMenu = { showModeMenuSheet = true },
             onImportFromOther = { openImportFromOther(selectedMode) },
             onToggleSlotSelected = { slotId ->
@@ -505,7 +516,11 @@ fun ScheduleScreen(
         selectedSlotIds = selectedSlotIds,
         viewModel = viewModel,
         showAddSlot = showAddSlot,
-        onDismissAddSlot = { showAddSlot = false },
+        addSlotTemplate = addSlotTemplate,
+        onDismissAddSlot = {
+            showAddSlot = false
+            addSlotTemplate = null
+        },
         editingSlot = editingSlot,
         onDismissEditingSlot = { editingSlotId = null },
         onRequestAddStepFromSlotEditor = { addStepSlotId = it },
@@ -601,6 +616,7 @@ private fun ScheduleMainContent(
     onLongPressMode: (ScheduleMode) -> Unit,
     onToggleWeekday: (Int) -> Unit,
     onAddSlot: () -> Unit,
+    onApplyTemplate: (ScheduleSlotTemplate) -> Unit,
     onOpenModeMenu: () -> Unit,
     onImportFromOther: () -> Unit,
     onToggleSlotSelected: (Long) -> Unit,
@@ -684,6 +700,7 @@ private fun ScheduleMainContent(
                         onLongPressMode = onLongPressMode,
                         onToggleWeekday = onToggleWeekday,
                         onAddSlot = onAddSlot,
+                        onApplyTemplate = onApplyTemplate,
                         onOpenModeMenu = onOpenModeMenu,
                         onImportFromOther = onImportFromOther,
                         onToggleSlotSelected = onToggleSlotSelected,
@@ -808,6 +825,7 @@ private fun ScheduleOverlayEditors(
     selectedSlotIds: Set<Long>,
     viewModel: MainViewModel,
     showAddSlot: Boolean,
+    addSlotTemplate: ScheduleSlotTemplate?,
     onDismissAddSlot: () -> Unit,
     editingSlot: ScheduleSlotEntity?,
     onDismissEditingSlot: () -> Unit,
@@ -855,6 +873,7 @@ private fun ScheduleOverlayEditors(
         AddOrEditSlotSheet(
             mode = selectedMode,
             customModeName = customModeName,
+            prefillTemplate = addSlotTemplate,
             speakerGlobalVol = settings.speakerDefaultVolPercent,
             headsetGlobalVol = settings.scheduleHeadsetVolPercent,
             headsetSafetyCap = settings.headsetMaxVolPercent,
@@ -1398,6 +1417,7 @@ private fun ScheduleTimelineSubpage(
     onLongPressMode: (ScheduleMode) -> Unit,
     onToggleWeekday: (Int) -> Unit,
     onAddSlot: () -> Unit,
+    onApplyTemplate: (ScheduleSlotTemplate) -> Unit,
     onOpenModeMenu: () -> Unit,
     onImportFromOther: () -> Unit,
     onToggleSlotSelected: (Long) -> Unit,
@@ -1542,18 +1562,28 @@ private fun ScheduleTimelineSubpage(
         }
     }
 
-    // 四模式共用空状态
-    if (!isSelectionMode && displayedSlots.isEmpty()) {
-        HearthEmptyState(
-            icon = HearthIcons.Calendar,
-            title = "暂无时段",
-            desc = "点「+ 加时段」新建，或从其他模式导入",
-            actionLabel = "从其他模式复制排课",
-            onAction = onImportFromOther,
-            modifier = Modifier
-                .padding(horizontal = XuntingDimens.PageHorizontal)
-                .padding(top = 12.dp)
-        )
+    // 四模式共用空状态：全空态展示常用排课样板并隐藏无意义的复制入口；仅当前模式为空时保留复制入口
+    if (!isSelectionMode) {
+        when (ScheduleSlotTemplatePolicy.resolveEmptyGuideMode(displayedSlots.size, ui.slots.size)) {
+            ScheduleEmptyGuideMode.SHOW_TEMPLATES -> ScheduleEmptyTemplateGuide(
+                templates = ScheduleSlotTemplatePolicy.PRESETS,
+                onApplyTemplate = onApplyTemplate,
+                modifier = Modifier
+                    .padding(horizontal = XuntingDimens.PageHorizontal)
+                    .padding(top = 10.dp)
+            )
+            ScheduleEmptyGuideMode.SHOW_COPY_FROM_OTHER -> HearthEmptyState(
+                icon = HearthIcons.Calendar,
+                title = "暂无时段",
+                desc = "点「+ 加时段」新建，或从其他模式导入",
+                actionLabel = "从其他模式复制排课",
+                onAction = onImportFromOther,
+                modifier = Modifier
+                    .padding(horizontal = XuntingDimens.PageHorizontal)
+                    .padding(top = 12.dp)
+            )
+            ScheduleEmptyGuideMode.NONE -> Unit
+        }
     }
 
     // 竖向时间线（4dp 页面背景色呼吸断触留白 + 下一场浅绿外环高亮）

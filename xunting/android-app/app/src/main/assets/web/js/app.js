@@ -1,6 +1,30 @@
 /**
  * 拾级远控 4 大标签页 PWA 控制台主状态机（Alpine.js）
  */
+const SCHEDULE_SLOT_TEMPLATES = Object.freeze([
+  Object.freeze({
+    id: 'morning_ear',
+    name: '早起磨耳朵',
+    startTime: '07:15',
+    endTime: '07:45',
+    subtitle: '早餐洗漱半小时，轻快开启一天'
+  }),
+  Object.freeze({
+    id: 'after_school',
+    name: '放学熏听',
+    startTime: '17:30',
+    endTime: '18:10',
+    subtitle: '回家玩耍背景听，自然磨耳朵'
+  }),
+  Object.freeze({
+    id: 'bedtime_story',
+    name: '睡前故事',
+    startTime: '20:30',
+    endTime: '21:00',
+    subtitle: '柔和收尾，伴读入睡'
+  })
+]);
+
 function xuntingApp() {
   // 同步只读预判跨页切换目标（不改写 URL 或 sessionStorage，留给 init().restoreModeSwitchHandshake() 清理与挂兜底计时器）
   const initialModeSwitchTarget = (() => {
@@ -165,6 +189,7 @@ function xuntingApp() {
     newSlotLabel: '',
     newSlotSpeakerVol: '',
     newSlotHeadsetVol: '',
+    newSlotTemplateHint: '',
     stepPlanPick: {},
     stepEditOpen: false,
     stepAdvancedOpen: false,
@@ -3996,9 +4021,41 @@ function xuntingApp() {
       if (item && typeof item.action === 'function') item.action();
     },
 
+    scheduleSlotTemplates() {
+      return SCHEDULE_SLOT_TEMPLATES;
+    },
+
+    hasAnyScheduleSlots() {
+      return ((this.scheduleState && this.scheduleState.slots) || []).length > 0;
+    },
+
+    showEmptyScheduleTemplates() {
+      return !this.selectionMode && this.modeSlots().length === 0 && !this.hasAnyScheduleSlots();
+    },
+
+    showEmptyCopyFromOther() {
+      return !this.selectionMode && this.modeSlots().length === 0 && this.hasAnyScheduleSlots();
+    },
+
+    showHomeTemplateGuide() {
+      return !this.isGloballyPaused() && !this.hasAnyScheduleSlots();
+    },
+
+    /** 仅预填新建时段弹层，绝不自动向设备发送写库指令 */
+    applyScheduleTemplate(tpl) {
+      if (!tpl || !tpl.startTime || !tpl.name) return;
+      this.newSlotTime = tpl.startTime;
+      this.newSlotLabel = tpl.name;
+      this.newSlotSpeakerVol = '';
+      this.newSlotHeadsetVol = '';
+      this.newSlotTemplateHint = '已套用样板 · 建议 ' + tpl.startTime + ' - ' + tpl.endTime + '（添加后生效）';
+      this.addSlotSheetOpen = true;
+    },
+
     openAddSlotSheet() {
       this.newSlotSpeakerVol = '';
       this.newSlotHeadsetVol = '';
+      this.newSlotTemplateHint = '';
       this.addSlotSheetOpen = true;
     },
 
@@ -4028,6 +4085,7 @@ function xuntingApp() {
         this.newSlotLabel = '';
         this.newSlotSpeakerVol = '';
         this.newSlotHeadsetVol = '';
+        this.newSlotTemplateHint = '';
         this.addSlotSheetOpen = false;
         this._schedulePostWriteFallback(baseRev);
         this.toast('时段已添加');

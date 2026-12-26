@@ -353,11 +353,11 @@
         </template>
         <template x-if="!status.nextTrigger || isGloballyPaused()">
           <div class="next-inline">
-            <span class="next-s muted ellipsis" x-text="isGloballyPaused() ? '排课已暂停 · 手动点播不受影响' : '暂无待播计划'"></span>
+            <span class="next-s muted ellipsis" x-text="isGloballyPaused() ? '排课已暂停 · 手动点播不受影响' : (showHomeTemplateGuide() ? '还没有排课，去选个常用样板快速开听' : '暂无待播计划')"></span>
           </div>
         </template>
         <div class="next-acts">
-          <button type="button" class="btn surface" @click="switchTab('schedules')"><svg class="i sm" aria-hidden="true"><use href="#i-calendar"/></svg>查看计划</button>
+          <button type="button" class="btn" :class="showHomeTemplateGuide() ? 'tonal' : 'surface'" @click="switchTab('schedules')"><svg class="i sm" aria-hidden="true"><use href="#i-calendar"/></svg><span x-text="showHomeTemplateGuide() ? '选个排课样板' : '查看计划'"></span></button>
           <button type="button" class="btn surface" @click="toggleGlobalPause()"><svg class="i sm" aria-hidden="true"><use :href="isGloballyPaused() ? '#i-play-o' : '#i-pause-c'"/></svg><span x-text="isGloballyPaused() ? '恢复排课' : '暂停今日'"></span></button>
         </div>
       </div>
@@ -510,7 +510,30 @@
           </div>
         </div>
 
-        <div class="empty" x-show="modeSlots().length === 0 && !selectionMode">
+        <div class="tpl-guide" x-show="showEmptyScheduleTemplates()">
+          <div class="tpl-empty-head">
+            <div class="e-ic"><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg></div>
+            <b>暂无时段</b>
+            <p>点「+ 加时段」新建，或一键套用常用排课样板</p>
+          </div>
+          <div class="sec-h" style="margin-bottom:8px"><h2>常用排课样板</h2></div>
+          <div class="group tpl-list">
+            <template x-for="tpl in scheduleSlotTemplates()" :key="'tpl_' + tpl.id">
+              <div class="row tpl-row">
+                <div class="r-main">
+                  <div class="tpl-title-row">
+                    <span class="r-t ellipsis" x-text="tpl.name"></span>
+                    <span class="tpl-time num" x-text="tpl.startTime + ' - ' + tpl.endTime"></span>
+                  </div>
+                  <div class="r-s ellipsis" x-text="tpl.subtitle"></div>
+                </div>
+                <button type="button" class="btn tonal sm tpl-apply-btn" @click="applyScheduleTemplate(tpl)">套用</button>
+              </div>
+            </template>
+          </div>
+        </div>
+
+        <div class="empty" x-show="showEmptyCopyFromOther()">
           <div class="e-ic"><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg></div>
           <b>暂无时段</b>
           <p>点「+ 加时段」新建，或从其他模式导入</p>
@@ -1502,6 +1525,10 @@
       <div class="grab"></div>
       <div class="sh-h"><h3>添加时段</h3><button type="button" class="ibtn faint" @click="addSlotSheetOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
       <div class="sh-b">
+        <div class="tpl-prefill-tip" x-show="!!newSlotTemplateHint">
+          <svg class="i xs" aria-hidden="true"><use href="#i-timer"/></svg>
+          <span class="ellipsis" x-text="newSlotTemplateHint"></span>
+        </div>
         <div class="sh-label">触发时间</div>
         <button type="button" class="slot-time-box num" @click="openSlotTimeWheel()">
           <span x-text="newSlotTime || '16:25'"></span>

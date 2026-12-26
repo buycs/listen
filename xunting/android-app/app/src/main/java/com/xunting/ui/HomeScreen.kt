@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.sp
 import com.xunting.AppBrandConfig
 import com.xunting.data.db.ScheduleMode
 import com.xunting.data.model.ChildRole
+import com.xunting.domain.schedule.ScheduleSlotTemplatePolicy
 import com.xunting.data.prefs.AppSettings
 import com.xunting.domain.schedule.ScheduleModeResolver
 import com.xunting.media.AudioBoostLevel
@@ -2014,6 +2015,10 @@ private fun HomeNextSlotPreviewSection(
     val extended = LocalHearthColors.current
     val nextSlot = scheduleUi.slots.firstOrNull { it.id == scheduleUi.nextSlotId }
     val nextAt = scheduleUi.nextTriggerAt
+    val showTemplateGuide = ScheduleSlotTemplatePolicy.shouldShowHomeTemplateGuide(
+        totalSlotCountAcrossAllModes = scheduleUi.slots.size,
+        schedulePaused = schedulePaused
+    )
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -2078,7 +2083,11 @@ private fun HomeNextSlotPreviewSection(
             }
         } else {
             Text(
-                text = if (schedulePaused) "排课已暂停 · 手动点播不受影响" else "暂无待播计划",
+                text = when {
+                    schedulePaused -> "排课已暂停 · 手动点播不受影响"
+                    showTemplateGuide -> "还没有排课，去选个常用样板快速开听"
+                    else -> "暂无待播计划"
+                },
                 modifier = Modifier.padding(top = 6.dp),
                 fontSize = 13.5.sp,
                 lineHeight = 20.sp,
@@ -2093,12 +2102,23 @@ private fun HomeNextSlotPreviewSection(
                 .padding(top = 14.dp),
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            HearthSecondaryButton(
-                text = "查看计划",
-                icon = HearthIcons.Calendar,
-                onClick = onOpenSchedules,
-                modifier = Modifier.weight(1f)
-            )
+            if (showTemplateGuide) {
+                HearthPillButton(
+                    text = "选个排课样板",
+                    icon = HearthIcons.Calendar,
+                    onClick = onOpenSchedules,
+                    variant = HearthButtonVariant.Tonal,
+                    height = 42.dp,
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                HearthSecondaryButton(
+                    text = "查看计划",
+                    icon = HearthIcons.Calendar,
+                    onClick = onOpenSchedules,
+                    modifier = Modifier.weight(1f)
+                )
+            }
             HearthSecondaryButton(
                 text = if (schedulePaused) "恢复排课" else "暂停今日",
                 icon = if (schedulePaused) HearthIcons.PlayCircle else HearthIcons.PauseCircle,

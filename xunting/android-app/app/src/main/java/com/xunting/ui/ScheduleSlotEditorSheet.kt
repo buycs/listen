@@ -45,6 +45,7 @@ import com.xunting.data.db.ListeningPlanEntity
 import com.xunting.data.db.ScheduleMode
 import com.xunting.data.db.ScheduleSlotEntity
 import com.xunting.data.db.ScheduleStepEntity
+import com.xunting.domain.schedule.ScheduleSlotTemplate
 import com.xunting.domain.schedule.SlidingRoundsRuntime
 import com.xunting.ui.theme.LocalHearthColors
 import kotlin.math.roundToInt
@@ -61,6 +62,7 @@ internal fun AddOrEditSlotSheet(
     mode: ScheduleMode,
     customModeName: String = "自定义",
     initial: ScheduleSlotEntity? = null,
+    prefillTemplate: ScheduleSlotTemplate? = null,
     steps: List<ScheduleStepEntity> = emptyList(),
     plans: List<ListeningPlanEntity> = emptyList(),
     slidingRoundsByPlan: Map<Long, SlidingRoundsRuntime> = emptyMap(),
@@ -76,16 +78,17 @@ internal fun AddOrEditSlotSheet(
     onDeleteStep: ((ScheduleStepEntity) -> Unit)? = null
 ) {
     val isEditing = initial != null
-    val initialTime = initial?.startTime?.split(":")
-    var hour by remember(initial?.id) { mutableIntStateOf(initialTime?.getOrNull(0)?.toIntOrNull() ?: 16) }
-    var minute by remember(initial?.id) { mutableIntStateOf(initialTime?.getOrNull(1)?.toIntOrNull() ?: 25) }
-    var label by remember(initial?.id) { mutableStateOf(initial?.label.orEmpty()) }
+    val formKey = Triple(initial?.id, prefillTemplate?.id, prefillTemplate?.startTime)
+    val initialTime = (initial?.startTime ?: prefillTemplate?.startTime)?.split(":")
+    var hour by remember(formKey) { mutableIntStateOf(initialTime?.getOrNull(0)?.toIntOrNull() ?: 16) }
+    var minute by remember(formKey) { mutableIntStateOf(initialTime?.getOrNull(1)?.toIntOrNull() ?: 25) }
+    var label by remember(formKey) { mutableStateOf(initial?.label ?: prefillTemplate?.name.orEmpty()) }
     val hasVolumeOverride = initial?.speakerVolOverride != null || initial?.headsetVolOverride != null
-    var customVolume by remember(initial?.id) { mutableStateOf(hasVolumeOverride) }
-    var speakerVol by remember(initial?.id) {
+    var customVolume by remember(formKey) { mutableStateOf(hasVolumeOverride) }
+    var speakerVol by remember(formKey) {
         mutableIntStateOf(initial?.speakerVolOverride ?: speakerGlobalVol.coerceIn(0, 100))
     }
-    var headsetVol by remember(initial?.id) {
+    var headsetVol by remember(formKey) {
         mutableIntStateOf(
             (initial?.headsetVolOverride ?: headsetGlobalVol)
                 .coerceIn(0, headsetSafetyCap.coerceAtLeast(1))
@@ -130,6 +133,13 @@ internal fun AddOrEditSlotSheet(
                 .padding(bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (!isEditing && prefillTemplate != null) {
+                HearthNoticeBanner(
+                    text = "已套用样板 · 建议 ${prefillTemplate.timeRangeText}（保存后生效）",
+                    tone = HearthChipTone.AccentSoft,
+                    icon = HearthIcons.Timer
+                )
+            }
             SlotEditorTimeAndVolumeSection(
                 isEditing = isEditing,
                 formattedTime = formattedTime,

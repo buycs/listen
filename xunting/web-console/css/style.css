@@ -1431,6 +1431,80 @@ svg.i.is-spinning { animation: lib-spin .8s linear infinite; }
 .empty b { display: block; font-size: 16px; color: var(--ink); margin-bottom: 6px; }
 .empty p { font-size: 13.5px; color: var(--ink-3); }
 
+/* 空白页排课样板引导（纯前端预填，严格复用 Hearth 变量） */
+.tpl-guide {
+  padding: 6px var(--px) 8px;
+}
+.tpl-empty-head {
+  padding: 16px 12px 18px;
+  text-align: center;
+}
+.tpl-empty-head .e-ic {
+  width: 48px;
+  height: 48px;
+  margin: 0 auto 10px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+.tpl-empty-head b {
+  display: block;
+  font-size: 15.5px;
+  font-weight: 600;
+  color: var(--ink);
+  margin-bottom: 4px;
+}
+.tpl-empty-head p {
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--ink-3);
+}
+.tpl-list .tpl-row {
+  min-height: 62px;
+  padding: 11px 14px;
+  gap: 10px;
+  cursor: default;
+}
+.tpl-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.tpl-title-row .r-t {
+  font-size: 14.5px;
+  font-weight: 600;
+  min-width: 0;
+}
+.tpl-time {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--accent);
+  white-space: nowrap;
+  flex: none;
+}
+.tpl-apply-btn {
+  height: 34px;
+  padding: 0 12px;
+  font-size: 12.5px;
+  white-space: nowrap;
+  flex: none;
+}
+.tpl-prefill-tip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: 12px;
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+  font-size: 12.5px;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+
 .toast {
   position: fixed;
   left: 50%;
