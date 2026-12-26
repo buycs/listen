@@ -1949,6 +1949,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     suspend fun awaitOpenListReadyForAdmin(timeoutMs: Long = 8_000L): Boolean =
         app.openListBootstrap.awaitLocalOpenListReady(timeoutMs)
 
+    /** 后台 IO 获取本机 OpenList 托管登录 Token（复用同进程代际缓存，失败静默返回 null 由复制密码兜底） */
+    suspend fun fetchOpenListAdminToken(): String? = withContext(Dispatchers.IO) {
+        runCatching { app.openListBootstrap.getOrAuthenticateToken().getOrNull()?.token }
+            .getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
+    }
+
     fun resetOpenListPassword() {
         viewModelScope.launch(Dispatchers.IO) {
             val res = app.openListBootstrap.resetLocalAdminPassword()

@@ -108,6 +108,12 @@ class OpenListBootstrapManager(
     suspend fun authenticate(): Result<OpenListBootstrapAuth> =
         authMutex.withLock { authenticateLocked() }.onSuccess { rememberAuth(it) }
 
+    /** 优先复用同进程代际缓存的管理员 Token，避免反复登录触发 HTTP 429 限流 */
+    suspend fun getOrAuthenticateToken(): Result<OpenListBootstrapAuth> {
+        currentCachedAuth()?.let { return Result.success(it) }
+        return authenticate()
+    }
+
     private suspend fun authenticateLocked(): Result<OpenListBootstrapAuth> {
         if (isRateLimitCircuitOpen()) {
             return Result.failure(IllegalStateException(OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE))

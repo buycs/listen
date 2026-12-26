@@ -68,4 +68,67 @@ class OpenListAdminPagePolicyTest {
         assertTrue(missing is OpenListAdminCopyPasswordResult.Unavailable)
         assertTrue((missing as OpenListAdminCopyPasswordResult.Unavailable).toast.contains("尚未"))
     }
+
+    @Test
+    fun `token injection url check strictly requires loopback host matching port and no userInfo`() {
+        assertTrue(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl("http://127.0.0.1:5244/"))
+        assertTrue(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl("http://localhost:5244/@manage"))
+        assertTrue(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl("https://LOCALHOST:5244/login"))
+
+        assertFalse(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl(null))
+        assertFalse(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl(""))
+        assertFalse(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl("http://127.0.0.1/"))
+        assertFalse(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl("http://127.0.0.1:5245/"))
+        assertFalse(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl("http://127.0.0.1.evil.com:5244/"))
+        assertFalse(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl("http://127.0.0.1@evil.com:5244/"))
+        assertFalse(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl("http://192.168.1.10:5244/"))
+        assertFalse(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl("https://example.com:5244/"))
+        assertFalse(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl("javascript:alert(1)"))
+        assertFalse(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl("file:///etc/passwd"))
+        assertFalse(OpenListAdminPagePolicy.isAllowedTokenInjectionUrl("about:blank"))
+    }
+
+    @Test
+    fun `shouldInjectManagedToken enforces single-shot guard and non-blank token`() {
+        assertTrue(
+            OpenListAdminPagePolicy.shouldInjectManagedToken(
+                currentUrl = "http://127.0.0.1:5244/",
+                managedToken = "tok_abc",
+                alreadyInjected = false
+            )
+        )
+        assertFalse(
+            OpenListAdminPagePolicy.shouldInjectManagedToken(
+                currentUrl = "http://127.0.0.1:5244/",
+                managedToken = "tok_abc",
+                alreadyInjected = true
+            )
+        )
+        assertFalse(
+            OpenListAdminPagePolicy.shouldInjectManagedToken(
+                currentUrl = "http://127.0.0.1:5244/",
+                managedToken = "   ",
+                alreadyInjected = false
+            )
+        )
+        assertFalse(
+            OpenListAdminPagePolicy.shouldInjectManagedToken(
+                currentUrl = "https://evil.example:5244/",
+                managedToken = "tok_abc",
+                alreadyInjected = false
+            )
+        )
+    }
+
+    @Test
+    fun `buildTokenInjectionScript escapes special characters and skips blank token`() {
+        assertEquals(null, OpenListAdminPagePolicy.buildTokenInjectionScript("   "))
+
+        val script = OpenListAdminPagePolicy.buildTokenInjectionScript("tok'\"\\\n<tag>")
+        assertTrue(script != null)
+        assertTrue(script!!.contains("window.localStorage.setItem('token','"))
+        assertTrue(script.contains("/@manage"))
+        assertTrue(script.contains("\\'\\\"\\\\\\n\\u003Ctag\\u003E"))
+        assertFalse(script.contains("<tag>"))
+    }
 }

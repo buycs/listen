@@ -207,4 +207,23 @@ class PermissionChecklistPolicyTest {
         assertEquals(4, PermissionChecklistPolicy.missingRequiredCount(allMissing))
         assertEquals("4 项待开启", PermissionChecklistPolicy.summaryText(allMissing))
     }
+
+    @Test
+    fun `optional auto start guide does not block wizard completion`() {
+        val guide = PermissionChecklistPolicy.optionalAutoStartGuide()
+        assertEquals("自启动与后台", guide.title)
+        assertEquals("可选", guide.badgeLabel)
+        assertFalse(guide.blocksCompletion)
+
+        val allReady = PermissionChecklistPolicy.evaluate(
+            snapshot(sdkInt = 34, allFiles = true, notifications = true, battery = true, exactAlarm = true)
+        )
+        assertTrue(PermissionChecklistPolicy.isWizardCompletionReady(allReady))
+        assertTrue(PermissionChecklistPolicy.isWizardCompletionReady(allReady, listOf(guide)))
+
+        val missingOne = PermissionChecklistPolicy.evaluate(
+            snapshot(sdkInt = 34, allFiles = true, notifications = false, battery = true, exactAlarm = true)
+        )
+        assertFalse(PermissionChecklistPolicy.isWizardCompletionReady(missingOne))
+    }
 }

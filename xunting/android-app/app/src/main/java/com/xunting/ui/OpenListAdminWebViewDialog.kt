@@ -14,29 +14,29 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.Button
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -47,22 +47,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.xunting.ui.theme.LocalHearthColors
+import com.xunting.ui.theme.XuntingDimens
 import kotlinx.coroutines.delay
 
 /**
- * 应用内全屏 OpenList 管理页：
+ * 应用内全屏 OpenList 管理页（炉边 Hearth 风格）：
  * - 不再跳外部浏览器，熏听机保持前台，内嵌 libopenlist.so 不被系统冻结；
  * - WebView 显式 MATCH_PARENT + JS/DOM Storage + 宽视口 + Cookie 持久化，避免 SPA 白屏与登录 token 丢失；
- * - 顶栏保留关闭、刷新、复制托管管理密码（提示账号 admin）与外部打开兜底；
+ * - 严格匹配本机 OpenList 同源且拿到托管 Token 时执行单次注入免登并进入 /@manage（防失效死循环）；
+ * - 保留顶栏 Hearth 风格「复制密码」「刷新」「外部打开」兜底，获取 Token 失败或停留登录页均可一键粘贴；
  * - 返回手势优先 WebView 历史返回，回到首页后再关闭弹窗。
  */
 @SuppressLint("SetJavaScriptEnabled")
@@ -71,10 +77,13 @@ fun OpenListAdminWebViewDialog(
     managedPassword: String,
     onDismiss: () -> Unit,
     onEnsureOpenListStarted: () -> Unit,
-    awaitOpenListReady: suspend () -> Boolean
+    awaitOpenListReady: suspend () -> Boolean,
+    fetchManagedToken: suspend () -> String? = { null }
 ) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
     val adminUrl = remember { OpenListAdminPagePolicy.normalizeAdminUrl() }
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
@@ -85,6 +94,8 @@ fun OpenListAdminWebViewDialog(
     var reloadNonce by remember { mutableIntStateOf(0) }
     var noticeText by remember { mutableStateOf<String?>(null) }
     var noticeNonce by remember { mutableIntStateOf(0) }
+    var resolvedToken by remember { mutableStateOf<String?>(null) }
+    var tokenInjectedOnce by remember { mutableStateOf(false) }
 
     fun notify(message: String) {
         noticeText = message
@@ -146,8 +157,11 @@ fun OpenListAdminWebViewDialog(
         val ready = runCatching { awaitOpenListReady() }.getOrDefault(false)
         if (!ready) {
             loading = false
-            loadError = "本机 OpenList 尚未就绪，请点击「刷新」重试"
+            loadError = "本机 OpenList 尚未就绪，请点击「重新加载」重试"
             return@LaunchedEffect
+        }
+        if (!tokenInjectedOnce && resolvedToken.isNullOrBlank()) {
+            resolvedToken = runCatching { fetchManagedToken() }.getOrNull()
         }
         loadError = null
         loading = true
@@ -172,192 +186,299 @@ fun OpenListAdminWebViewDialog(
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         BackHandler(enabled = true) { handleBack() }
-        Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-            Column(modifier = Modifier.fillMaxSize().imePadding()) {
-                Row(
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.background)
+                .statusBarsPadding()
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            // Hearth 单行顶栏（关闭 / 标题 / 复制密码 / 刷新 / 外部打开）
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 54.dp)
+                    .background(colors.background)
+                    .padding(horizontal = XuntingDimens.PageHorizontal, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(colors.surface)
+                        .border(1.dp, extended.line, CircleShape)
+                        .clickable(onClick = onDismiss),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = HearthIcons.Close,
+                        contentDescription = "关闭 OpenList 管理页",
+                        tint = colors.onSurface,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
+                Text(
+                    text = OpenListAdminPagePolicy.ADMIN_TITLE,
+                    modifier = Modifier.weight(1f),
+                    fontSize = 16.sp,
+                    lineHeight = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+                HearthPillButton(
+                    text = "复制密码",
+                    onClick = { copyManagedPassword() },
+                    variant = HearthButtonVariant.Tonal,
+                    height = 32.dp,
+                    fontSize = 12f,
+                    horizontalPadding = 10.dp
+                )
+                SettingsRefreshIconButton(
+                    contentDescription = "刷新 OpenList 管理页",
+                    refreshing = loading,
+                    onClick = { refreshPage() },
+                    size = 32.dp,
+                    iconSize = 15.dp
+                )
+                Box(
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(colors.surface)
+                        .border(1.dp, extended.line, CircleShape)
+                        .clickable(onClick = { openExternally() }),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = HearthIcons.Share,
+                        contentDescription = "在外部浏览器打开",
+                        tint = colors.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+            HorizontalDivider(thickness = 1.dp, color = extended.line)
+
+            noticeText?.let { message ->
+                HearthNoticeBanner(
+                    text = message,
+                    tone = HearthChipTone.AccentSoft,
+                    icon = HearthIcons.Info,
+                    modifier = Modifier.padding(horizontal = XuntingDimens.PageHorizontal, vertical = 8.dp)
+                )
+            }
+
+            if (loading) {
+                val fraction = (loadProgress / 100f).coerceIn(0.08f, 1f)
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .height(2.dp)
+                        .background(extended.surface3)
                 ) {
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = "关闭 OpenList 管理页",
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Text(
-                        text = OpenListAdminPagePolicy.ADMIN_TITLE,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f).padding(horizontal = 2.dp)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .fillMaxWidth(fraction)
+                            .background(colors.primary)
                     )
-                    TextButton(
-                        onClick = { refreshPage() },
-                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 2.dp),
-                        modifier = Modifier.heightIn(min = 34.dp)
-                    ) {
-                        Text(
-                            "刷新",
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    TextButton(
-                        onClick = { copyManagedPassword() },
-                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 2.dp),
-                        modifier = Modifier.heightIn(min = 34.dp)
-                    ) {
-                        Text(
-                            "复制密码",
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    TextButton(
-                        onClick = { openExternally() },
-                        contentPadding = PaddingValues(horizontal = 5.dp, vertical = 2.dp),
-                        modifier = Modifier.heightIn(min = 34.dp)
-                    ) {
-                        Text(
-                            "外部打开",
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
                 }
-                HorizontalDivider()
-                noticeText?.let { message ->
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text(
-                            text = message,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-                if (loading) {
-                    if (loadProgress in 1..99) {
-                        LinearProgressIndicator(
-                            progress = { loadProgress / 100f },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    } else {
-                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                }
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    AndroidView(
-                        modifier = Modifier.fillMaxSize(),
-                        factory = { ctx ->
-                            WebView(ctx).apply {
-                                // Compose AndroidView 默认 WRAP_CONTENT 会让 100vh 计算为 0（SPA 白屏），必须显式 MATCH_PARENT
-                                layoutParams = ViewGroup.LayoutParams(
-                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                )
-                                val cm = CookieManager.getInstance()
-                                cm.setAcceptCookie(true)
-                                cm.setAcceptThirdPartyCookies(this, true)
+            }
 
-                                settings.javaScriptEnabled = true
-                                settings.domStorageEnabled = true
-                                settings.useWideViewPort = true
-                                settings.loadWithOverviewMode = true
-                                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-                                settings.setSupportZoom(true)
-                                settings.builtInZoomControls = true
-                                settings.displayZoomControls = false
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        WebView(ctx).apply {
+                            // Compose AndroidView 默认 WRAP_CONTENT 会让 100vh 计算为 0（SPA 白屏），必须显式 MATCH_PARENT
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                            val cm = CookieManager.getInstance()
+                            cm.setAcceptCookie(true)
+                            cm.setAcceptThirdPartyCookies(this, true)
 
-                                webChromeClient = object : WebChromeClient() {
-                                    override fun onProgressChanged(view: WebView?, newProgress: Int) {
-                                        loadProgress = newProgress
-                                    }
+                            settings.javaScriptEnabled = true
+                            settings.domStorageEnabled = true
+                            settings.useWideViewPort = true
+                            settings.loadWithOverviewMode = true
+                            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            settings.setSupportZoom(true)
+                            settings.builtInZoomControls = true
+                            settings.displayZoomControls = false
+
+                            webChromeClient = object : WebChromeClient() {
+                                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                    loadProgress = newProgress
                                 }
-                                webViewClient = object : WebViewClient() {
-                                    override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
-                                        loading = true
-                                        loadError = null
-                                    }
-
-                                    override fun onPageFinished(view: WebView?, url: String?) {
-                                        loading = false
-                                        loadProgress = 100
-                                        runCatching { CookieManager.getInstance().flush() }
-                                    }
-
-                                    override fun onReceivedError(
-                                        view: WebView?,
-                                        request: WebResourceRequest?,
-                                        error: WebResourceError?
-                                    ) {
-                                        if (request?.isForMainFrame != true) return
-                                        loading = false
-                                        val desc = error?.description?.toString().orEmpty().take(80)
-                                        loadError = "管理页加载失败${if (desc.isBlank()) "" else "：$desc"}，请点击「刷新」重试"
-                                    }
-                                }
-                                webViewRef = this
-                                webViewReady = true
-                                // 由 LaunchedEffect 等待 OpenList 就绪后 loadUrl
                             }
-                        },
-                        update = { wv -> webViewRef = wv }
-                    )
+                            webViewClient = object : WebViewClient() {
+                                override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                    loading = true
+                                    loadError = null
+                                }
 
-                    if (loading && loadProgress == 0 && loadError == null) {
-                        Box(
+                                override fun onPageFinished(view: WebView?, url: String?) {
+                                    loading = false
+                                    loadProgress = 100
+                                    runCatching { CookieManager.getInstance().flush() }
+                                    val tokenToInject = resolvedToken
+                                    if (OpenListAdminPagePolicy.shouldInjectManagedToken(
+                                            currentUrl = url,
+                                            managedToken = tokenToInject,
+                                            alreadyInjected = tokenInjectedOnce
+                                        )
+                                    ) {
+                                        val script = OpenListAdminPagePolicy.buildTokenInjectionScript(tokenToInject!!)
+                                        if (script != null) {
+                                            tokenInjectedOnce = true
+                                            view?.evaluateJavascript(script, null)
+                                        }
+                                    }
+                                }
+
+                                override fun onReceivedError(
+                                    view: WebView?,
+                                    request: WebResourceRequest?,
+                                    error: WebResourceError?
+                                ) {
+                                    if (request?.isForMainFrame != true) return
+                                    loading = false
+                                    val desc = error?.description?.toString().orEmpty().take(80)
+                                    loadError = "管理页加载失败${if (desc.isBlank()) "" else "：$desc"}，请点击「重新加载」重试"
+                                }
+                            }
+                            webViewRef = this
+                            webViewReady = true
+                            // 由 LaunchedEffect 等待 OpenList 就绪并尝试获取托管 Token 后 loadUrl
+                        }
+                    },
+                    update = { wv -> webViewRef = wv }
+                )
+
+                if (loading && loadProgress == 0 && loadError == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.background),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        HearthSurfaceCard(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.background),
-                            contentAlignment = Alignment.Center
+                                .padding(horizontal = 32.dp)
+                                .widthIn(max = 320.dp),
+                            cornerRadius = 20.dp
                         ) {
                             Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 24.dp, vertical = 22.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(CircleShape)
+                                        .background(colors.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = HearthIcons.Cloud,
+                                        contentDescription = null,
+                                        tint = if (extended.isDark) colors.primary else colors.onPrimaryContainer,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                                 Text(
-                                    text = "正在打开 OpenList 管理页…",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    text = "正在连接本机 OpenList…",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.onSurface,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    text = "已就绪后将自动免填密码进入管理页",
+                                    fontSize = 12.5.sp,
+                                    color = extended.ink3,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
                     }
-                    loadError?.let { error ->
-                        Box(
+                }
+
+                loadError?.let { error ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.background),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        HearthSurfaceCard(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .background(MaterialTheme.colorScheme.background),
-                            contentAlignment = Alignment.Center
+                                .padding(horizontal = 28.dp)
+                                .widthIn(max = 340.dp),
+                            cornerRadius = 20.dp
                         ) {
                             Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 22.dp, vertical = 22.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(24.dp)
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(44.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(extended.dangerSoft),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = HearthIcons.AlertCircle,
+                                        contentDescription = null,
+                                        tint = colors.error,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
                                 Text(
                                     text = error,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.error
+                                    fontSize = 13.5.sp,
+                                    lineHeight = 20.sp,
+                                    color = colors.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
                                 )
-                                Button(onClick = { refreshPage() }) { Text("重试") }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    HearthPillButton(
+                                        text = "复制密码",
+                                        onClick = { copyManagedPassword() },
+                                        variant = HearthButtonVariant.Secondary,
+                                        height = 42.dp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    HearthPillButton(
+                                        text = "重新加载",
+                                        onClick = { refreshPage() },
+                                        variant = HearthButtonVariant.Primary,
+                                        height = 42.dp,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
                             }
                         }
                     }

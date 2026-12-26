@@ -36,6 +36,17 @@ data class PermissionChecklistItem(
 )
 
 /**
+ * 可选保活引导项：因各 OEM 自启动开关无法可靠回读，不计入必查达标判定，也不阻塞向导完成。
+ */
+data class OptionalPermissionGuideItem(
+    val title: String,
+    val desc: String,
+    val badgeLabel: String,
+    val actionLabel: String,
+    val blocksCompletion: Boolean = false
+)
+
+/**
  * 权限检测分 API 策略与摘要计算（纯 JVM）。
  *
  * 本地音频存储权限判定：
@@ -124,4 +135,19 @@ object PermissionChecklistPolicy {
         val missing = missingRequiredCount(items)
         return if (missing == 0) SUMMARY_READY else "$missing 项待开启"
     }
+
+    /** 首次安装向导附加的可选「自启动与后台」引导项（与设置页文案及跳转保持一致） */
+    fun optionalAutoStartGuide(): OptionalPermissionGuideItem = OptionalPermissionGuideItem(
+        title = "自启动与后台",
+        desc = "开机自启并在多任务锁定应用",
+        badgeLabel = "可选",
+        actionLabel = "去设置",
+        blocksCompletion = false
+    )
+
+    /** 向导是否达标：仅由 4 项必查项决定，严禁被可选保活项阻塞 */
+    fun isWizardCompletionReady(
+        items: List<PermissionChecklistItem>,
+        optionalGuides: List<OptionalPermissionGuideItem> = listOf(optionalAutoStartGuide())
+    ): Boolean = missingRequiredCount(items) == 0 && optionalGuides.none { it.blocksCompletion }
 }

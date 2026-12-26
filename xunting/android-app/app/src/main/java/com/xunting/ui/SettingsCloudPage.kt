@@ -259,7 +259,8 @@ internal fun StorageOpenListSubPage(
             managedPassword = managedPassword,
             onDismiss = { showOpenListAdminDialog = false },
             onEnsureOpenListStarted = { viewModel.ensureOpenListStartedForAdmin() },
-            awaitOpenListReady = { viewModel.awaitOpenListReadyForAdmin() }
+            awaitOpenListReady = { viewModel.awaitOpenListReadyForAdmin() },
+            fetchManagedToken = { viewModel.fetchOpenListAdminToken() }
         )
     }
 }

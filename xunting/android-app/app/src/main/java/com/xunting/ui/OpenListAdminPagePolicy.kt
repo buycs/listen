@@ -21,6 +21,7 @@ sealed interface OpenListAdminCopyPasswordResult {
  */
 object OpenListAdminPagePolicy {
     const val ADMIN_HOME_URL = "http://127.0.0.1:5244/"
+    const val ADMIN_MANAGE_PATH = "/@manage"
     const val ADMIN_TITLE = "OpenList 管理页"
     const val ADMIN_USERNAME = "admin"
     const val PASSWORD_COPIED_TOAST = "已复制管理密码（账号 admin），可直接粘贴登录"
@@ -65,5 +66,77 @@ object OpenListAdminPagePolicy {
         } else {
             OpenListAdminCopyPasswordResult.Copied(password, PASSWORD_COPIED_TOAST)
         }
+    }
+
+    /** 严格判定是否允许向当前 URL 注入托管 Token：仅限 http/https、无 userInfo、严格回环主机与指定端口 */
+    fun isAllowedTokenInjectionUrl(
+        url: String?,
+        expectedPort: Int = OpenListProcessManager.DEFAULT_PORT
+    ): Boolean {
+        val clean = url?.trim().orEmpty()
+        if (clean.isEmpty()) return false
+        val uri = runCatching { URI(clean) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") return false
+        if (uri.userInfo != null) return false
+        val host = (uri.host ?: "").lowercase()
+        if (host != "127.0.0.1" && host != "localhost") return false
+        return uri.port == expectedPort
+    }
+
+    /** 单次注入守卫：仅首次、非空 Token 且严格匹配本机 OpenList 同源时放行，避免 Token 失效时死循环刷新 */
+    fun shouldInjectManagedToken(
+        currentUrl: String?,
+        managedToken: String?,
+        alreadyInjected: Boolean,
+        expectedPort: Int = OpenListProcessManager.DEFAULT_PORT
+    ): Boolean = !alreadyInjected &&
+        !managedToken.isNullOrBlank() &&
+        isAllowedTokenInjectionUrl(currentUrl, expectedPort)
+
+    /** 构造安全的 JS 字符串字面量内容（转义引号、反斜杠、换行及尖括号/Unicode 行分隔符） */
+    private fun escapeJsStringLiteral(value: String): String {
+        val sb = StringBuilder(value.length + 8)
+        value.forEach { ch ->
+            when (ch) {
+                '\\' -> sb.append("\\\\")
+                '"' -> sb.append("\\\"")
+                '\'' -> sb.append("\\'")
+                '\n' -> sb.append("\\n")
+                '\r' -> sb.append("\\r")
+                '\t' -> sb.append("\\t")
+                '<' -> sb.append("\\u003C")
+                '>' -> sb.append("\\u003E")
+                '\u2028' -> sb.append("\\u2028")
+                '\u2029' -> sb.append("\\u2029")
+                else -> sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    /** 生成向本机 OpenList localStorage 注入 Token 并直达管理页的 IIFE 脚本；空 Token 返回 null */
+    fun buildTokenInjectionScript(
+        token: String,
+        targetPath: String = ADMIN_MANAGE_PATH
+    ): String? {
+        val cleanToken = token.trim()
+        if (cleanToken.isEmpty()) return null
+        val safePath = targetPath.trim().ifEmpty { ADMIN_MANAGE_PATH }.let { p ->
+            if (p.startsWith("/")) p else "/$p"
+        }
+        val escapedToken = escapeJsStringLiteral(cleanToken)
+        val escapedPath = escapeJsStringLiteral(safePath)
+        return "(function(){" +
+            "try{" +
+            "window.localStorage.setItem('token','$escapedToken');" +
+            "var target='$escapedPath';" +
+            "if(window.location.pathname.indexOf(target)!==0){" +
+            "window.location.replace(target);" +
+            "}else{" +
+            "window.location.reload();" +
+            "}" +
+            "}catch(e){}" +
+            "})();"
     }
 }

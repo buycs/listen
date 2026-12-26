@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -25,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.xunting.permissions.OptionalPermissionGuideItem
 import com.xunting.permissions.PermissionChecklistItem
 import com.xunting.permissions.PermissionChecklistPolicy
 import com.xunting.permissions.PermissionItemId
@@ -83,9 +86,9 @@ fun PermissionChecklistCard(
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     showHeader: Boolean = true,
-    showRefresh: Boolean = true
+    showRefresh: Boolean = true,
+    onOpenAutoStart: (() -> Unit)? = null
 ) {
-    val colors = MaterialTheme.colorScheme
     val passed = items.count { it.passed }
 
     Column(
@@ -114,7 +117,81 @@ fun PermissionChecklistCard(
                 if (idx > 0) SettingsDivider(start = 32.dp)
                 PermissionChecklistRow(item = item, onAction = { onAction(item.id) })
             }
+            if (onOpenAutoStart != null) {
+                SettingsDivider(start = 32.dp)
+                OptionalAutoStartChecklistRow(
+                    guide = PermissionChecklistPolicy.optionalAutoStartGuide(),
+                    onAction = onOpenAutoStart
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun OptionalAutoStartChecklistRow(
+    guide: OptionalPermissionGuideItem,
+    onAction: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .padding(horizontal = 15.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        SettingsStatusDot(
+            color = extended.ink3.copy(alpha = 0.55f),
+            size = 7.dp
+        )
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = guide.title,
+                    modifier = Modifier.weight(1f, fill = false),
+                    fontSize = 15.sp,
+                    lineHeight = 21.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                HearthChip(
+                    text = guide.badgeLabel,
+                    tone = HearthChipTone.SurfaceVariant,
+                    height = 20.dp,
+                    horizontalPadding = 6.dp,
+                    fontSize = 10.5f
+                )
+            }
+            Text(
+                text = guide.desc,
+                fontSize = 12.5.sp,
+                lineHeight = 17.sp,
+                color = extended.ink3,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        HearthPillButton(
+            text = guide.actionLabel,
+            onClick = onAction,
+            variant = HearthButtonVariant.Secondary,
+            height = 34.dp,
+            fontSize = 12.5f,
+            horizontalPadding = 11.dp
+        )
     }
 }
 
@@ -192,7 +269,8 @@ fun PermissionWizardDialog(
     onRefresh: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val allReady = PermissionChecklistPolicy.missingRequiredCount(items) == 0
+    val context = LocalContext.current
+    val allReady = PermissionChecklistPolicy.isWizardCompletionReady(items)
     val colors = MaterialTheme.colorScheme
     HearthDialog(
         title = "权限与保活体检",
@@ -202,18 +280,27 @@ fun PermissionWizardDialog(
         confirmVariant = if (allReady) HearthButtonVariant.Primary else HearthButtonVariant.Secondary,
         onConfirm = onDismiss
     ) {
-        Text(
-            text = "开启以下权限后，定时熏听与自动备份才能稳定运行。",
-            fontSize = 13.sp,
-            lineHeight = 18.sp,
-            color = colors.onSurfaceVariant
-        )
-        PermissionChecklistCard(
-            items = items,
-            onAction = onAction,
-            onRefresh = onRefresh,
-            showHeader = false,
-            showRefresh = false
-        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = 380.dp)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Text(
+                text = "开启以下权限后，定时熏听与自动备份才能稳定运行。",
+                fontSize = 13.sp,
+                lineHeight = 18.sp,
+                color = colors.onSurfaceVariant
+            )
+            PermissionChecklistCard(
+                items = items,
+                onAction = onAction,
+                onRefresh = onRefresh,
+                showHeader = false,
+                showRefresh = false,
+                onOpenAutoStart = { KeepAliveHelper.openRealmeAutoStartAndBattery(context) }
+            )
+        }
     }
 }
