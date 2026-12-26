@@ -632,7 +632,25 @@ internal fun formatHardwareBatteryDisplay(
     )
 }
 
-/** 对齐 Demo .hw-strip 3 列硬件条 */
+/** 硬件条「网盘服务」第三行副文案（对齐 Web health-grid 固定口径） */
+internal const val HARDWARE_OPEN_LIST_SUB_TEXT: String = "OpenList 5244"
+
+/** 总容量 GB 格式化，严格对齐 Web formatStorageTotalGb：四舍五入到 1 位小数，整数不带小数位 */
+internal fun formatHardwareStorageTotalGb(gb: Double): String {
+    val rounded = Math.round(gb * 10.0) / 10.0
+    if (rounded <= 0.0) return "0"
+    return if (rounded == Math.floor(rounded)) {
+        rounded.toLong().toString()
+    } else {
+        String.format(Locale.US, "%.1f", rounded)
+    }
+}
+
+/** 硬件条「剩余存储」第三行（对齐 Web health-grid）：已知总容量显示「共 X GB」，否则「本机可用」 */
+internal fun hardwareStorageSubText(totalStorageGb: Double): String =
+    if (totalStorageGb > 0.0) "共 ${formatHardwareStorageTotalGb(totalStorageGb)} GB" else "本机可用"
+
+/** 3 列硬件条：三卡统一「标签 + 主值 + 第三行副文案」，第三行口径与 Web 控制台 health-grid 对齐 */
 @Composable
 private fun SettingsHardwareStrip(
     deviceHealth: DeviceHealthUiState,
@@ -700,6 +718,7 @@ private fun SettingsHardwareStrip(
             label = "剩余存储",
             value = storageValue,
             valueColor = if (lowStorage) colors.error else colors.onSurface,
+            subText = AnnotatedString(hardwareStorageSubText(deviceHealth.totalStorageGb)),
             onClick = onOpenStorage,
             modifier = Modifier
                 .weight(1f)
@@ -709,6 +728,7 @@ private fun SettingsHardwareStrip(
             label = "网盘服务",
             value = openListText,
             valueColor = openListColor,
+            subText = AnnotatedString(HARDWARE_OPEN_LIST_SUB_TEXT),
             onClick = onOpenStorage,
             modifier = Modifier
                 .weight(1f)
