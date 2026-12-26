@@ -143,13 +143,63 @@ object PlanBinding {
         }
     }
 
+    private fun isSequentialGroup(playMode: String): Boolean =
+        playMode == com.xunting.data.db.PlaybackMode.ALL ||
+            playMode == com.xunting.data.db.PlaybackMode.SEQ_RESUME
+
+    /**
+     * 顺序模式（ALL / SEQ_RESUME）修改内容范围后的进度映射与越界兜底：
+     * - 返回 (newCursorIndex, preserved)
+     * - preserved = true：原播放曲目仍在新范围内，精准映射到新下标并保留 positionMs
+     * - preserved = false：原进度已越界或不在新集合内，修正到新范围第 1 首并清零 positionMs
+     */
+    private fun resolveSequentialCursorAfterSelectionChange(
+        old: ListeningPlanEntity,
+        edited: ListeningPlanEntity,
+        oldSelectedTrackIds: List<Long>?,
+        newSelectedTrackIds: List<Long>?
+    ): Pair<Int, Boolean> {
+        if (oldSelectedTrackIds != null && newSelectedTrackIds != null) {
+            val oldTrackId = oldSelectedTrackIds.getOrNull(old.cursorIndex) ?: return 0 to false
+            val mappedIdx = newSelectedTrackIds.indexOf(oldTrackId)
+            return if (mappedIdx >= 0) mappedIdx to true else 0 to false
+        }
+        return when {
+            old.targetType == TargetType.SPECIFIC_TRACKS && edited.targetType == TargetType.SPECIFIC_TRACKS -> {
+                val oldIds = com.xunting.domain.compiler.PlanTrackSelection.parseIds(old.trackIdsJson)
+                val newIds = com.xunting.domain.compiler.PlanTrackSelection.parseIds(edited.trackIdsJson)
+                val oldTrackId = oldIds.getOrNull(old.cursorIndex) ?: return 0 to false
+                val mappedIdx = newIds.indexOf(oldTrackId)
+                if (mappedIdx >= 0) mappedIdx to true else 0 to false
+            }
+            old.targetType != TargetType.SPECIFIC_TRACKS && edited.targetType != TargetType.SPECIFIC_TRACKS -> {
+                val oldStart = if (old.targetType == TargetType.TRACK_RANGE) (old.rangeStart ?: 1).coerceAtLeast(1) else 1
+                val oldAbs = oldStart + old.cursorIndex.coerceAtLeast(0)
+                val newStart = if (edited.targetType == TargetType.TRACK_RANGE) (edited.rangeStart ?: 1).coerceAtLeast(1) else 1
+                val newEnd = if (edited.targetType == TargetType.TRACK_RANGE) {
+                    (edited.rangeEnd ?: Int.MAX_VALUE).coerceAtLeast(newStart)
+                } else {
+                    Int.MAX_VALUE
+                }
+                if (oldAbs in newStart..newEnd) (oldAbs - newStart) to true else 0 to false
+            }
+            else -> 0 to false
+        }
+    }
+
     /**
      * 精准 Diff 落库：
      * - 仅当 cursorIndex / ebbinghausDayIndex / 内容选择 实际变化时才清空 lastPlayedDate
-     * - 仅当 cursorIndex / playMode / sourceUri / source / 内容选择 / 滑窗结构 实际变化时才归零 positionMs
+     * - 顺序组内（ALL ↔ SEQ_RESUME）仅开关断点续播不误清进度与 positionMs
+     * - 顺序组内修改内容范围时优先按真实曲目 ID 或 1-based 区间映射保留进度，越界/不在新集合自动归零
      * - 仅改名称、loopAtEnd、resumeRewindSec、targetRounds 时不得误清进度与打卡日期
      */
-    fun applyPlanEdit(old: ListeningPlanEntity, edited: ListeningPlanEntity): ListeningPlanEntity {
+    fun applyPlanEdit(
+        old: ListeningPlanEntity,
+        edited: ListeningPlanEntity,
+        oldSelectedTrackIds: List<Long>? = null,
+        newSelectedTrackIds: List<Long>? = null
+    ): ListeningPlanEntity {
         val normalizedOldUri = old.sourceUri.trim('/')
         val normalizedEditedUri = edited.sourceUri.trim('/')
         val normalizedOldSource = com.xunting.data.model.LibrarySource.normalize(old.source)
@@ -166,7 +216,20 @@ object PlanBinding {
             )
         }
         val selectionChanged = isSelectionChanged(old, edited)
-        val progressChanged = edited.cursorIndex != old.cursorIndex ||
+        val seqGroupBoth = isSequentialGroup(old.playMode) && isSequentialGroup(edited.playMode)
+        val crossGroupModeChanged = edited.playMode != old.playMode && !seqGroupBoth
+        val seqMapping = if (selectionChanged && seqGroupBoth) {
+            resolveSequentialCursorAfterSelectionChange(old, edited, oldSelectedTrackIds, newSelectedTrackIds)
+        } else {
+            null
+        }
+        val seqSelectionPreserved = seqMapping?.second == true
+        val effectiveCursorIndex = when {
+            seqMapping != null -> seqMapping.first
+            selectionChanged -> 0
+            else -> edited.cursorIndex
+        }
+        val progressChanged = effectiveCursorIndex != old.cursorIndex ||
             edited.ebbinghausDayIndex != old.ebbinghausDayIndex
         val involvesSlidingWindow = old.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW ||
             edited.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW
@@ -179,18 +242,18 @@ object PlanBinding {
             edited.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW &&
             com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(old.modeParamsJson) &&
             !com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(edited.modeParamsJson)
-        val positionShouldReset = edited.cursorIndex != old.cursorIndex ||
-            edited.playMode != old.playMode ||
-            selectionChanged ||
+        val positionShouldReset = (if (seqSelectionPreserved) false else effectiveCursorIndex != old.cursorIndex) ||
+            crossGroupModeChanged ||
+            (selectionChanged && !seqSelectionPreserved) ||
             (involvesSlidingWindow && windowStructureChanged)
-        val resetWindowDays = positionShouldReset || edited.cursorIndex != old.cursorIndex
+        val resetWindowDays = positionShouldReset || effectiveCursorIndex != old.cursorIndex
         return edited.copy(
             sourceUri = normalizedEditedUri,
             source = normalizedEditedSource,
-            cursorIndex = if (selectionChanged) 0 else edited.cursorIndex,
-            ebbinghausDayIndex = if (selectionChanged) 0 else edited.ebbinghausDayIndex,
+            cursorIndex = effectiveCursorIndex,
+            ebbinghausDayIndex = if (selectionChanged && !seqSelectionPreserved) 0 else edited.ebbinghausDayIndex,
             windowPlayedDays = if (resetWindowDays) 0 else edited.windowPlayedDays,
-            lastPlayedDate = if (progressChanged || selectionChanged) null else old.lastPlayedDate,
+            lastPlayedDate = if ((progressChanged && !seqSelectionPreserved) || (selectionChanged && !seqSelectionPreserved)) null else old.lastPlayedDate,
             positionMs = if (positionShouldReset || slidingResumeTurnedOff) 0L else old.positionMs,
             updatedAt = System.currentTimeMillis()
         )

@@ -249,4 +249,77 @@ class PlanBindingTest {
         assertEquals(2, PlanBinding.nextOrderIndex(steps))
         assertEquals(0, PlanBinding.nextOrderIndex(emptyList()))
     }
+
+    @Test
+    fun `sequential mode toggling resume keeps cursor and position without resetting`() {
+        val oldResume = plan(
+            playMode = PlaybackMode.SEQ_RESUME,
+            cursor = 6,
+            positionMs = 88_000L,
+            lastPlayed = "2026-12-10"
+        )
+        val turnedOff = PlanBinding.applyPlanEdit(oldResume, oldResume.copy(playMode = PlaybackMode.ALL))
+        assertEquals(6, turnedOff.cursorIndex)
+        assertEquals(88_000L, turnedOff.positionMs)
+        assertEquals("2026-12-10", turnedOff.lastPlayedDate)
+
+        val turnedOn = PlanBinding.applyPlanEdit(turnedOff, turnedOff.copy(playMode = PlaybackMode.SEQ_RESUME))
+        assertEquals(6, turnedOn.cursorIndex)
+        assertEquals(88_000L, turnedOn.positionMs)
+        assertEquals("2026-12-10", turnedOn.lastPlayedDate)
+    }
+
+    @Test
+    fun `sequential mode shrinking range resets out of bounds cursor and preserves in range cursor`() {
+        // 第 17 集 (cursor=16) 缩小到区间 1..10 -> 越界自动兜底归零
+        val oldOut = plan(
+            playMode = PlaybackMode.SEQ_RESUME,
+            cursor = 16,
+            positionMs = 45_000L,
+            lastPlayed = "2026-12-10"
+        ).copy(targetType = TargetType.FOLDER)
+        val shrunkOut = PlanBinding.applyPlanEdit(
+            oldOut,
+            oldOut.copy(targetType = TargetType.TRACK_RANGE, rangeStart = 1, rangeEnd = 10)
+        )
+        assertEquals(0, shrunkOut.cursorIndex)
+        assertEquals(0L, shrunkOut.positionMs)
+        assertNull(shrunkOut.lastPlayedDate)
+
+        // 第 5 集 (cursor=4) 改为区间 3..10 -> 仍在范围内，精准映射为新下标 2 并保留 positionMs
+        val oldIn = plan(
+            playMode = PlaybackMode.SEQ_RESUME,
+            cursor = 4,
+            positionMs = 33_000L,
+            lastPlayed = "2026-12-10"
+        ).copy(targetType = TargetType.FOLDER)
+        val mappedIn = PlanBinding.applyPlanEdit(
+            oldIn,
+            oldIn.copy(targetType = TargetType.TRACK_RANGE, rangeStart = 3, rangeEnd = 10)
+        )
+        assertEquals(2, mappedIn.cursorIndex)
+        assertEquals(33_000L, mappedIn.positionMs)
+        assertEquals("2026-12-10", mappedIn.lastPlayedDate)
+
+        // 传入真实曲目 ID 列表：原曲 ID=103 在新列表第 1 位 -> 保留进度；不在新集合 -> 归零
+        val mappedById = PlanBinding.applyPlanEdit(
+            old = oldIn,
+            edited = oldIn.copy(targetType = TargetType.SPECIFIC_TRACKS, trackIdsJson = "[101,105,103]"),
+            oldSelectedTrackIds = listOf(101L, 102L, 103L, 104L, 105L),
+            newSelectedTrackIds = listOf(101L, 105L, 103L)
+        )
+        // old.cursorIndex=4 对应 oldTrackId=105L，在新列表下标为 1
+        assertEquals(1, mappedById.cursorIndex)
+        assertEquals(33_000L, mappedById.positionMs)
+
+        val droppedById = PlanBinding.applyPlanEdit(
+            old = oldIn,
+            edited = oldIn.copy(targetType = TargetType.SPECIFIC_TRACKS, trackIdsJson = "[101,102]"),
+            oldSelectedTrackIds = listOf(101L, 102L, 103L, 104L, 105L),
+            newSelectedTrackIds = listOf(101L, 102L)
+        )
+        assertEquals(0, droppedById.cursorIndex)
+        assertEquals(0L, droppedById.positionMs)
+        assertNull(droppedById.lastPlayedDate)
+    }
 }

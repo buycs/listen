@@ -1547,6 +1547,519 @@ svg.i.is-spinning { animation: lib-spin .8s linear infinite; }
   color: var(--on-accent-soft);
 }
 
+/* 批次二第 3 弹配套：计划库列表瘦身 / 选曲弹层 / 计划库菜单 / 详情轻浮层专属样式 */
+.plan-lib-group .lp-row {
+  padding: 12px;
+  gap: 8px;
+}
+.plan-lib-group .lp-row + .lp-row::before {
+  left: 54px;
+}
+.plan-lib-group .lp-ic {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+}
+.plan-lib-group .lp-row .r-t {
+  font-size: 15px;
+  line-height: 20px;
+}
+.plan-lib-group .lp-row .r-s {
+  font-size: 12px;
+  line-height: 16px;
+}
+.plan-lib-group .lp-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 96px;
+  height: 30px;
+  background: var(--surface-2);
+  border-radius: var(--r-pill);
+  padding: 0 3px;
+  gap: 0;
+  flex-shrink: 0;
+}
+.plan-lib-group .lp-step .lp-step-btn {
+  width: 22px;
+  height: 24px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--ink);
+  flex: none;
+}
+.plan-lib-group .lp-step .lp-step-btn:disabled {
+  color: var(--ink-3);
+  opacity: .42;
+  cursor: not-allowed;
+}
+.plan-lib-group .lp-step .ep {
+  flex: 1;
+  min-width: 0;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 16px;
+  justify-content: center;
+  text-align: center;
+}
+.plan-lib-group .lp-step .ep-val {
+  font-size: 12px;
+}
+.plan-lib-group .lp-step .ep-unit {
+  font-size: 11px;
+}
+.plan-lib-group .lp-more-btn {
+  width: 28px;
+  height: 30px;
+  margin-left: -4px;
+  flex-shrink: 0;
+}
+.plan-lib-menu-sheet .group {
+  background: var(--bg);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  box-shadow: none;
+}
+.plan-track-picker-sheet .pt-row {
+  position: relative;
+}
+.plan-track-picker-sheet .pt-check-input {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+.plan-track-picker-sheet .pt-checkbox {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1.5px solid var(--line-strong);
+  background: transparent;
+  color: transparent;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  transition: background var(--fast), border-color var(--fast), color var(--fast);
+}
+.plan-track-picker-sheet .pt-checkbox svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.4;
+}
+.plan-track-picker-sheet .pt-check-input:checked + .pt-checkbox {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+.plan-detail-dialog .dialog p {
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.plan-detail-dialog .dialog ul {
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+/* 批次二第 3 弹：共享计划编辑弹层专属作用域样式（严格收敛于 .plan-editor-sheet，零套娃暖底参数卡） */
+.plan-editor-sheet .sh-b {
+  gap: 0;
+  padding-top: 8px;
+}
+.plan-editor-sheet .sh-label {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--ink-3);
+  letter-spacing: .07em;
+  margin: 18px 0 8px;
+}
+.plan-editor-sheet .sh-label:first-child {
+  margin-top: 2px;
+}
+.plan-editor-sheet .pe-field {
+  width: 100%;
+  height: 44px;
+  padding: 0 12px;
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 15px;
+  outline: none;
+  transition: border-color var(--fast);
+}
+.plan-editor-sheet .pe-field:focus {
+  border-color: var(--accent);
+}
+.plan-editor-sheet .pe-field.on-surface {
+  background: var(--surface);
+}
+.plan-editor-sheet .pe-source-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  padding: 7px 8px 7px 12px;
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.plan-editor-sheet .pe-source-bar .pe-source-path {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 17px;
+  color: var(--ink-3);
+  cursor: pointer;
+}
+.plan-editor-sheet .pe-source-bar .pe-source-prefix {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plan-editor-sheet .pe-source-bar .pe-source-tail {
+  flex: 0 0 auto;
+  max-width: 55%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plan-editor-sheet .pe-source-bar .pe-source-btn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--r-pill);
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.plan-editor-sheet .pe-info-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  text-align: left;
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 500;
+  cursor: pointer;
+  min-width: 0;
+}
+.plan-editor-sheet .pe-info-row > svg {
+  flex-shrink: 0;
+}
+.plan-editor-sheet .pe-info-row > span {
+  flex: 1;
+  min-width: 0;
+}
+.plan-editor-sheet .pe-info-row.amber {
+  background: var(--amber-soft);
+  color: var(--amber);
+}
+.plan-editor-sheet .pe-info-row.calm {
+  background: var(--accent-soft);
+  color: var(--on-accent-soft);
+}
+.plan-editor-sheet .pe-step-hint {
+  margin-top: 6px;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--ink-3);
+}
+.plan-editor-sheet .pe-range-card {
+  margin-top: 10px;
+}
+.plan-editor-sheet .pe-caption {
+  margin-top: 6px;
+  padding: 0 2px;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--ink-3);
+}
+.plan-editor-sheet .pe-track-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  margin-top: 10px;
+  padding: 0 12px;
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink);
+  cursor: pointer;
+}
+.plan-editor-sheet .pe-track-entry em {
+  font-style: normal;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.plan-editor-sheet .segmented-1x4 {
+  height: 36px;
+  padding: 3px;
+  gap: 2px;
+}
+.plan-editor-sheet .segmented-1x4 > button {
+  font-size: 12.5px;
+  padding: 0 2px;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.plan-editor-sheet .pe-mode-desc {
+  margin-top: 6px;
+  padding: 0 2px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--ink-3);
+}
+.plan-editor-sheet .pe-param-card {
+  border-radius: var(--r-md);
+  background: var(--bg);
+  border: 1px solid var(--line);
+  box-shadow: none;
+  overflow: hidden;
+}
+.plan-editor-sheet .pe-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 54px;
+  padding: 12px 15px;
+  position: relative;
+  width: 100%;
+  text-align: left;
+  box-sizing: border-box;
+}
+.plan-editor-sheet .pe-row .r-main,
+.plan-editor-sheet .pe-block .r-main,
+.plan-editor-sheet .pe-rewind-head .r-main {
+  flex: 1;
+  min-width: 0;
+}
+.plan-editor-sheet .pe-row .r-t,
+.plan-editor-sheet .pe-block .r-t,
+.plan-editor-sheet .pe-rewind-head .r-t {
+  font-size: 15px;
+  line-height: 21px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.plan-editor-sheet .pe-row .r-s,
+.plan-editor-sheet .pe-block .r-s,
+.plan-editor-sheet .pe-rewind-head .r-s {
+  font-size: 12px;
+  line-height: 17px;
+  font-weight: 400;
+  color: var(--ink-3);
+  margin-top: 2px;
+}
+.plan-editor-sheet .pe-row > :last-child {
+  flex-shrink: 0;
+}
+.plan-editor-sheet .pe-row + .pe-row::before,
+.plan-editor-sheet .pe-block + .pe-row::before,
+.plan-editor-sheet .pe-row + .pe-block::before,
+.plan-editor-sheet .pe-block + .pe-block::before,
+.plan-editor-sheet .pe-param-card > .pe-block::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 15px;
+  right: 0;
+  height: 1px;
+  background: var(--line);
+}
+.plan-editor-sheet .pe-block {
+  position: relative;
+  padding: 12px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.plan-editor-sheet .pe-inline-summary {
+  padding: 0 15px 10px;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ink-3);
+}
+.plan-editor-sheet .sw {
+  position: relative;
+  display: inline-block;
+  width: 48px;
+  min-width: 48px;
+  height: 28px;
+  padding: 0;
+  box-sizing: border-box;
+  border-radius: var(--r-pill);
+  background: var(--surface-3);
+  flex: none;
+  flex-shrink: 0;
+}
+.plan-editor-sheet .sw::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 3px rgba(0,0,0,.18);
+  transition: transform var(--fast) var(--ease);
+}
+.plan-editor-sheet .sw.on,
+.plan-editor-sheet .sw:has(input:checked) {
+  background: var(--accent);
+}
+.plan-editor-sheet .sw.on::after,
+.plan-editor-sheet .sw:has(input:checked)::after {
+  transform: translateX(20px);
+  background: var(--on-accent);
+}
+.plan-editor-sheet .pe-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 36px;
+  padding: 0 2px;
+  border-radius: var(--r-pill);
+  background: var(--surface-2);
+  flex-shrink: 0;
+}
+.plan-editor-sheet .pe-mini button {
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+.plan-editor-sheet .pe-mini button:disabled {
+  color: var(--ink-3);
+  opacity: .42;
+  cursor: not-allowed;
+}
+.plan-editor-sheet .pe-mini input {
+  width: 42px;
+  height: 32px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 13.5px;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
+  -moz-appearance: textfield;
+}
+.plan-editor-sheet .pe-mini input::-webkit-outer-spin-button,
+.plan-editor-sheet .pe-mini input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.plan-editor-sheet .pe-inline-num {
+  width: 72px;
+  height: 36px;
+  padding: 0 6px;
+  border-radius: var(--r-sm);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  font-size: 14.5px;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
+  flex: none;
+}
+.plan-editor-sheet .pe-inline-num:focus {
+  border-color: var(--accent);
+}
+.plan-editor-sheet .pe-fold-btn {
+  cursor: pointer;
+}
+.plan-editor-sheet .pe-fold-chev {
+  color: var(--ink-3);
+  flex-shrink: 0;
+  transition: transform .18s ease;
+}
+.plan-editor-sheet .pe-fold-btn.open .pe-fold-chev {
+  transform: rotate(180deg);
+}
+.plan-editor-sheet .pe-rewind-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.plan-editor-sheet .pe-rewind-pills {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+.plan-editor-sheet .pe-rewind-pill {
+  height: 30px;
+  padding: 0 6px;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.plan-editor-sheet .pe-rewind-pill.active {
+  background: var(--accent-soft);
+  border-color: transparent;
+  color: var(--on-accent-soft);
+  font-weight: 600;
+}
+.plan-editor-sheet .pe-warn {
+  margin-top: 12px;
+}
+.plan-editor-sheet .pe-reset-btn {
+  margin-top: 12px;
+  height: 42px;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.plan-editor-sheet .pe-preview {
+  margin-top: 14px;
+  padding: 0 2px;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--ink-3);
+}
+.plan-editor-sheet .sh-f .btn {
+  height: 42px;
+  font-size: 14px;
+}
+
 /* 批次二第 2 弹收口：添加 / 编辑步骤弹层专属作用域样式（消除隐性叠加，严格对齐 10/14/24 三档视觉净距） */
 .step-editor-sheet .sh-b {
   gap: 0;

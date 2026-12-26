@@ -616,4 +616,54 @@ object HearthIcons {
             )
         )
     }
+
+    /** 计划模式：顺序播放（对齐 Web #i-seq） */
+    val ModeSeq: ImageVector by lazy {
+        lineIcon(
+            name = "HearthModeSeq",
+            paths = listOf(
+                "M4 6.5h11",
+                "M4 12h11",
+                "M4 17.5h6",
+                "M18.5 9v10",
+                "M16 16.5l2.5 2.5 2.5-2.5"
+            )
+        )
+    }
+
+    /** 计划模式：滑动窗口（对齐 Web #i-window） */
+    val ModeWindow: ImageVector by lazy {
+        lineIcon(
+            name = "HearthModeWindow",
+            paths = listOf(
+                "M5 7h14a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2z",
+                "M9 7v10",
+                "M15 7v10"
+            )
+        )
+    }
+
+    /** 计划模式：随机抽取（对齐 Web #i-shuffle） */
+    val ModeShuffle: ImageVector by lazy {
+        lineIcon(
+            name = "HearthModeShuffle",
+            paths = listOf(
+                "M4 7h3c4.5 0 5.5 10 10 10h3",
+                "M4 17h3c4.5 0 5.5-10 10-10h3",
+                "M17.5 4.5L20 7l-2.5 2.5",
+                "M17.5 14.5L20 17l-2.5 2.5"
+            )
+        )
+    }
+
+    /** 计划模式：艾宾浩斯记忆曲线（对齐 Web #i-curve） */
+    val ModeCurve: ImageVector by lazy {
+        lineIcon(
+            name = "HearthModeCurve",
+            paths = listOf(
+                "M4 4v16h16",
+                "M7 7c1 6.5 4.5 9.5 12 10"
+            )
+        )
+    }
 }

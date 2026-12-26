@@ -592,7 +592,7 @@
             <svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>新建计划
           </button>
         </div>
-        <div class="group" x-show="scheduleState.plans.length > 0">
+        <div class="group plan-lib-group" x-show="scheduleState.plans.length > 0">
           <template x-for="p in scheduleState.plans" :key="'pl_' + p.id">
             <div class="lp-row">
               <span class="lp-ic" aria-hidden="true"><svg class="i sm"><use :href="planCardModeIcon(p)"/></svg></span>
@@ -601,10 +601,11 @@
                 <div class="r-s ellipsis" x-text="planCardMeta(p)"></div>
               </button>
               <div class="lp-step" x-show="p.playMode === 'SLIDING_WINDOW' || p.playMode === 'SEQ_RESUME'">
-                <button type="button" class="ibtn faint" style="width:28px;height:28px" :disabled="Number(p.cursorIndex) <= 0 || isPending('advancePlan_' + p.id)" @click="advancePlan(p, -1)" aria-label="上一集"><svg class="i sm" aria-hidden="true"><use href="#i-chev-l"/></svg></button>
+                <button type="button" class="lp-step-btn" :disabled="Number(p.cursorIndex) <= 0 || isPending('advancePlan_' + p.id)" @click="advancePlan(p, -1)" aria-label="上一集"><svg class="i xs" aria-hidden="true"><use href="#i-chev-l"/></svg></button>
                 <div class="ep num"><span class="ep-val" x-text="planStepperValue(p)"></span><span class="ep-unit" x-show="planStepperHasTotal(p)">集</span></div>
-                <button type="button" class="ibtn faint" style="width:28px;height:28px" :disabled="isPending('advancePlan_' + p.id)" @click="advancePlan(p, 1)" aria-label="下一集"><svg class="i sm" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
+                <button type="button" class="lp-step-btn" :disabled="isPending('advancePlan_' + p.id)" @click="advancePlan(p, 1)" aria-label="下一集"><svg class="i xs" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
               </div>
+              <button type="button" class="ibtn faint lp-more-btn" @click.stop="openPlanLibMenu(p)" aria-label="更多计划操作"><svg class="i sm" aria-hidden="true"><use href="#i-more"/></svg></button>
             </div>
           </template>
         </div>
@@ -612,137 +613,6 @@
           <div class="e-ic"><svg class="i" aria-hidden="true"><use href="#i-book"/></svg></div>
           <b>暂无共享计划</b>
           <p>可关联至多个时段，跨时段自动续播。</p>
-        </div>
-      </div>
-    </template>
-
-    <!-- 计划设置弹窗（1x4 单行模式 + 顺序/滑窗双断点续播 + 无 loopAtEnd） -->
-    <template x-if="planEditOpen && planEditDraft">
-      <div class="modal-backdrop" :hidden="!(planEditOpen && planEditDraft)" hidden @click.self="closePlanEditor()" style="z-index:60;" x-cloak>
-        <div class="modal-sheet tall">
-          <div class="grab"></div>
-          <div class="sh-h"><h3>计划设置</h3><button type="button" class="ibtn faint" @click="closePlanEditor()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-          <div class="sh-b">
-            <div class="sh-label">计划名称</div>
-            <input type="text" class="h-in" x-model="planEditDraft.name" />
-            <div class="row-flex between">
-              <span class="cap faint ellipsis flex-1" x-text="'来源：' + (planEditDraft.sourceUri || '')"></span>
-              <button type="button" class="btn sm" @click="changePlanSourceFromEditor()">更换目录</button>
-            </div>
-            <div class="cap" style="color:var(--accent)" x-show="planById(planEditPlanId) && planSharedHint(planById(planEditPlanId))" x-text="planById(planEditPlanId) ? planSharedHint(planById(planEditPlanId)) : ''"></div>
-            <div class="cap faint" x-show="planEditStepId > 0">从步骤进入：更换目录只影响当前步骤，其他参数仍共用此计划。</div>
-
-            <div class="sh-label">播放内容</div>
-            <div class="seg">
-              <button type="button" :class="planEditDraft.targetType === 'FOLDER' ? 'on' : ''" @click="selectPlanTarget('FOLDER')">整个目录</button>
-              <button type="button" :class="planEditDraft.targetType === 'TRACK_RANGE' ? 'on' : ''" @click="selectPlanTarget('TRACK_RANGE')">区间选择</button>
-              <button type="button" :class="planEditDraft.targetType === 'SPECIFIC_TRACKS' ? 'on' : ''" @click="selectPlanTarget('SPECIFIC_TRACKS')">点选音频</button>
-            </div>
-            <div class="form-grid-2" x-show="planEditDraft.targetType === 'TRACK_RANGE'">
-              <div class="field"><label>起始序号</label><input type="number" min="1" x-model.number="planEditDraft.rangeStart" /></div>
-              <div class="field"><label>结束序号</label><input type="number" min="1" x-model.number="planEditDraft.rangeEnd" /></div>
-            </div>
-            <div class="cap faint" x-show="planEditDraft.targetType === 'TRACK_RANGE'" x-text="'共 ' + (planEditDraft.totalTrackCount || 0) + ' 首，序号从 1 开始、含首尾'"></div>
-            <div x-show="planEditDraft.targetType === 'SPECIFIC_TRACKS'">
-              <button type="button" class="btn sm" @click="openPlanTrackPickerFromEditor()" x-text="'点选音频（已选 ' + (planEditDraft.selectedCount || 0) + ' 首）'"></button>
-            </div>
-            <div class="cap faint" x-show="planEditDraft.targetType === 'FOLDER'" x-text="'整个目录：共 ' + (planEditDraft.trackCount || 0) + ' 首'"></div>
-
-            <div class="sh-label">播放模式</div>
-            <div class="segmented-1x4">
-              <template x-for="m in ['SEQUENTIAL', 'SLIDING_WINDOW', 'SHUFFLE', 'EBBINGHAUS']" :key="'pm_' + m">
-                <button type="button" :class="planEditDraft.uiMode === m ? 'active' : ''" @click="selectPlanEditorMode(m)" x-text="planEditorModeLabel(m)"></button>
-              </template>
-            </div>
-
-            <div class="group plain" x-show="planEditDraft.uiMode === 'SEQUENTIAL'">
-              <label class="row" style="cursor:pointer">
-                <div class="r-main"><div class="r-t">断点续播</div><div class="r-s">跨时段共享进度</div></div>
-                <span class="sw"><input type="checkbox" x-model="planEditDraft.resumeEnabled" /></span>
-              </label>
-            </div>
-
-            <template x-if="planEditDraft.uiMode === 'SLIDING_WINDOW'">
-              <div class="col-flex">
-                <div class="form-grid-2">
-                  <div class="field"><label>窗口大小</label><input type="number" min="1" x-model.number="planEditDraft.windowSize" /></div>
-                  <div class="field"><label>推进步进</label><input type="number" min="1" x-model.number="planEditDraft.stepSize" /></div>
-                  <div class="field"><label>起始集数</label><input type="number" min="1" x-model.number="planEditDraft.cursorInput" /></div>
-                  <div class="field" x-show="planEditDraft.windowAdvance === 'DAILY'"><label>每 N 天推进</label><input type="number" min="1" x-model.number="planEditDraft.advanceEveryNDays" /></div>
-                </div>
-                <div class="seg">
-                  <button type="button" :class="planEditDraft.windowAdvance === 'DAILY' ? 'on' : ''" @click="selectPlanWindowAdvance('DAILY')">按日</button>
-                  <button type="button" :class="planEditDraft.windowAdvance === 'PER_TRIGGER' ? 'on' : ''" @click="selectPlanWindowAdvance('PER_TRIGGER')">按场</button>
-                  <button type="button" :class="planEditDraft.windowAdvance === 'BY_ROUNDS' ? 'on' : ''" @click="selectPlanWindowAdvance('BY_ROUNDS')">遍数</button>
-                  <button type="button" :class="planEditDraft.windowAdvance === 'MANUAL' ? 'on' : ''" @click="selectPlanWindowAdvance('MANUAL')">手动</button>
-                </div>
-                <div class="field" x-show="planEditDraft.windowAdvance === 'BY_ROUNDS'">
-                  <label>目标遍数（1~99，满遍自动推进且跨天不清零）</label>
-                  <div class="stepper-row">
-                    <button type="button" class="btn sm" @click="stepPlanTargetRounds(-1)">−</button>
-                    <input type="number" min="1" max="99" class="stepper-input" x-model.number="planEditDraft.targetRounds" />
-                    <button type="button" class="btn sm" @click="stepPlanTargetRounds(1)">+</button>
-                    <span class="cap faint nowrap" x-text="'第 ' + (Math.min(Math.max(1, Number(planEditDraft.targetRounds) || 1), (Number(planEditDraft.currentRound) || 0) + 1)) + '/' + Math.max(1, Number(planEditDraft.targetRounds) || 1) + ' 遍'"></span>
-                  </div>
-                </div>
-                <div class="cap faint" x-text="slidingWindowPreview(planEditDraft)"></div>
-                <details class="col-flex">
-                  <summary class="small bold" style="cursor:pointer" x-text="'高级重复设置（旧 ' + (planEditDraft.oldTrackRepeat || 1) + ' 遍 / 新 ' + (planEditDraft.newTrackRepeat || 1) + ' 遍）'"></summary>
-                  <div class="form-grid-2">
-                    <div class="field"><label>旧曲复习遍数</label><input type="number" min="1" max="10" x-model.number="planEditDraft.oldTrackRepeat" /></div>
-                    <div class="field"><label>新曲重点遍数</label><input type="number" min="1" max="10" x-model.number="planEditDraft.newTrackRepeat" /></div>
-                  </div>
-                </details>
-                <div class="group plain">
-                  <label class="row" style="cursor:pointer">
-                    <div class="r-main"><div class="r-t">断点续播</div><div class="r-s">跨时段共享进度</div></div>
-                    <span class="sw"><input type="checkbox" x-model="planEditDraft.slidingResumeEnabled" /></span>
-                  </label>
-                </div>
-              </div>
-            </template>
-
-            <template x-if="planEditDraft.uiMode === 'EBBINGHAUS'">
-              <div class="col-flex">
-                <div class="form-grid-2">
-                  <div class="field"><label>学习日</label><input type="number" min="1" x-model.number="planEditDraft.dayInput" /></div>
-                  <div class="field"><label>每次新学集数</label><input type="number" min="1" x-model.number="planEditDraft.ebDailyNewInput" /></div>
-                  <div class="field"><label>旧曲复习遍数</label><input type="number" min="1" x-model.number="planEditDraft.ebReviewRepeatInput" /></div>
-                  <div class="field"><label>新曲学习遍数</label><input type="number" min="1" x-model.number="planEditDraft.ebNewRepeatInput" /></div>
-                </div>
-                <div class="field"><label>复习间隔天数（逗号分隔）</label><input type="text" x-model="planEditDraft.ebIntervalsInput" placeholder="如 1,2,4,7,15" /></div>
-                <button type="button" class="btn danger sm" @click="resetEbbinghausProgressDraft()">重置学习进度</button>
-              </div>
-            </template>
-
-            <div class="field" x-show="planEditDraft.uiMode === 'SEQUENTIAL' && planEditDraft.resumeEnabled">
-              <label>起始集数</label><input type="number" min="1" x-model.number="planEditDraft.cursorInput" />
-            </div>
-
-            <div class="col-flex" x-show="(planEditDraft.uiMode === 'SEQUENTIAL' && planEditDraft.resumeEnabled) || (planEditDraft.uiMode === 'SLIDING_WINDOW' && planEditDraft.slidingResumeEnabled)">
-              <div class="sh-label">续播衔接回退</div>
-              <div class="rewind-presets">
-                <template x-for="opt in [{s:3,l:'3秒'},{s:30,l:'30秒'},{s:60,l:'1分'},{s:180,l:'3分'},{s:300,l:'5分'},{s:600,l:'10分'}]" :key="'rw_' + opt.s">
-                  <button type="button" class="rewind-pill" :class="Number(planEditDraft.resumeRewindSec) === opt.s ? 'active' : ''" @click="planEditDraft.resumeRewindSec = opt.s" x-text="opt.l"></button>
-                </template>
-              </div>
-              <div class="field"><label>自定义回退秒数（3~600）</label><input type="number" min="3" max="600" x-model.number="planEditDraft.resumeRewindSec" /></div>
-            </div>
-
-            <div class="info" x-show="planEditDraft.uiMode === 'SLIDING_WINDOW' && Number(planEditDraft.stepSize) > Number(planEditDraft.windowSize)">
-              <svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg><span>推进步进大于窗口大小，每次推进将跳过中间部分音频</span>
-            </div>
-            <div class="cap faint" x-text="planPreview(planEditDraft)"></div>
-            <div style="margin-top:8px;padding-top:10px;border-top:1px solid var(--line)" x-show="!!planById(planEditPlanId)">
-              <button type="button" class="btn danger-ghost block" :disabled="isPending('deletePlan_' + planEditPlanId)" @click="deletePlan(planById(planEditPlanId))">
-                <svg class="i sm" aria-hidden="true"><use href="#i-trash"/></svg>删除此计划
-              </button>
-            </div>
-          </div>
-          <div class="sh-f">
-            <button type="button" class="btn" @click="closePlanEditor()">取消</button>
-            <button type="button" class="btn primary" :disabled="isPending('savePlan')" @click="savePlanEditor()" x-text="isPending('savePlan') ? '保存中…' : '保存'"></button>
-          </div>
         </div>
       </div>
     </template>
@@ -1621,6 +1491,279 @@
     </div>
   </div>
 
+  <!-- 计划库更多操作弹层（1:1 对齐 Android 计划库 ··· 快捷菜单） -->
+  <div class="modal-backdrop" x-show="!!planLibMenuTarget" :hidden="!planLibMenuTarget" hidden @click.self="closePlanLibMenu()" style="z-index:72;" x-cloak>
+    <div class="modal-sheet plan-lib-menu-sheet">
+      <div class="grab"></div>
+      <div class="sh-h"><h3 x-text="planLibMenuTarget ? planLibMenuTarget.name : ''"></h3><button type="button" class="ibtn faint" @click="closePlanLibMenu()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-b">
+        <div class="group plain">
+          <button type="button" class="row" @click="const p = planLibMenuTarget; closePlanLibMenu(); openPlanEditor(p)"><span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-edit"/></svg></span><div class="r-main"><div class="r-t">编辑计划设置</div></div><svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
+          <button type="button" class="row" @click="const p = planLibMenuTarget; closePlanLibMenu(); openPlanSourcePicker(p, 0)"><span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-folder"/></svg></span><div class="r-main"><div class="r-t">更换音频目录</div></div><svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
+          <button type="button" class="row" @click="const p = planLibMenuTarget; closePlanLibMenu(); deletePlan(p)"><span class="r-ic" style="color:var(--danger)"><svg class="i sm" aria-hidden="true"><use href="#i-trash"/></svg></span><div class="r-main"><div class="r-t" style="color:var(--danger)">删除此计划</div></div></button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 共享计划编辑弹层（全局弹层区 z-index:60，严格低于 stepEditOpen(68) / picker(72) / detail(80) / duplicate(92) / confirm(96)） -->
+  <template x-if="planEditOpen && planEditDraft">
+    <div class="modal-backdrop" :hidden="!(planEditOpen && planEditDraft)" hidden @click.self="closePlanEditor()" style="z-index:60;" x-cloak>
+      <div class="modal-sheet tall plan-editor-sheet">
+        <div class="grab"></div>
+        <div class="sh-h"><h3 x-text="planEditorTitle()"></h3><button type="button" class="ibtn faint" @click="closePlanEditor()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+        <div class="sh-b">
+          <div class="sh-label">计划名称</div>
+          <input id="peNameIn" type="text" class="pe-field" x-model="planEditDraft.name" placeholder="输入计划名称" />
+          <div class="pe-source-bar">
+            <button type="button" class="pe-source-path" @click="openPlanDetailDialog('source')">
+              <span class="pe-source-prefix" x-text="splitSourcePath(planEditDraft.sourceUri).prefix"></span>
+              <span class="pe-source-tail" x-show="splitSourcePath(planEditDraft.sourceUri).tail" x-text="splitSourcePath(planEditDraft.sourceUri).tail"></span>
+            </button>
+            <button type="button" class="pe-source-btn" @click="changePlanSourceFromEditor()">更换目录</button>
+          </div>
+          <button type="button" class="pe-info-row amber" x-show="planById(planEditPlanId) && planSharedSummary(planById(planEditPlanId))" @click="openPlanDetailDialog('shared')">
+            <svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg>
+            <span class="ellipsis" x-text="planById(planEditPlanId) ? planSharedSummary(planById(planEditPlanId)) : ''"></span>
+          </button>
+          <div class="pe-step-hint" x-show="planEditStepId > 0">从步骤进入：更换目录只影响当前步骤，其他参数仍共用此计划。</div>
+
+          <div class="sh-label">内容范围</div>
+          <div class="seg">
+            <button type="button" :class="planEditDraft.targetType === 'FOLDER' ? 'on' : ''" @click="selectPlanTarget('FOLDER')">整个目录</button>
+            <button type="button" :class="planEditDraft.targetType === 'TRACK_RANGE' ? 'on' : ''" @click="selectPlanTarget('TRACK_RANGE')">区间选择</button>
+            <button type="button" :class="planEditDraft.targetType === 'SPECIFIC_TRACKS' ? 'on' : ''" @click="selectPlanTarget('SPECIFIC_TRACKS')">点选音频</button>
+          </div>
+          <div class="group plain pe-param-card pe-range-card" x-show="planEditDraft.targetType === 'TRACK_RANGE'">
+            <div class="pe-row">
+              <div class="r-main"><div class="r-t">起始序号</div><div class="r-s">含首尾 · 从 1 开始</div></div>
+              <div class="pe-mini">
+                <button type="button" :disabled="Number(planEditDraft.rangeStart) <= 1" @click="stepPlanNumber('rangeStart', -1, 1, 9999)" aria-label="减小起始序号"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                <input type="number" inputmode="numeric" min="1" max="9999" class="num" x-model.number="planEditDraft.rangeStart" @blur="clampPlanNumber('rangeStart', 1, 9999, 1)" aria-label="起始序号" />
+                <button type="button" :disabled="Number(planEditDraft.rangeStart) >= 9999" @click="stepPlanNumber('rangeStart', 1, 1, 9999)" aria-label="增大起始序号"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+              </div>
+            </div>
+            <div class="pe-row">
+              <div class="r-main"><div class="r-t">结束序号</div><div class="r-s num" x-text="'共 ' + (planEditDraft.totalTrackCount || 0) + ' 首可选'"></div></div>
+              <div class="pe-mini">
+                <button type="button" :disabled="Number(planEditDraft.rangeEnd) <= 1" @click="stepPlanNumber('rangeEnd', -1, 1, 9999)" aria-label="减小结束序号"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                <input type="number" inputmode="numeric" min="1" max="9999" class="num" x-model.number="planEditDraft.rangeEnd" @blur="clampPlanNumber('rangeEnd', 1, 9999, Number(planEditDraft.totalTrackCount) || 1)" aria-label="结束序号" />
+                <button type="button" :disabled="Number(planEditDraft.rangeEnd) >= 9999" @click="stepPlanNumber('rangeEnd', 1, 1, 9999)" aria-label="增大结束序号"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+              </div>
+            </div>
+          </div>
+          <button type="button" class="pe-track-entry" x-show="planEditDraft.targetType === 'SPECIFIC_TRACKS'" @click="planTargetBeforePicker = 'SPECIFIC_TRACKS'; openPlanTrackPickerFromEditor()">
+            <span class="num" x-text="'已选 ' + (planEditDraft.selectedCount || 0) + ' / 共 ' + (planEditDraft.totalTrackCount || 0) + ' 首'"></span>
+            <em>调整 ›</em>
+          </button>
+          <div class="pe-caption num" x-show="planEditDraft.targetType === 'FOLDER'" x-text="'整个目录：共 ' + (planEditDraft.trackCount || 0) + ' 首'"></div>
+
+          <div class="sh-label">播放模式</div>
+          <div class="segmented-1x4">
+            <template x-for="m in ['SEQUENTIAL', 'SLIDING_WINDOW', 'SHUFFLE', 'EBBINGHAUS']" :key="'pm_' + m">
+              <button type="button" :class="planEditDraft.uiMode === m ? 'active' : ''" @click="selectPlanEditorMode(m)" x-text="planEditorModeLabel(m)"></button>
+            </template>
+          </div>
+          <div class="pe-mode-desc" x-text="planEditorModeDesc(planEditDraft.uiMode)"></div>
+
+          <!-- 艾宾浩斯说明条（精简单行 + 点击弹轻浮层，去掉开发术语） -->
+          <button type="button" class="pe-info-row calm" x-show="planEditDraft.uiMode === 'EBBINGHAUS'" @click="openPlanDetailDialog('ebbinghaus')">
+            <svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg>
+            <span class="ellipsis">按实际学习日推进，自动安排复习 · 详情 ›</span>
+          </button>
+
+          <!-- 模式联动参数（单一暖底参数卡 + 1px 行间分隔，严禁卡片套卡片） -->
+          <div class="sh-label" x-show="planEditDraft.uiMode === 'SEQUENTIAL' || planEditDraft.uiMode === 'SLIDING_WINDOW'">断点续播与模式参数</div>
+          <div class="sh-label" x-show="planEditDraft.uiMode === 'EBBINGHAUS'">学习日与记忆曲线参数</div>
+
+          <div class="group plain pe-param-card" x-show="planEditDraft.uiMode === 'SEQUENTIAL' || planEditDraft.uiMode === 'SLIDING_WINDOW' || planEditDraft.uiMode === 'EBBINGHAUS'">
+            <!-- 顺序模式 -->
+            <template x-if="planEditDraft.uiMode === 'SEQUENTIAL'">
+              <div>
+                <label class="pe-row" style="cursor:pointer">
+                  <div class="r-main"><div class="r-t">断点续播</div><div class="r-s">跨时段共享进度，接着上次停下的位置听</div></div>
+                  <span class="sw"><input type="checkbox" x-model="planEditDraft.resumeEnabled" /></span>
+                </label>
+              </div>
+            </template>
+
+            <!-- 滑窗模式 -->
+            <template x-if="planEditDraft.uiMode === 'SLIDING_WINDOW'">
+              <div>
+                <div class="pe-row">
+                  <div class="r-main"><div class="r-t">窗口大小</div><div class="r-s">每次循环的曲目数</div></div>
+                  <div class="pe-mini">
+                    <button type="button" :disabled="Number(planEditDraft.windowSize) <= 1" @click="stepPlanNumber('windowSize', -1, 1, 99)" aria-label="减小窗口大小"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                    <input type="number" inputmode="numeric" min="1" max="99" class="num" x-model.number="planEditDraft.windowSize" @blur="clampPlanNumber('windowSize', 1, 99, 1)" aria-label="窗口大小" />
+                    <button type="button" :disabled="Number(planEditDraft.windowSize) >= 99" @click="stepPlanNumber('windowSize', 1, 1, 99)" aria-label="增大窗口大小"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  </div>
+                </div>
+                <div class="pe-row">
+                  <div class="r-main"><div class="r-t">每次步进</div><div class="r-s">每次推进的曲目数</div></div>
+                  <div class="pe-mini">
+                    <button type="button" :disabled="Number(planEditDraft.stepSize) <= 1" @click="stepPlanNumber('stepSize', -1, 1, 99)" aria-label="减小每次步进"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                    <input type="number" inputmode="numeric" min="1" max="99" class="num" x-model.number="planEditDraft.stepSize" @blur="clampPlanNumber('stepSize', 1, 99, 1)" aria-label="每次步进" />
+                    <button type="button" :disabled="Number(planEditDraft.stepSize) >= 99" @click="stepPlanNumber('stepSize', 1, 1, 99)" aria-label="增大每次步进"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  </div>
+                </div>
+                <div class="pe-inline-summary num" x-show="slidingWindowPreview(planEditDraft)" x-text="slidingWindowPreview(planEditDraft)"></div>
+                <div class="pe-row">
+                  <div class="r-main"><div class="r-t">起始集数</div><div class="r-s">从 1 开始</div></div>
+                  <div class="pe-mini">
+                    <button type="button" :disabled="Number(planEditDraft.cursorInput) <= 1" @click="stepPlanNumber('cursorInput', -1, 1, 9999)" aria-label="减小起始集数"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                    <input type="number" inputmode="numeric" min="1" max="9999" class="num" x-model.number="planEditDraft.cursorInput" @blur="clampPlanNumber('cursorInput', 1, 9999, 1)" aria-label="起始集数" />
+                    <button type="button" :disabled="Number(planEditDraft.cursorInput) >= 9999" @click="stepPlanNumber('cursorInput', 1, 1, 9999)" aria-label="增大起始集数"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  </div>
+                </div>
+                <div class="pe-block">
+                  <div class="r-t">推进方式</div>
+                  <div class="seg">
+                    <button type="button" :class="planEditDraft.windowAdvance === 'DAILY' ? 'on' : ''" @click="selectPlanWindowAdvance('DAILY')">按日</button>
+                    <button type="button" :class="planEditDraft.windowAdvance === 'PER_TRIGGER' ? 'on' : ''" @click="selectPlanWindowAdvance('PER_TRIGGER')">按场</button>
+                    <button type="button" :class="planEditDraft.windowAdvance === 'BY_ROUNDS' ? 'on' : ''" @click="selectPlanWindowAdvance('BY_ROUNDS')">遍数</button>
+                    <button type="button" :class="planEditDraft.windowAdvance === 'MANUAL' ? 'on' : ''" @click="selectPlanWindowAdvance('MANUAL')">手动</button>
+                  </div>
+                </div>
+                <div class="pe-row" x-show="planEditDraft.windowAdvance === 'DAILY'">
+                  <div class="r-main"><div class="r-t">按日推进天数</div><div class="r-s">每 N 天推进一次窗口</div></div>
+                  <div class="pe-mini">
+                    <button type="button" :disabled="Number(planEditDraft.advanceEveryNDays) <= 1" @click="stepPlanNumber('advanceEveryNDays', -1, 1, 99)" aria-label="减小按日推进天数"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                    <input type="number" inputmode="numeric" min="1" max="99" class="num" x-model.number="planEditDraft.advanceEveryNDays" @blur="clampPlanNumber('advanceEveryNDays', 1, 99, 1)" aria-label="按日推进天数" />
+                    <button type="button" :disabled="Number(planEditDraft.advanceEveryNDays) >= 99" @click="stepPlanNumber('advanceEveryNDays', 1, 1, 99)" aria-label="增大按日推进天数"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  </div>
+                </div>
+                <div class="pe-row" x-show="planEditDraft.windowAdvance === 'DAILY'">
+                  <div class="r-main"><div class="r-t">已播天数</div><div class="r-s">当前窗口累计天数</div></div>
+                  <div class="pe-mini">
+                    <button type="button" :disabled="Number(planEditDraft.windowPlayedDays) <= 0" @click="stepPlanNumber('windowPlayedDays', -1, 0, 99)" aria-label="减小已播天数"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                    <input type="number" inputmode="numeric" min="0" max="99" class="num" x-model.number="planEditDraft.windowPlayedDays" @blur="clampPlanNumber('windowPlayedDays', 0, 99, 0)" aria-label="已播天数" />
+                    <button type="button" :disabled="Number(planEditDraft.windowPlayedDays) >= 99" @click="stepPlanNumber('windowPlayedDays', 1, 0, 99)" aria-label="增大已播天数"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  </div>
+                </div>
+                <div class="pe-row" x-show="planEditDraft.windowAdvance === 'BY_ROUNDS'">
+                  <div class="r-main">
+                    <div class="r-t">每组遍数</div>
+                    <div class="r-s num" x-text="'第 ' + (Math.min(Math.max(1, Number(planEditDraft.targetRounds) || 1), (Number(planEditDraft.currentRound) || 0) + 1)) + '/' + Math.max(1, Number(planEditDraft.targetRounds) || 1) + ' 遍 · 跨天不清零'"></div>
+                  </div>
+                  <div class="pe-mini">
+                    <button type="button" :disabled="Number(planEditDraft.targetRounds) <= 1" @click="stepPlanTargetRounds(-1)" aria-label="减少每组遍数"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                    <input type="number" inputmode="numeric" min="1" max="99" class="num" x-model.number="planEditDraft.targetRounds" @blur="clampPlanNumber('targetRounds', 1, 99, 3)" aria-label="每组遍数" />
+                    <button type="button" :disabled="Number(planEditDraft.targetRounds) >= 99" @click="stepPlanTargetRounds(1)" aria-label="增加每组遍数"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  </div>
+                </div>
+                <button type="button" class="pe-row pe-fold-btn" :class="planSlidingAdvOpen ? 'open' : ''" @click="planSlidingAdvOpen = !planSlidingAdvOpen">
+                  <div class="r-main">
+                    <div class="r-t">高级重复设置</div>
+                    <div class="r-s num" x-text="'旧曲 ' + (planEditDraft.oldTrackRepeat || 1) + ' 遍 / 新曲 ' + (planEditDraft.newTrackRepeat || 1) + ' 遍'"></div>
+                  </div>
+                  <svg class="i sm pe-fold-chev" aria-hidden="true"><use href="#i-chev-d"/></svg>
+                </button>
+                <div class="pe-row" x-show="planSlidingAdvOpen">
+                  <div class="r-main"><div class="r-t">旧曲复习遍数</div><div class="r-s">1~10 遍</div></div>
+                  <div class="pe-mini">
+                    <button type="button" :disabled="Number(planEditDraft.oldTrackRepeat) <= 1" @click="stepPlanNumber('oldTrackRepeat', -1, 1, 10)" aria-label="减小旧曲复习遍数"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                    <input type="number" inputmode="numeric" min="1" max="10" class="num" x-model.number="planEditDraft.oldTrackRepeat" @blur="clampPlanNumber('oldTrackRepeat', 1, 10, 1)" aria-label="旧曲复习遍数" />
+                    <button type="button" :disabled="Number(planEditDraft.oldTrackRepeat) >= 10" @click="stepPlanNumber('oldTrackRepeat', 1, 1, 10)" aria-label="增大旧曲复习遍数"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  </div>
+                </div>
+                <div class="pe-row" x-show="planSlidingAdvOpen">
+                  <div class="r-main"><div class="r-t">新曲重点遍数</div><div class="r-s">1~10 遍</div></div>
+                  <div class="pe-mini">
+                    <button type="button" :disabled="Number(planEditDraft.newTrackRepeat) <= 1" @click="stepPlanNumber('newTrackRepeat', -1, 1, 10)" aria-label="减小新曲重点遍数"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                    <input type="number" inputmode="numeric" min="1" max="10" class="num" x-model.number="planEditDraft.newTrackRepeat" @blur="clampPlanNumber('newTrackRepeat', 1, 10, 1)" aria-label="新曲重点遍数" />
+                    <button type="button" :disabled="Number(planEditDraft.newTrackRepeat) >= 10" @click="stepPlanNumber('newTrackRepeat', 1, 1, 10)" aria-label="增大新曲重点遍数"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  </div>
+                </div>
+                <label class="pe-row" style="cursor:pointer">
+                  <div class="r-main"><div class="r-t">断点续播</div><div class="r-s">跨时段共享进度，接着上次停下的位置听</div></div>
+                  <span class="sw"><input type="checkbox" x-model="planEditDraft.slidingResumeEnabled" /></span>
+                </label>
+              </div>
+            </template>
+
+            <!-- 艾宾浩斯模式 -->
+            <template x-if="planEditDraft.uiMode === 'EBBINGHAUS'">
+              <div>
+                <div class="pe-row">
+                  <div class="r-main"><div class="r-t">学习日</div><div class="r-s">从 1 开始</div></div>
+                  <div class="pe-mini">
+                    <button type="button" :disabled="Number(planEditDraft.dayInput) <= 1" @click="stepPlanNumber('dayInput', -1, 1, 9999)" aria-label="减小学习日"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                    <input type="number" inputmode="numeric" min="1" max="9999" class="num" x-model.number="planEditDraft.dayInput" @blur="clampPlanNumber('dayInput', 1, 9999, 1)" aria-label="学习日" />
+                    <button type="button" :disabled="Number(planEditDraft.dayInput) >= 9999" @click="stepPlanNumber('dayInput', 1, 1, 9999)" aria-label="增大学习日"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  </div>
+                </div>
+                <button type="button" class="pe-row pe-fold-btn" :class="planEbAdvOpen ? 'open' : ''" @click="planEbAdvOpen = !planEbAdvOpen">
+                  <div class="r-main">
+                    <div class="r-t">记忆曲线高级参数</div>
+                    <div class="r-s num" x-text="'新学 ' + (planEditDraft.ebDailyNewInput || 1) + ' 集 / 复习 ' + (planEditDraft.ebReviewRepeatInput || 1) + ' 遍'"></div>
+                  </div>
+                  <svg class="i sm pe-fold-chev" aria-hidden="true"><use href="#i-chev-d"/></svg>
+                </button>
+                <div class="pe-row" x-show="planEbAdvOpen">
+                  <div class="r-main"><div class="r-t">新学集数</div><div class="r-s">每个学习日新学数量</div></div>
+                  <div class="pe-mini">
+                    <button type="button" :disabled="Number(planEditDraft.ebDailyNewInput) <= 1" @click="stepPlanNumber('ebDailyNewInput', -1, 1, 99)" aria-label="减小新学集数"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                    <input type="number" inputmode="numeric" min="1" max="99" class="num" x-model.number="planEditDraft.ebDailyNewInput" @blur="clampPlanNumber('ebDailyNewInput', 1, 99, 1)" aria-label="新学集数" />
+                    <button type="button" :disabled="Number(planEditDraft.ebDailyNewInput) >= 99" @click="stepPlanNumber('ebDailyNewInput', 1, 1, 99)" aria-label="增大新学集数"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  </div>
+                </div>
+                <div class="pe-row" x-show="planEbAdvOpen">
+                  <div class="r-main"><div class="r-t">旧复习遍数</div><div class="r-s">1~10 遍</div></div>
+                  <div class="pe-mini">
+                    <button type="button" :disabled="Number(planEditDraft.ebReviewRepeatInput) <= 1" @click="stepPlanNumber('ebReviewRepeatInput', -1, 1, 10)" aria-label="减小旧复习遍数"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                    <input type="number" inputmode="numeric" min="1" max="10" class="num" x-model.number="planEditDraft.ebReviewRepeatInput" @blur="clampPlanNumber('ebReviewRepeatInput', 1, 10, 1)" aria-label="旧复习遍数" />
+                    <button type="button" :disabled="Number(planEditDraft.ebReviewRepeatInput) >= 10" @click="stepPlanNumber('ebReviewRepeatInput', 1, 1, 10)" aria-label="增大旧复习遍数"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  </div>
+                </div>
+                <div class="pe-row" x-show="planEbAdvOpen">
+                  <div class="r-main"><div class="r-t">新学习遍数</div><div class="r-s">1~10 遍</div></div>
+                  <div class="pe-mini">
+                    <button type="button" :disabled="Number(planEditDraft.ebNewRepeatInput) <= 1" @click="stepPlanNumber('ebNewRepeatInput', -1, 1, 10)" aria-label="减小新学习遍数"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                    <input type="number" inputmode="numeric" min="1" max="10" class="num" x-model.number="planEditDraft.ebNewRepeatInput" @blur="clampPlanNumber('ebNewRepeatInput', 1, 10, 1)" aria-label="新学习遍数" />
+                    <button type="button" :disabled="Number(planEditDraft.ebNewRepeatInput) >= 10" @click="stepPlanNumber('ebNewRepeatInput', 1, 1, 10)" aria-label="增大新学习遍数"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  </div>
+                </div>
+                <div class="pe-block" x-show="planEbAdvOpen">
+                  <div class="r-main">
+                    <div class="r-t">复习间隔天数</div>
+                    <div class="r-s">逗号分隔，例如 1,2,4,7,15</div>
+                  </div>
+                  <input type="text" class="pe-field on-surface num" x-model="planEditDraft.ebIntervalsInput" placeholder="1,2,4,7,15" />
+                </div>
+              </div>
+            </template>
+
+            <!-- 续播衔接回退（顺序/滑窗共用，保留 6 预设轻药丸 + 自定义 3~600 秒输入） -->
+            <div class="pe-block" x-show="(planEditDraft.uiMode === 'SEQUENTIAL' && planEditDraft.resumeEnabled) || (planEditDraft.uiMode === 'SLIDING_WINDOW' && planEditDraft.slidingResumeEnabled)">
+              <div class="pe-rewind-head">
+                <div class="r-main">
+                  <div class="r-t">续播衔接回退</div>
+                  <div class="r-s">自定义 3~600 秒，续播时往前多回听</div>
+                </div>
+                <input type="number" min="3" max="600" class="pe-inline-num num" x-model.number="planEditDraft.resumeRewindSec" aria-label="自定义回退秒数" />
+              </div>
+              <div class="pe-rewind-pills">
+                <template x-for="opt in [{s:3,l:'3秒'},{s:30,l:'30秒'},{s:60,l:'1分'},{s:180,l:'3分'},{s:300,l:'5分'},{s:600,l:'10分'}]" :key="'rw_' + opt.s">
+                  <button type="button" class="pe-rewind-pill" :class="Number(planEditDraft.resumeRewindSec) === opt.s ? 'active' : ''" @click="planEditDraft.resumeRewindSec = opt.s" x-text="opt.l"></button>
+                </template>
+              </div>
+            </div>
+          </div>
+
+          <div class="info pe-warn" x-show="planEditDraft.uiMode === 'SLIDING_WINDOW' && Number(planEditDraft.stepSize) > Number(planEditDraft.windowSize)">
+            <svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg><span>推进步进大于窗口大小，每次推进将跳过中间部分音频</span>
+          </div>
+          <button type="button" class="btn block pe-reset-btn" x-show="planEditDraft.uiMode === 'EBBINGHAUS'" @click="resetEbbinghausProgressDraft()">重置学习进度</button>
+          <div class="pe-preview num" x-show="!!planById(planEditPlanId)" x-text="planEditorProgressText()"></div>
+        </div>
+        <div class="sh-f">
+          <button type="button" class="btn" @click="closePlanEditor()">取消</button>
+          <button type="button" class="btn primary" :disabled="isPending('savePlan')" @click="savePlanEditor()" x-text="isPending('savePlan') ? '保存中…' : '保存计划'"></button>
+        </div>
+      </div>
+    </div>
+  </template>
+
   <!-- 编辑时段与步骤 -->
   <div class="modal-backdrop" x-show="slotEditOpen" :hidden="!slotEditOpen" hidden @click.self="slotEditOpen = false" style="z-index:60;" x-cloak>
     <div class="modal-sheet tall slot-editor-sheet">
@@ -1854,10 +1997,10 @@
   </div>
 
   <!-- 点选曲目（三级子弹层） -->
-  <div class="modal-backdrop" x-show="planTrackPickerOpen" :hidden="!planTrackPickerOpen" hidden @click.self="planTrackPickerOpen = false" style="z-index:72;" x-cloak>
-    <div class="modal-sheet tall">
+  <div class="modal-backdrop" x-show="planTrackPickerOpen" :hidden="!planTrackPickerOpen" hidden @click.self="closePlanTrackPicker()" style="z-index:72;" x-cloak>
+    <div class="modal-sheet tall plan-track-picker-sheet">
       <div class="grab"></div>
-      <div class="sh-h"><h3 x-text="'点选播放音频（' + planTrackSelected.size + '/' + planTracks.length + '）'"></h3><button type="button" class="ibtn faint" @click="planTrackPickerOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-h"><h3 x-text="'点选播放音频 (' + planTrackSelected.size + '/' + planTracks.length + ')'"></h3><button type="button" class="ibtn faint" @click="closePlanTrackPicker()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
       <div class="sh-b">
         <div class="row-flex">
           <button type="button" class="btn sm" @click="selectAllPlanTracks()">全选</button>
@@ -1866,8 +2009,9 @@
         </div>
         <div class="group plain">
           <template x-for="t in planTracks" :key="'pt_' + t.id">
-            <label class="row" style="cursor:pointer">
-              <input type="checkbox" :checked="planTrackSelected.has(Number(t.id))" @change="togglePlanTrack(t.id)" style="width:18px;height:18px;accent-color:var(--accent);flex:none" />
+            <label class="row pt-row" style="cursor:pointer">
+              <input type="checkbox" class="pt-check-input" :checked="planTrackSelected.has(Number(t.id))" @change="togglePlanTrack(t.id)" />
+              <span class="pt-checkbox" aria-hidden="true"><svg class="i xs" aria-hidden="true"><use href="#i-check"/></svg></span>
               <div class="r-main"><div class="r-t ellipsis" x-text="t.index + '. ' + t.title"></div></div>
               <span class="cap faint num" x-text="formatMs(t.durationMs)"></span>
             </label>
@@ -1875,8 +2019,23 @@
         </div>
       </div>
       <div class="sh-f">
-        <button type="button" class="btn" @click="planTrackPickerOpen = false">取消</button>
-        <button type="button" class="btn primary" @click="savePlanTracks()">保存</button>
+        <button type="button" class="btn" @click="closePlanTrackPicker()">取消</button>
+        <button type="button" class="btn primary" @click="savePlanTracks()">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 共享计划详情轻浮层（来源路径 / 共用进度 / 艾宾浩斯说明；z-index:80） -->
+  <div class="dialog-wrap plan-detail-dialog" x-show="!!planDetailDialog" :hidden="!planDetailDialog" hidden @click.self="closePlanDetailDialog()" style="z-index:80;" x-cloak>
+    <div class="dialog" role="dialog" aria-modal="true">
+      <h4 x-text="planDetailDialog ? planDetailDialog.title : ''"></h4>
+      <p x-show="planDetailDialog && !!planDetailDialog.summary" x-text="planDetailDialog ? planDetailDialog.summary : ''"></p>
+      <ul x-show="planDetailDialog && planDetailDialog.items && planDetailDialog.items.length > 0">
+        <template x-for="(line, i) in (planDetailDialog ? planDetailDialog.items : [])" :key="'pd_' + i"><li class="num" x-text="line"></li></template>
+      </ul>
+      <div class="d-note" x-show="planDetailDialog && !!planDetailDialog.note" x-text="planDetailDialog ? planDetailDialog.note : ''"></div>
+      <div class="d-acts">
+        <button type="button" class="btn primary block" @click="closePlanDetailDialog()">知道了</button>
       </div>
     </div>
   </div>

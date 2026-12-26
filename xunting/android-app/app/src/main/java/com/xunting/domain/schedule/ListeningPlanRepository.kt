@@ -151,7 +151,27 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
     /** 计划编辑落库（精准 Diff，避免误清进度），返回实际落库后的计划 */
     suspend fun savePlanEdit(edited: ListeningPlanEntity): ListeningPlanEntity? = db.withTransaction {
         val old = db.listeningPlanDao().getById(edited.id) ?: return@withTransaction null
-        val applied = PlanBinding.applyPlanEdit(old, edited)
+        val preSourceChanged = old.sourceUri.trim('/') != edited.sourceUri.trim('/') ||
+            com.xunting.data.model.LibrarySource.normalize(old.source) !=
+            com.xunting.data.model.LibrarySource.normalize(edited.source)
+        val seqBoth = (old.playMode == com.xunting.data.db.PlaybackMode.ALL || old.playMode == com.xunting.data.db.PlaybackMode.SEQ_RESUME) &&
+            (edited.playMode == com.xunting.data.db.PlaybackMode.ALL || edited.playMode == com.xunting.data.db.PlaybackMode.SEQ_RESUME)
+        val (oldTrackIds, newTrackIds) = if (!preSourceChanged && seqBoth && PlanBinding.isSelectionChanged(old, edited)) {
+            val normSrc = com.xunting.data.model.LibrarySource.normalize(old.source)
+            val normUri = old.sourceUri.trim('/')
+            val folder = db.folderDao().getBySourceAndRelativePath(normSrc, normUri)
+            if (folder != null) {
+                val rawTracks = db.trackDao().getByFolderAndSource(folder.id, normSrc)
+                val oldIds = com.xunting.domain.compiler.PlanTrackSelection.apply(old, rawTracks).map { it.id }
+                val newIds = com.xunting.domain.compiler.PlanTrackSelection.apply(edited, rawTracks).map { it.id }
+                oldIds to newIds
+            } else {
+                null to null
+            }
+        } else {
+            null to null
+        }
+        val applied = PlanBinding.applyPlanEdit(old, edited, oldTrackIds, newTrackIds)
         db.listeningPlanDao().update(applied)
         val sourceChanged = old.sourceUri.trim('/') != applied.sourceUri.trim('/') ||
             com.xunting.data.model.LibrarySource.normalize(old.source) !=

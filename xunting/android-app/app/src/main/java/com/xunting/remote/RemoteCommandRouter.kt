@@ -978,6 +978,8 @@ class RemoteCommandRouter(
                             windowAdvance = nextWindowAdvance,
                             advanceEveryNDays = (p?.int("advanceEveryNDays") ?: existing.advanceEveryNDays)
                                 .coerceAtLeast(1),
+                            windowPlayedDays = (p?.int("windowPlayedDays") ?: existing.windowPlayedDays)
+                                .coerceIn(0, 99),
                             continueDaily = effectiveContinueDaily,
                             oldTrackRepeat = PlanModeParams.repeat(p?.int("oldTrackRepeat"), existing.oldTrackRepeat),
                             newTrackRepeat = PlanModeParams.repeat(p?.int("newTrackRepeat"), existing.newTrackRepeat),

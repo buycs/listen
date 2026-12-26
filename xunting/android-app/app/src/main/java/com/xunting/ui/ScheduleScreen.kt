@@ -1036,6 +1036,7 @@ private fun ScheduleOverlayEditors(
             plan = plan,
             roundsRuntime = ui.slidingRoundsByPlan[plan.id],
             loadTracks = viewModel::loadPlanTracks,
+            sharedSlots = sharedPlanSlots(plan.id, ui.slots, ui.stepsBySlot, customModeName),
             sharedHint = sharedPlanHint(plan.id, ui.slots, ui.stepsBySlot, customModeName),
             onChangeSource = { onChangeSourceFromPlanEditor(plan.id) },
             onResetEbbinghaus = { onResetEbbinghausFromPlanEditor(plan.id) },
@@ -1678,10 +1679,10 @@ private fun SchedulePlanLibrarySubpage(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = HearthIcons.Book,
+                                imageVector = planModeIcon(plan.playMode),
                                 contentDescription = null,
                                 tint = if (extended.isDark) colors.primary else colors.onPrimaryContainer,
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                         Column(modifier = Modifier.weight(1f)) {
@@ -1695,10 +1696,9 @@ private fun SchedulePlanLibrarySubpage(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = planSummary(
+                                text = planLibrarySubtitle(
                                     plan,
-                                    null,
-                                    roundsRuntime = ui.slidingRoundsByPlan[plan.id],
+                                    slotCount = ui.stepsBySlot.values.count { steps -> steps.any { it.planId == plan.id } },
                                     ebbinghausLastAdvanceDate = ui.ebbinghausLastAdvanceDateByPlan[plan.id]
                                 ),
                                 fontSize = 12.sp,
@@ -3584,7 +3584,7 @@ private fun FolderPickerSheet(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun TrackPickerSheet(
+internal fun TrackPickerSheet(
     tracks: List<PlanTrackItem>,
     initialSelected: Set<Long>,
     onDismiss: () -> Unit,
@@ -3595,39 +3595,21 @@ private fun TrackPickerSheet(
     val extended = LocalHearthColors.current
 
     HearthBottomSheet(
-        title = "点选播放音频（${selected.size}/${tracks.size}）",
+        title = "点选播放音频 (${selected.size}/${tracks.size})",
         onDismissRequest = onDismiss,
-        trailingAction = {
-            HearthChip(
-                text = "全选",
-                tone = HearthChipTone.AccentSoft,
-                height = 28.dp,
-                horizontalPadding = 10.dp,
-                fontSize = 11.5f,
-                onClick = { selected = tracks.map { it.id }.toSet() }
-            )
-            HearthChip(
-                text = "清空",
-                tone = HearthChipTone.SurfaceVariant,
-                height = 28.dp,
-                horizontalPadding = 10.dp,
-                fontSize = 11.5f,
-                onClick = { selected = emptySet() }
-            )
-        },
         footer = {
             HearthPillButton(
                 text = "取消",
                 onClick = onDismiss,
                 variant = HearthButtonVariant.Secondary,
-                height = 44.dp,
+                height = 42.dp,
                 modifier = Modifier.weight(1f)
             )
             HearthPillButton(
                 text = "确定",
                 onClick = { onConfirm(selected) },
                 variant = HearthButtonVariant.Primary,
-                height = 44.dp,
+                height = 42.dp,
                 modifier = Modifier.weight(1f)
             )
         }
@@ -3640,63 +3622,101 @@ private fun TrackPickerSheet(
                 modifier = Modifier.padding(vertical = 24.dp)
             )
         } else {
-            LazyColumn(
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 400.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                    .padding(top = 2.dp, bottom = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                items(count = tracks.size, key = { tracks[it].id }) { index ->
-                    val track = tracks[index]
-                    val checked = track.id in selected
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (checked) colors.primaryContainer.copy(alpha = 0.55f) else Color.Transparent)
-                            .clickable {
-                                selected = if (checked) selected - track.id else selected + track.id
-                            }
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .background(if (checked) colors.primary else Color.Transparent)
-                                .border(
-                                    width = if (checked) 0.dp else 1.5.dp,
-                                    color = if (checked) Color.Transparent else extended.lineStrong,
-                                    shape = CircleShape
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (checked) {
-                                Icon(
-                                    imageVector = HearthIcons.Check,
-                                    contentDescription = null,
-                                    tint = colors.onPrimary,
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            }
+                HearthChip(
+                    text = "全选",
+                    tone = HearthChipTone.SurfaceVariant,
+                    height = 30.dp,
+                    horizontalPadding = 12.dp,
+                    fontSize = 12f,
+                    onClick = { selected = tracks.map { it.id }.toSet() }
+                )
+                HearthChip(
+                    text = "清空",
+                    tone = HearthChipTone.SurfaceVariant,
+                    height = 30.dp,
+                    horizontalPadding = 12.dp,
+                    fontSize = 12f,
+                    onClick = { selected = emptySet() }
+                )
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(colors.background)
+                    .border(1.dp, extended.line, RoundedCornerShape(18.dp))
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 400.dp)
+                ) {
+                    items(count = tracks.size, key = { tracks[it].id }) { index ->
+                        val track = tracks[index]
+                        val checked = track.id in selected
+                        if (index > 0) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 15.dp),
+                                thickness = 1.dp,
+                                color = extended.line
+                            )
                         }
-                        Text(
-                            text = "${index + 1}. ${track.title}",
-                            modifier = Modifier.weight(1f),
-                            fontSize = 14.sp,
-                            fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = formatMs(track.durationMs),
-                            fontSize = 12.sp,
-                            color = extended.ink3,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clickable {
+                                    selected = if (checked) selected - track.id else selected + track.id
+                                }
+                                .padding(horizontal = 15.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                                    .background(if (checked) colors.primary else Color.Transparent)
+                                    .border(
+                                        width = if (checked) 0.dp else 1.5.dp,
+                                        color = if (checked) Color.Transparent else extended.lineStrong,
+                                        shape = RoundedCornerShape(5.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (checked) {
+                                    Icon(
+                                        imageVector = HearthIcons.Check,
+                                        contentDescription = null,
+                                        tint = colors.onPrimary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "${index + 1}. ${track.title}",
+                                modifier = Modifier.weight(1f),
+                                fontSize = 14.5.sp,
+                                lineHeight = 20.sp,
+                                fontWeight = if (checked) FontWeight.Medium else FontWeight.Normal,
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = formatMs(track.durationMs),
+                                fontSize = 12.sp,
+                                color = extended.ink3,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+                            )
+                        }
                     }
                 }
             }
@@ -3742,718 +3762,49 @@ private fun StopTypeChip(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PlanEditorSheet(
-    plan: ListeningPlanEntity,
-    roundsRuntime: SlidingRoundsRuntime? = null,
-    loadTracks: suspend (Long) -> List<PlanTrackItem>,
-    sharedHint: String?,
-    onChangeSource: () -> Unit,
-    onResetEbbinghaus: () -> Unit,
-    onDismiss: () -> Unit,
-    onSave: (ListeningPlanEntity) -> Unit
-) {
-    val versionKey = plan.id to plan.updatedAt
-    var name by remember(versionKey) { mutableStateOf(plan.name) }
-    var targetType by remember(versionKey) { mutableStateOf(plan.targetType) }
-    var rangeStart by remember(versionKey) { mutableStateOf((plan.rangeStart ?: 1).toString()) }
-    var rangeEnd by remember(versionKey) { mutableStateOf(plan.rangeEnd?.toString() ?: "") }
-    var selectedIds by remember(versionKey) {
-        mutableStateOf(PlanTrackSelection.parseIds(plan.trackIdsJson).toSet())
-    }
-    var tracks by remember { mutableStateOf<List<PlanTrackItem>>(emptyList()) }
-    var showTrackPicker by remember { mutableStateOf(false) }
-    LaunchedEffect(plan.id) {
-        tracks = loadTracks(plan.id)
-        if (rangeEnd.isBlank() || rangeEnd.toIntOrNull() == 0) {
-            rangeEnd = tracks.size.toString()
-        }
-    }
-    var mode by remember(versionKey) {
-        mutableStateOf(if (plan.playMode == PlaybackMode.SEQ_RESUME) PlaybackMode.ALL else plan.playMode)
-    }
-    var resumeEnabled by remember(versionKey) {
-        mutableStateOf(plan.playMode == PlaybackMode.SEQ_RESUME)
-    }
-    val initialPlanParams = remember(versionKey) {
-        PlanModeParams.parse(plan.modeParamsJson)
-    }
-    var slidingResumeEnabled by remember(versionKey) {
-        mutableStateOf(
-            if (plan.playMode == PlaybackMode.SLIDING_WINDOW) {
-                PlanModeParams.isSlidingResumeEnabled(plan.modeParamsJson)
-            } else {
-                true
-            }
-        )
-    }
-    var windowSize by remember(versionKey) { mutableStateOf(plan.windowSize.toString()) }
-    var stepSize by remember(versionKey) { mutableStateOf(plan.stepSize.toString()) }
-    var advance by remember(versionKey) { mutableStateOf(plan.windowAdvance) }
-    var cursor by remember(versionKey) { mutableStateOf((plan.cursorIndex + 1).toString()) }
-    var dayIndex by remember(versionKey) { mutableStateOf((plan.ebbinghausDayIndex + 1).toString()) }
-    var advanceEveryDays by remember(versionKey) {
-        mutableStateOf(plan.advanceEveryNDays.coerceAtLeast(1).toString())
-    }
-    var oldTrackRepeat by remember(versionKey) {
-        mutableStateOf(plan.oldTrackRepeat.coerceIn(1, 10).toString())
-    }
-    var newTrackRepeat by remember(versionKey) {
-        mutableStateOf(plan.newTrackRepeat.coerceIn(1, 10).toString())
-    }
-    var targetRounds by remember(versionKey) {
-        val initVal = if (plan.windowAdvance == WindowAdvance.BY_ROUNDS) {
-            initialPlanParams.targetRounds.coerceIn(1, 99)
-        } else {
-            initialPlanParams.targetRounds.takeIf { it > 1 }
-                ?: PlanModeParams.DEFAULT_UI_TARGET_ROUNDS
-        }
-        mutableStateOf(initVal.toString())
-    }
-    var resumeRewindSec by remember(versionKey) {
-        mutableStateOf(
-            initialPlanParams.resumeRewindSec.coerceIn(
-                PlanModeParams.MIN_RESUME_REWIND_SEC,
-                PlanModeParams.MAX_RESUME_REWIND_SEC
-            ).toString()
-        )
-    }
-    var ebbinghausDailyNew by remember(versionKey) {
-        mutableStateOf(initialPlanParams.dailyNew.coerceAtLeast(1).toString())
-    }
-    var ebbinghausIntervals by remember(versionKey) {
-        mutableStateOf(initialPlanParams.intervals.joinToString(","))
-    }
-    var ebbinghausReviewRepeat by remember(versionKey) {
-        mutableStateOf(initialPlanParams.reviewRepeat.coerceAtLeast(1).toString())
-    }
-    var ebbinghausNewRepeat by remember(versionKey) {
-        mutableStateOf((initialPlanParams.newRepeat ?: initialPlanParams.reviewRepeat).coerceAtLeast(1).toString())
-    }
-    var showSlidingAdvanced by remember(versionKey) { mutableStateOf(false) }
-    var showEbbinghausAdvanced by remember(versionKey) { mutableStateOf(false) }
-    var pathExpanded by remember(versionKey) { mutableStateOf(false) }
-    var pathOverflow by remember(plan.sourceUri) { mutableStateOf(false) }
-
-    val windowSizeValue = windowSize.toIntOrNull()?.coerceAtLeast(1) ?: 1
-    val stepSizeValue = stepSize.toIntOrNull()?.coerceAtLeast(1) ?: 1
-    val oldRepeatValue = oldTrackRepeat.toIntOrNull()?.coerceIn(1, 10) ?: 1
-    val newRepeatValue = newTrackRepeat.toIntOrNull()?.coerceIn(1, 10) ?: 1
-    val windowPreview = remember(
-        versionKey, tracks, windowSizeValue, stepSizeValue, cursor, oldRepeatValue, newRepeatValue
-    ) {
-        if (mode != PlaybackMode.SLIDING_WINDOW || tracks.isEmpty()) {
-            null
-        } else {
-            val cursorIndex = ((cursor.toIntOrNull() ?: 1) - 1).coerceIn(0, tracks.lastIndex)
-            val slice = SlidingWindowCalculator.calculateWindow(
-                totalTracks = tracks.size,
-                windowSize = windowSizeValue,
-                stepSize = stepSizeValue,
-                cursorIndex = cursorIndex
-            )
-            slice?.let {
-                val indices = (it.startIndex until it.endExclusive).toList()
-                val oldCount: Int
-                val newCount: Int
-                if (it.startIndex <= 0 || stepSizeValue >= windowSizeValue) {
-                    oldCount = 0
-                    newCount = indices.size
-                } else {
-                    val prevEndExclusive = maxOf(0, it.startIndex - stepSizeValue) + windowSizeValue
-                    oldCount = indices.count { index -> index < prevEndExclusive }
-                    newCount = indices.size - oldCount
-                }
-                WindowPreview(
-                    oldCount = oldCount,
-                    newCount = newCount,
-                    totalPlays = oldCount * oldRepeatValue + newCount * newRepeatValue
-                )
-            }
-        }
-    }
-    val colors = MaterialTheme.colorScheme
-    val extended = LocalHearthColors.current
-    val isSequentialGroup = mode == PlaybackMode.ALL
-
-    HearthBottomSheet(
-        title = "计划设置",
-        onDismissRequest = onDismiss,
-        footer = {
-            HearthPillButton(
-                text = "取消",
-                onClick = onDismiss,
-                variant = HearthButtonVariant.Secondary,
-                height = 44.dp,
-                modifier = Modifier.weight(1f)
-            )
-            HearthPillButton(
-                text = "保存",
-                onClick = {
-                    val effectivePlayMode = if (mode == PlaybackMode.ALL) {
-                        if (resumeEnabled) PlaybackMode.SEQ_RESUME else PlaybackMode.ALL
-                    } else {
-                        mode
-                    }
-                    val mergedParams = PlanModeParams.normalize(
-                        initialPlanParams.copy(
-                            targetRounds = if (mode == PlaybackMode.SLIDING_WINDOW && advance == WindowAdvance.BY_ROUNDS) {
-                                (targetRounds.toIntOrNull() ?: PlanModeParams.DEFAULT_UI_TARGET_ROUNDS)
-                                    .coerceIn(1, 99)
-                            } else {
-                                initialPlanParams.targetRounds
-                            },
-                            resumeRewindSec = (resumeRewindSec.toIntOrNull() ?: initialPlanParams.resumeRewindSec)
-                                .coerceIn(
-                                    PlanModeParams.MIN_RESUME_REWIND_SEC,
-                                    PlanModeParams.MAX_RESUME_REWIND_SEC
-                                ),
-                            loopAtEnd = true,
-                            resumeEnabled = when (mode) {
-                                PlaybackMode.ALL -> resumeEnabled
-                                PlaybackMode.SLIDING_WINDOW -> slidingResumeEnabled
-                                else -> initialPlanParams.resumeEnabled
-                            },
-                            dailyNew = if (mode == PlaybackMode.EBBINGHAUS) {
-                                ebbinghausDailyNew.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                            } else {
-                                initialPlanParams.dailyNew
-                            },
-                            intervals = if (mode == PlaybackMode.EBBINGHAUS) {
-                                PlanModeParams.parseIntervals(ebbinghausIntervals)
-                            } else {
-                                initialPlanParams.intervals
-                            },
-                            reviewRepeat = if (mode == PlaybackMode.EBBINGHAUS) {
-                                ebbinghausReviewRepeat.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                            } else {
-                                initialPlanParams.reviewRepeat
-                            },
-                            newRepeat = if (mode == PlaybackMode.EBBINGHAUS) {
-                                ebbinghausNewRepeat.toIntOrNull()?.coerceAtLeast(1) ?: initialPlanParams.newRepeat
-                            } else {
-                                initialPlanParams.newRepeat
-                            }
-                        )
-                    )
-                    onSave(
-                        plan.copy(
-                            name = name.ifBlank { plan.name },
-                            targetType = targetType,
-                            rangeStart = if (targetType == TargetType.TRACK_RANGE) {
-                                rangeStart.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                            } else null,
-                            rangeEnd = if (targetType == TargetType.TRACK_RANGE) {
-                                rangeEnd.toIntOrNull()?.coerceAtLeast(1)
-                            } else null,
-                            trackIdsJson = if (targetType == TargetType.SPECIFIC_TRACKS) {
-                                PlanTrackSelection.encodeIds(tracks.filter { it.id in selectedIds }.map { it.id })
-                            } else null,
-                            playMode = effectivePlayMode,
-                            windowSize = windowSize.toIntOrNull()?.coerceAtLeast(1) ?: plan.windowSize,
-                            stepSize = stepSize.toIntOrNull()?.coerceAtLeast(1) ?: plan.stepSize,
-                            windowAdvance = advance,
-                            continueDaily = false,
-                            advanceEveryNDays = advanceEveryDays.toIntOrNull()?.coerceAtLeast(1)
-                                ?: plan.advanceEveryNDays,
-                            oldTrackRepeat = oldTrackRepeat.toIntOrNull()?.coerceIn(1, 10) ?: 1,
-                            newTrackRepeat = newTrackRepeat.toIntOrNull()?.coerceIn(1, 10) ?: 1,
-                            cursorIndex = ((cursor.toIntOrNull() ?: (plan.cursorIndex + 1)) - 1).coerceAtLeast(0),
-                            ebbinghausDayIndex = ((dayIndex.toIntOrNull() ?: (plan.ebbinghausDayIndex + 1)) - 1).coerceAtLeast(0),
-                            modeParamsJson = PlanModeParams.encode(mergedParams)
-                        )
-                    )
-                },
-                variant = HearthButtonVariant.Primary,
-                height = 44.dp,
-                modifier = Modifier.weight(1f)
-            )
-        }
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 500.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            // 目录路径 + 更换目录
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(colors.background)
-                    .border(1.dp, extended.line, RoundedCornerShape(14.dp))
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Text(
-                    text = plan.sourceUri,
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { if (pathOverflow || pathExpanded) pathExpanded = !pathExpanded },
-                    maxLines = if (pathExpanded) Int.MAX_VALUE else 1,
-                    overflow = if (pathExpanded) TextOverflow.Clip else TextOverflow.Ellipsis,
-                    fontSize = 12.sp,
-                    color = colors.onSurfaceVariant,
-                    onTextLayout = { layout ->
-                        if (!pathExpanded) pathOverflow = layout.hasVisualOverflow
-                    }
-                )
-                HearthChip(
-                    text = "更换目录",
-                    tone = HearthChipTone.AccentSoft,
-                    height = 28.dp,
-                    horizontalPadding = 10.dp,
-                    fontSize = 11.5f,
-                    onClick = onChangeSource
-                )
-            }
-            sharedHint?.let {
-                HearthNoticeBanner(
-                    text = it,
-                    tone = HearthChipTone.AmberSoft,
-                    icon = HearthIcons.Info
-                )
-            }
-
-            HearthTextField(
-                value = name,
-                onValueChange = { name = it },
-                label = "计划名称",
-                placeholder = "输入计划名称"
-            )
-
-            // 播放内容
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "播放内容",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = extended.ink3
-                )
-                val targetIndex = when (targetType) {
-                    TargetType.TRACK_RANGE -> 1
-                    TargetType.SPECIFIC_TRACKS -> 2
-                    else -> 0
-                }
-                HearthSegmentedControl(
-                    options = listOf("整个目录", "区间选择", "点选音频"),
-                    selectedIndex = targetIndex,
-                    onSelect = { idx ->
-                        targetType = when (idx) {
-                            1 -> TargetType.TRACK_RANGE
-                            2 -> TargetType.SPECIFIC_TRACKS
-                            else -> TargetType.FOLDER
-                        }
-                    },
-                    height = 36.dp,
-                    fontSize = 12.5f
-                )
-                when (targetType) {
-                    TargetType.TRACK_RANGE -> {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            HearthTextField(
-                                value = rangeStart,
-                                onValueChange = { rangeStart = it.filter { c -> c.isDigit() }.take(4) },
-                                label = "起始序号",
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.weight(1f)
-                            )
-                            HearthTextField(
-                                value = rangeEnd,
-                                onValueChange = { rangeEnd = it.filter { c -> c.isDigit() }.take(4) },
-                                label = "结束序号",
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                        Text(
-                            text = "共 ${tracks.size} 首，序号从 1 开始、含首尾",
-                            fontSize = 11.5.sp,
-                            color = extended.ink3
-                        )
-                    }
-                    TargetType.SPECIFIC_TRACKS -> {
-                        HearthPillButton(
-                            text = "点选音频（已选 ${selectedIds.size} / ${tracks.size} 首）",
-                            onClick = { showTrackPicker = true },
-                            variant = HearthButtonVariant.Tonal,
-                            height = 42.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                    else -> Text(
-                        text = "整个目录：共 ${tracks.size} 首",
-                        fontSize = 11.5.sp,
-                        color = extended.ink3
-                    )
-                }
-            }
-
-            // 1×4 单行播放模式栏
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "播放模式",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = extended.ink3
-                )
-                ModeChoiceRow(selected = mode, onSelect = { mode = it })
-            }
-
-            if (isSequentialGroup) {
-                HearthSheetGroupCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { resumeEnabled = !resumeEnabled }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("断点续播", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = colors.onSurface)
-                            Text("跨时段共享进度", fontSize = 12.sp, color = extended.ink3)
-                        }
-                        HearthSwitch(checked = resumeEnabled, onCheckedChange = { resumeEnabled = it })
-                    }
-                }
-            }
-
-            if (mode == PlaybackMode.SLIDING_WINDOW) {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    HearthTextField(
-                        value = windowSize,
-                        onValueChange = { windowSize = it.filter { c -> c.isDigit() }.take(2) },
-                        label = "窗口大小",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f)
-                    )
-                    HearthTextField(
-                        value = stepSize,
-                        onValueChange = { stepSize = it.filter { c -> c.isDigit() }.take(2) },
-                        label = "推进步进",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                if (windowPreview != null) {
-                    Text(
-                        text = "本次窗口：旧曲 ${windowPreview.oldCount} 首、新曲 ${windowPreview.newCount} 首，共 ${windowPreview.totalPlays} 首",
-                        fontSize = 12.sp,
-                        color = extended.ink3,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
-                    )
-                }
-                if (stepSizeValue > windowSizeValue) {
-                    HearthNoticeBanner(
-                        text = "推进步进大于窗口大小，每次推进将跳过中间部分音频",
-                        tone = HearthChipTone.AmberSoft,
-                        icon = HearthIcons.AlertCircle
-                    )
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("推进方式", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = extended.ink3)
-                    val advanceOptions = listOf(
-                        WindowAdvance.DAILY to "按日",
-                        WindowAdvance.PER_TRIGGER to "按场",
-                        WindowAdvance.BY_ROUNDS to "遍数",
-                        WindowAdvance.MANUAL to "手动"
-                    )
-                    HearthSegmentedControl(
-                        options = advanceOptions.map { it.second },
-                        selectedIndex = advanceOptions.indexOfFirst { it.first == advance }.coerceAtLeast(0),
-                        onSelect = { idx ->
-                            val value = advanceOptions[idx].first
-                            advance = value
-                            if (value == WindowAdvance.BY_ROUNDS &&
-                                (targetRounds.toIntOrNull() ?: 0) <= 1 &&
-                                plan.windowAdvance != WindowAdvance.BY_ROUNDS
-                            ) {
-                                targetRounds = PlanModeParams.DEFAULT_UI_TARGET_ROUNDS.toString()
-                            }
-                        },
-                        height = 36.dp,
-                        fontSize = 12.5f
-                    )
-                }
-                if (advance == WindowAdvance.DAILY) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        HearthTextField(
-                            value = advanceEveryDays,
-                            onValueChange = { advanceEveryDays = it.filter { c -> c.isDigit() }.take(2) },
-                            label = "每 N 天推一次",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.width(136.dp)
-                        )
-                        Text(
-                            text = "当前窗口已播 ${plan.windowPlayedDays}/${plan.advanceEveryNDays.coerceAtLeast(1)} 天",
-                            modifier = Modifier.weight(1f).padding(top = 18.dp),
-                            fontSize = 12.sp,
-                            color = extended.ink3,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
-                        )
-                    }
-                }
-                if (advance == WindowAdvance.BY_ROUNDS) {
-                    val currentRoundsInt = (targetRounds.toIntOrNull() ?: 3).coerceIn(1, 99)
-                    val doneRoundDisplay = (roundsRuntime?.currentRound ?: 0).coerceIn(0, (currentRoundsInt - 1).coerceAtLeast(0)) + 1
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        HearthCompactPill(
-                            modifier = Modifier.size(40.dp),
-                            height = 40.dp,
-                            shape = CircleShape,
-                            containerColor = colors.surfaceVariant,
-                            horizontalPadding = 0.dp,
-                            onClick = { targetRounds = (currentRoundsInt - 1).coerceAtLeast(1).toString() }
-                        ) {
-                            Icon(HearthIcons.Minus, contentDescription = "减少", tint = colors.onSurface, modifier = Modifier.size(16.dp))
-                        }
-                        HearthTextField(
-                            value = targetRounds,
-                            onValueChange = { targetRounds = it.filter { c -> c.isDigit() }.take(2) },
-                            label = "目标遍数",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.width(96.dp)
-                        )
-                        HearthCompactPill(
-                            modifier = Modifier.size(40.dp),
-                            height = 40.dp,
-                            shape = CircleShape,
-                            containerColor = colors.surfaceVariant,
-                            horizontalPadding = 0.dp,
-                            onClick = { targetRounds = (currentRoundsInt + 1).coerceAtMost(99).toString() }
-                        ) {
-                            Icon(HearthIcons.Plus, contentDescription = "增加", tint = colors.onSurface, modifier = Modifier.size(16.dp))
-                        }
-                        Text(
-                            text = "第 $doneRoundDisplay/$currentRoundsInt 遍\n跨天不清零",
-                            modifier = Modifier.weight(1f),
-                            fontSize = 11.5.sp,
-                            color = extended.ink3,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
-                        )
-                    }
-                }
-                HearthCompactPill(
-                    height = 30.dp,
-                    containerColor = colors.surfaceVariant,
-                    horizontalPadding = 12.dp,
-                    onClick = { showSlidingAdvanced = !showSlidingAdvanced }
-                ) {
-                    Text(
-                        text = if (showSlidingAdvanced) {
-                            "收起高级重复设置"
-                        } else {
-                            "高级重复设置（旧${oldRepeatValue}遍 / 新${newRepeatValue}遍）"
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                if (showSlidingAdvanced) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HearthTextField(
-                            value = oldTrackRepeat,
-                            onValueChange = { oldTrackRepeat = it.filter { c -> c.isDigit() }.take(2) },
-                            label = "旧曲复习遍数",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                        HearthTextField(
-                            value = newTrackRepeat,
-                            onValueChange = { newTrackRepeat = it.filter { c -> c.isDigit() }.take(2) },
-                            label = "新曲重点遍数",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-                HearthSheetGroupCard {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { slidingResumeEnabled = !slidingResumeEnabled }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("断点续播", fontSize = 14.5.sp, fontWeight = FontWeight.Medium, color = colors.onSurface)
-                            Text("跨时段共享进度", fontSize = 12.sp, color = extended.ink3)
-                        }
-                        HearthSwitch(checked = slidingResumeEnabled, onCheckedChange = { slidingResumeEnabled = it })
-                    }
-                }
-            }
-
-            val showRewindConfig = (isSequentialGroup && resumeEnabled) ||
-                (mode == PlaybackMode.SLIDING_WINDOW && slidingResumeEnabled)
-            if (showRewindConfig) {
-                val rewindSecInt = (resumeRewindSec.toIntOrNull() ?: 3).coerceIn(3, 600)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("续播衔接回退", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = extended.ink3)
-                    listOf(
-                        listOf(3 to "3秒", 30 to "30秒", 60 to "1分"),
-                        listOf(180 to "3分", 300 to "5分", 600 to "10分")
-                    ).forEach { rowPresets ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            rowPresets.forEach { (sec, label) ->
-                                HearthChip(
-                                    text = label,
-                                    tone = if (rewindSecInt == sec) HearthChipTone.AccentSoft else HearthChipTone.SurfaceVariant,
-                                    height = 30.dp,
-                                    horizontalPadding = 8.dp,
-                                    fontSize = 12f,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = { resumeRewindSec = sec.toString() }
-                                )
-                            }
-                        }
-                    }
-                    HearthTextField(
-                        value = resumeRewindSec,
-                        onValueChange = { resumeRewindSec = it.filter { c -> c.isDigit() }.take(3) },
-                        label = "自定义回退秒数（3~600）",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-                    )
-                }
-            }
-
-            if ((isSequentialGroup && resumeEnabled) || mode == PlaybackMode.SLIDING_WINDOW) {
-                HearthTextField(
-                    value = cursor,
-                    onValueChange = { cursor = it.filter { c -> c.isDigit() }.take(4) },
-                    label = "起始集数（从 1 开始）",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-                )
-            }
-
-            if (mode == PlaybackMode.EBBINGHAUS) {
-                HearthTextField(
-                    value = dayIndex,
-                    onValueChange = { dayIndex = it.filter { c -> c.isDigit() }.take(4) },
-                    label = "学习日（从 1 开始）",
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-                )
-                HearthCompactPill(
-                    height = 30.dp,
-                    containerColor = colors.surfaceVariant,
-                    horizontalPadding = 12.dp,
-                    onClick = { showEbbinghausAdvanced = !showEbbinghausAdvanced }
-                ) {
-                    Text(
-                        text = if (showEbbinghausAdvanced) {
-                            "收起记忆曲线高级参数"
-                        } else {
-                            "记忆曲线高级参数（新学${ebbinghausDailyNew.ifBlank { "1" }}集 / 复习${ebbinghausReviewRepeat.ifBlank { "1" }}遍）"
-                        },
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-                if (showEbbinghausAdvanced) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        HearthTextField(
-                            value = ebbinghausDailyNew,
-                            onValueChange = { ebbinghausDailyNew = it.filter { c -> c.isDigit() }.take(2) },
-                            label = "每次新学集数",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                        HearthTextField(
-                            value = ebbinghausReviewRepeat,
-                            onValueChange = { ebbinghausReviewRepeat = it.filter { c -> c.isDigit() }.take(2) },
-                            label = "旧曲复习遍数",
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    HearthTextField(
-                        value = ebbinghausIntervals,
-                        onValueChange = { ebbinghausIntervals = it },
-                        label = "复习间隔天数（逗号分隔）",
-                        placeholder = "如 1,2,4,7,15"
-                    )
-                    HearthTextField(
-                        value = ebbinghausNewRepeat,
-                        onValueChange = { ebbinghausNewRepeat = it.filter { c -> c.isDigit() }.take(2) },
-                        label = "新曲学习遍数",
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number)
-                    )
-                }
-                HearthPillButton(
-                    text = "重置学习进度",
-                    onClick = onResetEbbinghaus,
-                    variant = HearthButtonVariant.DangerSoft,
-                    height = 42.dp,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
-
-            Text(
-                text = "当前进度：${planProgressText(plan, roundsRuntime)}",
-                fontSize = 12.sp,
-                color = extended.ink3,
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
-            )
-        }
-    }
-
-    if (showTrackPicker) {
-        TrackPickerSheet(
-            tracks = tracks,
-            initialSelected = selectedIds,
-            onDismiss = { showTrackPicker = false },
-            onConfirm = { picked ->
-                selectedIds = picked
-                showTrackPicker = false
-            }
-        )
-    }
-}
-
-@Composable
-private fun ModeChoiceRow(selected: String, onSelect: (String) -> Unit) {
-    val options = listOf(
-        PlaybackMode.ALL to "顺序",
-        PlaybackMode.SLIDING_WINDOW to "滑窗",
-        PlaybackMode.SHUFFLE to "随机",
-        PlaybackMode.EBBINGHAUS to "艾宾浩斯"
-    )
-    val effectiveSelected = if (selected == PlaybackMode.SEQ_RESUME) PlaybackMode.ALL else selected
-    val selectedIdx = options.indexOfFirst { it.first == effectiveSelected }.coerceAtLeast(0)
-    HearthSegmentedControl(
-        options = options.map { it.second },
-        selectedIndex = selectedIdx,
-        onSelect = { idx -> onSelect(options[idx].first) },
-        height = 36.dp,
-        fontSize = 12.5f
-    )
-}
-
 // ==================== 工具函数 ====================
 
 internal fun modeLabel(mode: ScheduleMode, customModeName: String = "自定义"): String =
     ScheduleModeResolver.displayName(mode, customModeName)
+
+/** 计划库列表行左侧模式矢量图标（对齐 Web 4 种模式 SVG，彻底杜绝豆腐块） */
+internal fun planModeIcon(playMode: String): ImageVector = when (playMode) {
+    PlaybackMode.SLIDING_WINDOW -> HearthIcons.ModeWindow
+    PlaybackMode.SHUFFLE -> HearthIcons.ModeShuffle
+    PlaybackMode.EBBINGHAUS -> HearthIcons.ModeCurve
+    else -> HearthIcons.ModeSeq
+}
+
+/** 计划库列表行二级副标（保留模式、续播状态与关联时段数，不重复右侧集数胶囊） */
+internal fun planLibrarySubtitle(
+    plan: ListeningPlanEntity,
+    slotCount: Int = 0,
+    ebbinghausLastAdvanceDate: String? = null
+): String {
+    val base = when (plan.playMode) {
+        PlaybackMode.ALL -> "顺序"
+        PlaybackMode.SEQ_RESUME -> "顺序 · 续播"
+        PlaybackMode.SHUFFLE -> "随机"
+        PlaybackMode.SLIDING_WINDOW -> if (PlanModeParams.isSlidingResumeEnabled(plan.modeParamsJson)) {
+            "滑窗 · 续播"
+        } else {
+            "滑窗"
+        }
+        PlaybackMode.EBBINGHAUS -> {
+            val today = LocalDate.now().toString()
+            val pending = CrossDayPreview.pendingForPlan(
+                plan = plan,
+                lastAdvanceDate = ebbinghausLastAdvanceDate,
+                today = today
+            )
+            val day = plan.ebbinghausDayIndex.coerceAtLeast(0) + if (pending) 1 else 0
+            "艾宾浩斯 · 学习日 ${day + 1}" + if (pending) " · 跨日待推进" else ""
+        }
+        else -> plan.playMode
+    }
+    val slotSuffix = if (slotCount > 0) "${slotCount}处时段" else "未排程"
+    return "$base · $slotSuffix"
+}
 
 internal fun planSummary(
     plan: ListeningPlanEntity,
@@ -4461,16 +3812,16 @@ internal fun planSummary(
     roundsRuntime: SlidingRoundsRuntime? = null,
     ebbinghausLastAdvanceDate: String? = null
 ): String {
+    val slidingResumeEnabled = plan.playMode == PlaybackMode.SLIDING_WINDOW &&
+        PlanModeParams.isSlidingResumeEnabled(plan.modeParamsJson)
     val mode = when (plan.playMode) {
-        PlaybackMode.ALL -> "顺序播放"
-        PlaybackMode.SEQ_RESUME -> "顺序播放 · 续播"
-        PlaybackMode.SHUFFLE -> "随机抽取"
-        PlaybackMode.SLIDING_WINDOW -> "滑动窗口"
+        PlaybackMode.ALL -> "顺序"
+        PlaybackMode.SEQ_RESUME -> "顺序 · 续播"
+        PlaybackMode.SHUFFLE -> "随机"
+        PlaybackMode.SLIDING_WINDOW -> if (slidingResumeEnabled) "滑窗 · 续播" else "滑窗"
         PlaybackMode.EBBINGHAUS -> "艾宾浩斯"
         else -> plan.playMode
     }
-    val slidingResumeEnabled = plan.playMode == PlaybackMode.SLIDING_WINDOW &&
-        PlanModeParams.isSlidingResumeEnabled(plan.modeParamsJson)
     val runtimeMatchesWindow = roundsRuntime != null &&
         (roundsRuntime.windowCursorIndex == null || roundsRuntime.windowCursorIndex == plan.cursorIndex)
     val inWindowIdx = if (slidingResumeEnabled && runtimeMatchesWindow) roundsRuntime?.trackIndexInWindow ?: 0 else 0
@@ -4533,23 +3884,31 @@ internal fun parseGapSecondsTextToMs(text: String): Long {
     return Math.round(clamped * 1000.0)
 }
 
+private fun sharedPlanSlots(
+    planId: Long,
+    slots: List<ScheduleSlotEntity>,
+    stepsBySlot: Map<Long, List<ScheduleStepEntity>>,
+    customModeName: String = "自定义"
+): List<String> = stepsBySlot.entries
+    .filter { (_, steps) -> steps.any { it.planId == planId } }
+    .mapNotNull { (slotId, _) -> slots.firstOrNull { it.id == slotId } }
+    .sortedBy { it.startTime }
+    .map { "${modeLabel(it.mode, customModeName)} ${it.startTime}" }
+
 private fun sharedPlanHint(
     planId: Long,
     slots: List<ScheduleSlotEntity>,
     stepsBySlot: Map<Long, List<ScheduleStepEntity>>,
     customModeName: String = "自定义"
 ): String? {
-    val refs = stepsBySlot.entries
-        .filter { (_, steps) -> steps.any { it.planId == planId } }
-        .mapNotNull { (slotId, _) -> slots.firstOrNull { it.id == slotId } }
-        .sortedBy { it.startTime }
-    if (refs.isEmpty()) return null
-    val labels = refs.take(3).map { "${modeLabel(it.mode, customModeName)} ${it.startTime}" }
-    val suffix = if (refs.size > 3) " 等 ${refs.size} 处" else " 等"
+    val all = sharedPlanSlots(planId, slots, stepsBySlot, customModeName)
+    if (all.isEmpty()) return null
+    val labels = all.take(3)
+    val suffix = if (all.size > 3) " 等 ${all.size} 处" else " 等"
     return "与 ${labels.joinToString("、")}${suffix}共用进度，修改窗口与起始集数将同步生效；更换目录将自动独立拆分"
 }
 
-private fun planProgressText(
+internal fun planProgressText(
     plan: ListeningPlanEntity,
     roundsRuntime: SlidingRoundsRuntime? = null
 ): String = when (plan.playMode) {
@@ -4581,13 +3940,6 @@ private data class DuplicatePlanCandidate(
     val localFolder: FolderEntity? = null,
     val cloudPath: String? = null,
     val cloudName: String? = null
-)
-
-/** 滑动窗口本次预览：旧曲/新曲首数与展开后的总首数 */
-private data class WindowPreview(
-    val oldCount: Int,
-    val newCount: Int,
-    val totalPlays: Int
 )
 
 /** 计算下一个 HH:mm 的 epoch 秒（今天已过则取明天） */

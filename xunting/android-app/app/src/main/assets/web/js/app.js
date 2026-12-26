@@ -349,6 +349,11 @@ function xuntingApp() {
     planEditPlanId: 0,
     planEditStepId: 0,
     planEditDraft: null,
+    planSlidingAdvOpen: false,
+    planEbAdvOpen: false,
+    planDetailDialog: null,
+    planLibMenuTarget: null,
+    planTargetBeforePicker: 'FOLDER',
     localDeleteOpen: false,
     localDeleteIsFolder: false,
     localDeleteTarget: null,
@@ -432,6 +437,8 @@ function xuntingApp() {
     hasOpenModal() {
       return !!(
         this.duplicatePlanPromptOpen ||
+        this.planDetailDialog ||
+        this.planLibMenuTarget ||
         this.planFolderPickerOpen || this.planTrackPickerOpen ||
         (this.planEditOpen && this.planEditDraft) || this.stepEditOpen ||
         this.copySlotTarget !== null || this.clearModeOpen || this.batchDeleteOpen || this.bulkCopyOpen ||
@@ -469,6 +476,8 @@ function xuntingApp() {
         { open: this.timeWheelOpen, close: () => { this.timeWheelOpen = false; } },
         { open: this.wheelOpen, close: () => { this.wheelOpen = false; } },
         { open: this.duplicatePlanPromptOpen, close: () => this.closeDuplicatePlanPrompt() },
+        { open: !!this.planDetailDialog, close: () => this.closePlanDetailDialog() },
+        { open: !!this.planLibMenuTarget, close: () => this.closePlanLibMenu() },
         { open: this.statsGoalEditOpen, close: () => this.closeStatsGoalEditor() },
         { open: this.sleepTimerOpen, close: () => { this.sleepTimerOpen = false; } },
         { open: this.soundSheetOpen, close: () => { this.soundSheetOpen = false; } },
@@ -490,7 +499,7 @@ function xuntingApp() {
         { open: this.clearModeOpen, close: () => this.closeClearModeConfirm() },
         { open: this.batchDeleteOpen, close: () => this.closeBatchDeleteConfirm() },
         { open: this.planFolderPickerOpen, close: () => this.closePlanFolderPicker() },
-        { open: this.planTrackPickerOpen, close: () => { this.planTrackPickerOpen = false; } },
+        { open: this.planTrackPickerOpen, close: () => this.closePlanTrackPicker() },
         { open: this.stepEditOpen, close: () => { this.stepEditOpen = false; } },
         { open: this.planEditOpen && !!this.planEditDraft, close: () => this.closePlanEditor() },
         { open: this.slotEditOpen, close: () => { this.slotEditOpen = false; } },
@@ -2529,7 +2538,11 @@ function xuntingApp() {
           this.planEditDraft = null;
           this.planEditPlanId = 0;
           this.planEditStepId = 0;
+          this.planDetailDialog = null;
           this.toast('该计划已被远程删除');
+        }
+        if (this.planLibMenuTarget && !d.plans.some((p) => Number(p.id) === Number(this.planLibMenuTarget.id))) {
+          this.planLibMenuTarget = null;
         }
         if (this.copySlotTarget && !hasSlot(this.copySlotTarget.id)) {
           this.copySlotTarget = null;
@@ -3050,11 +3063,129 @@ function xuntingApp() {
 
     planEditorModeLabel(m) {
       return {
-        SEQUENTIAL: '顺序播放',
-        SLIDING_WINDOW: '滑动窗口',
-        SHUFFLE: '随机抽取',
+        SEQUENTIAL: '顺序',
+        SLIDING_WINDOW: '滑窗',
+        SHUFFLE: '随机',
         EBBINGHAUS: '艾宾浩斯'
       }[m] || m;
+    },
+
+    planEditorTitle() {
+      const name = String((this.planEditDraft && this.planEditDraft.name) || '').trim();
+      return name ? ('计划 · ' + name) : '计划设置';
+    },
+
+    planEditorModeDesc(uiMode) {
+      return {
+        SEQUENTIAL: '按曲目顺序播放；开启断点续播后跨时段共享进度',
+        SLIDING_WINDOW: '每天新旧交替往前推进；支持跨时段断点续播',
+        SHUFFLE: '每轮基于完整目录重新洗牌，跨轮防首尾重复',
+        EBBINGHAUS: '按实际学习日安排新学与复习，支持全部 5 种停止条件'
+      }[uiMode] || '';
+    },
+
+    splitSourcePath(rawPath) {
+      let clean = String(rawPath || '').trim();
+      if (clean.length > 1) clean = clean.replace(/\/+$/, '');
+      if (!clean) return { prefix: '来源：', tail: '' };
+      const lastSlash = clean.lastIndexOf('/');
+      if (lastSlash > 0) {
+        return {
+          prefix: '来源：' + clean.slice(0, lastSlash),
+          tail: clean.slice(lastSlash)
+        };
+      }
+      return { prefix: '来源：', tail: clean };
+    },
+
+    formatMiddleEllipsisPath(rawPath, maxLen = 28) {
+      const clean = String(rawPath || '').trim();
+      if (clean.length <= maxLen) return clean;
+      const segs = clean.split('/').filter(Boolean);
+      if (segs.length >= 3) {
+        const head = segs[0];
+        const tail = [segs[segs.length - 1]];
+        for (let i = segs.length - 2; i >= 1; i--) {
+          const cand = head + '/…/' + segs[i] + '/' + tail.join('/');
+          if (cand.length <= maxLen) tail.unshift(segs[i]);
+          else break;
+        }
+        const joined = head + '/…/' + tail.join('/');
+        if (joined.length <= maxLen + 8) return joined;
+      }
+      const tailKeep = Math.max(8, Math.floor(maxLen / 2));
+      const headKeep = Math.max(4, maxLen - tailKeep - 1);
+      return clean.slice(0, headKeep) + '…' + clean.slice(-tailKeep);
+    },
+
+    planSharedSlots(p) {
+      if (!p) return [];
+      return (this.scheduleState.slots || [])
+        .filter((s) => (s.steps || []).some((st) => Number(st.planId) === Number(p.id)))
+        .sort((a, b) => String(a.startTime || '').localeCompare(String(b.startTime || '')))
+        .map((s) => this.modeLabel(s.mode) + ' ' + s.startTime);
+    },
+
+    planSharedSummary(p) {
+      const slots = this.planSharedSlots(p);
+      if (!slots.length) return '';
+      return '与 ' + slots.length + ' 处时段共用进度 · 详情 ›';
+    },
+
+    openPlanDetailDialog(kind) {
+      const d = this.planEditDraft;
+      const p = this.planById(this.planEditPlanId);
+      if (kind === 'source') {
+        this.planDetailDialog = {
+          title: '来源路径',
+          summary: (d && d.sourceUri) || (p && p.sourceUri) || '',
+          items: [],
+          note: ''
+        };
+      } else if (kind === 'shared') {
+        const slots = this.planSharedSlots(p);
+        this.planDetailDialog = {
+          title: '共用进度说明',
+          summary: slots.length ? '' : '当前计划暂无其他时段共用。',
+          items: slots,
+          note: '修改窗口与起始集数将同步生效；更换目录将自动独立拆分。'
+        };
+      } else if (kind === 'ebbinghaus') {
+        this.planDetailDialog = {
+          title: '艾宾浩斯记忆曲线说明',
+          summary: '系统按实际学习日连续推进（第 1 天、第 2 天……）。中途停听数日后恢复，不会跳过或丢失未完成的复习节点。每日自动组合待复习旧曲与新学曲目，可在高级参数中调整新学集数、重复遍数与复习间隔天数。',
+          items: [],
+          note: ''
+        };
+      }
+    },
+
+    closePlanDetailDialog() {
+      this.planDetailDialog = null;
+    },
+
+    stepPlanNumber(field, delta, min, max) {
+      if (!this.planEditDraft) return;
+      const raw = Number(this.planEditDraft[field]);
+      const base = Number.isFinite(raw) ? raw : min;
+      const next = Math.min(max, Math.max(min, Math.round(base + delta)));
+      this.planEditDraft[field] = next;
+    },
+
+    clampPlanNumber(field, min, max, fallback) {
+      if (!this.planEditDraft) return;
+      const raw = Number(this.planEditDraft[field]);
+      const base = Number.isFinite(raw) && this.planEditDraft[field] !== '' ? raw : fallback;
+      this.planEditDraft[field] = Math.min(max, Math.max(min, Math.round(base)));
+    },
+
+    openPlanLibMenu(p) {
+      if (!p) return;
+      this.planLibMenuTarget = p;
+    },
+
+    closePlanLibMenu() {
+      this.planLibMenuTarget = null;
     },
 
     /** 计划播放模式文案（滑窗开启断点续播时显式拼出「续播」） */
@@ -3497,29 +3628,59 @@ function xuntingApp() {
       return total > 0 ? (cur + '/' + total) : ('第' + cur + '集');
     },
 
-    planCardMeta(p) {
-      const mode = this.planModeWithResumeLabel(p);
-      const count = Number(p.trackCount) || 0;
-      let extra = '';
-      if (p.playMode === 'SEQ_RESUME') extra = ' · 第 ' + ((Number(p.cursorIndex) || 0) + 1) + ' 集';
-      else if (p.playMode === 'SLIDING_WINDOW') {
-        extra = ' · 起始第 ' + ((Number(p.cursorIndex) || 0) + 1) + ' 集';
+    planLibModeLabel(plan) {
+      if (!plan) return '';
+      if (plan.playMode === 'ALL') return '顺序';
+      if (plan.playMode === 'SEQ_RESUME') return '顺序 · 续播';
+      if (plan.playMode === 'SHUFFLE') return '随机';
+      if (plan.playMode === 'SLIDING_WINDOW') {
+        return this.isSlidingResumeEnabled(plan) ? '滑窗 · 续播' : '滑窗';
+      }
+      if (plan.playMode === 'EBBINGHAUS') return '艾宾浩斯';
+      return plan.playMode || '';
+    },
+
+    planProgressText(p) {
+      if (!p) return '';
+      if (p.playMode === 'SEQ_RESUME') {
+        return '第 ' + ((Number(p.cursorIndex) || 0) + 1) + ' 集 ' + this.formatMs(Number(p.positionMs) || 0);
+      }
+      if (p.playMode === 'SLIDING_WINDOW') {
+        const slidingResume = this.isSlidingResumeEnabled(p);
+        const winIdx = Number(p.trackIndexInWindow) || 0;
+        const winText = (slidingResume && winIdx > 0) ? (' · 窗内第 ' + (winIdx + 1) + ' 首') : '';
+        const posMs = Number(p.positionMs) || 0;
+        const posText = (slidingResume && posMs > 0) ? (' · ' + this.formatMs(posMs)) : '';
         if (p.windowAdvance === 'BY_ROUNDS') {
           const mp = this.planModeParams(p);
           const target = Math.max(1, Number(p.targetRounds) || mp.targetRounds || 1);
           const cur = Math.min(target, (Number(p.currentRound) || 0) + 1);
-          extra += ' · 第 ' + cur + '/' + target + ' 遍';
+          return '起始第 ' + ((Number(p.cursorIndex) || 0) + 1) + ' 集 · 第 ' + cur + '/' + target + ' 遍' + winText + posText;
         }
-        const winIdx = Number(p.trackIndexInWindow) || 0;
-        if (this.isSlidingResumeEnabled(p) && winIdx > 0) extra += ' · 窗内第 ' + (winIdx + 1) + ' 首';
+        return '起始第 ' + ((Number(p.cursorIndex) || 0) + 1) + ' 集' + winText + posText;
       }
-      else if (p.playMode === 'EBBINGHAUS') {
+      if (p.playMode === 'EBBINGHAUS') {
+        return '学习日 ' + (Math.max(0, Number(p.ebbinghausDayIndex) || 0) + 1);
+      }
+      return '从头播放';
+    },
+
+    planEditorProgressText() {
+      const saved = this.planById(this.planEditPlanId);
+      if (!saved) return '';
+      return '当前进度：' + this.planProgressText(saved);
+    },
+
+    planCardMeta(p) {
+      const mode = this.planLibModeLabel(p);
+      const slotCount = this.planSharedSlots(p).length;
+      const slotSuffix = slotCount > 0 ? (slotCount + '处时段') : '未排程';
+      if (p.playMode === 'EBBINGHAUS') {
         const cross = this.planCrossDay(p);
         const day = cross.pending ? cross.day + 1 : Math.max(0, Number(p.ebbinghausDayIndex) || 0) + 1;
-        extra = ' · 学习日 ' + day + (cross.pending ? ' · 跨日待推进' : '');
+        return mode + ' · 学习日 ' + day + (cross.pending ? ' · 跨日待推进' : '') + ' · ' + slotSuffix;
       }
-      const refs = this.planUsageCount(p.id);
-      return mode + ' · ' + count + ' 集' + extra + (refs ? ' · 引用 ' + refs + ' 处' : '');
+      return mode + ' · ' + slotSuffix;
     },
 
     openPlanEditor(p, stepId) {
@@ -3555,28 +3716,32 @@ function xuntingApp() {
         dayInput: Math.max(0, Number(p.ebbinghausDayIndex) || 0) + 1,
         windowAdvance: savedAdvance,
         originalWindowAdvance: savedAdvance,
-        advanceEveryNDays: Math.max(1, Number(p.advanceEveryNDays) || 1),
+        advanceEveryNDays: Math.min(99, Math.max(1, Number(p.advanceEveryNDays) || 1)),
         targetRounds: savedAdvance === 'BY_ROUNDS' ? savedTargetRounds : (savedTargetRounds > 1 ? savedTargetRounds : 3),
         currentRound: Number(p.currentRound) || 0,
         trackIndexInWindow: Number(p.trackIndexInWindow) || 0,
         resumeRewindSec: savedRewindSec,
         rawModeParamsJson: p.modeParamsJson || '',
-        oldTrackRepeat: Math.max(1, Number(p.oldTrackRepeat) || 1),
-        newTrackRepeat: Math.max(1, Number(p.newTrackRepeat) || 1),
+        oldTrackRepeat: Math.min(10, Math.max(1, Number(p.oldTrackRepeat) || 1)),
+        newTrackRepeat: Math.min(10, Math.max(1, Number(p.newTrackRepeat) || 1)),
         continueDaily: false,
-        ebDailyNewInput: String(mp.dailyNew),
+        ebDailyNewInput: Math.min(99, Math.max(1, Number(mp.dailyNew) || 1)),
         ebIntervalsInput: (mp.intervals || []).join(', '),
-        ebReviewRepeatInput: String(mp.reviewRepeat),
-        ebNewRepeatInput: String(mp.newRepeat == null ? 1 : mp.newRepeat),
+        ebReviewRepeatInput: Math.min(10, Math.max(1, Number(mp.reviewRepeat) || 1)),
+        ebNewRepeatInput: Math.min(10, Math.max(1, Number(mp.newRepeat == null ? 1 : mp.newRepeat) || 1)),
         // 供 planPreview / slidingWindowPreview 复用
         cursorIndex: Number(p.cursorIndex) || 0,
         ebbinghausDayIndex: Math.max(0, Number(p.ebbinghausDayIndex) || 0),
         lastPlayedDate: p.lastPlayedDate || '',
         ebbinghausLastAdvanceDate: p.ebbinghausLastAdvanceDate || '',
-        windowPlayedDays: Number(p.windowPlayedDays) || 0,
+        windowPlayedDays: Math.min(99, Math.max(0, Number(p.windowPlayedDays) || 0)),
         trackCount: Number(p.trackCount) || 0,
         totalTrackCount: Number(p.totalTrackCount) || Number(p.trackCount) || 0
       };
+      this.planSlidingAdvOpen = false;
+      this.planEbAdvOpen = false;
+      this.planDetailDialog = null;
+      this.planTargetBeforePicker = p.targetType || 'FOLDER';
       this.planEditOpen = true;
     },
 
@@ -3586,6 +3751,8 @@ function xuntingApp() {
       this.planEditDraft.playMode = uiMode === 'SEQUENTIAL'
         ? (this.planEditDraft.resumeEnabled ? 'SEQ_RESUME' : 'ALL')
         : uiMode;
+      this.planSlidingAdvOpen = false;
+      this.planEbAdvOpen = false;
     },
 
     selectPlanWindowAdvance(adv) {
@@ -3610,13 +3777,29 @@ function xuntingApp() {
       this.planEditDraft = null;
       this.planEditPlanId = 0;
       this.planEditStepId = 0;
+      this.planSlidingAdvOpen = false;
+      this.planEbAdvOpen = false;
+      this.planDetailDialog = null;
     },
 
     selectPlanTarget(type) {
       if (!this.planEditDraft) return;
-      this.planEditDraft.targetType = type;
-      if (type === 'SPECIFIC_TRACKS' && (this.planEditDraft.selectedCount || 0) === 0) {
+      if (type === 'SPECIFIC_TRACKS') {
+        this.planTargetBeforePicker = this.planEditDraft.targetType || 'FOLDER';
+        this.planEditDraft.targetType = 'SPECIFIC_TRACKS';
         this.openPlanTrackPickerFromEditor();
+        return;
+      }
+      this.planEditDraft.targetType = type;
+    },
+
+    closePlanTrackPicker() {
+      this.planTrackPickerOpen = false;
+      if (this.planEditOpen && this.planEditDraft &&
+          this.planEditDraft.targetType === 'SPECIFIC_TRACKS' &&
+          this.planTargetBeforePicker && this.planTargetBeforePicker !== 'SPECIFIC_TRACKS' &&
+          (this.planEditDraft.selectedCount || 0) === 0) {
+        this.planEditDraft.targetType = this.planTargetBeforePicker;
       }
     },
 
@@ -3682,14 +3865,17 @@ function xuntingApp() {
       } else {
         payload.targetType = 'FOLDER';
       }
-      if (effectivePlayMode === 'SLIDING_WINDOW' || effectivePlayMode === 'SEQ_RESUME') {
+      if (effectivePlayMode === 'SLIDING_WINDOW') {
         payload.cursorIndex = Math.max(0, (Number(d.cursorInput) || 1) - 1);
       }
       if (effectivePlayMode === 'SLIDING_WINDOW') {
-        payload.windowSize = Math.max(1, Number(d.windowSize) || 1);
-        payload.stepSize = Math.max(1, Number(d.stepSize) || 1);
+        payload.windowSize = Math.min(99, Math.max(1, Number(d.windowSize) || 1));
+        payload.stepSize = Math.min(99, Math.max(1, Number(d.stepSize) || 1));
         payload.windowAdvance = d.windowAdvance || 'DAILY';
-        payload.advanceEveryNDays = Math.max(1, Number(d.advanceEveryNDays) || 1);
+        payload.advanceEveryNDays = Math.min(99, Math.max(1, Number(d.advanceEveryNDays) || 1));
+        if (payload.windowAdvance === 'DAILY') {
+          payload.windowPlayedDays = Math.min(99, Math.max(0, Number(d.windowPlayedDays) || 0));
+        }
         payload.oldTrackRepeat = Math.min(10, Math.max(1, Number(d.oldTrackRepeat) || 1));
         payload.newTrackRepeat = Math.min(10, Math.max(1, Number(d.newTrackRepeat) || 1));
         if (payload.windowAdvance === 'BY_ROUNDS') {
@@ -3699,11 +3885,11 @@ function xuntingApp() {
         }
       }
       if (effectivePlayMode === 'EBBINGHAUS') {
-        payload.ebbinghausDayIndex = Math.max(0, (Number(d.dayInput) || 1) - 1);
-        mergedParams.dailyNew = Math.max(1, Number(d.ebDailyNewInput) || 1);
+        payload.ebbinghausDayIndex = Math.min(9998, Math.max(0, (Number(d.dayInput) || 1) - 1));
+        mergedParams.dailyNew = Math.min(99, Math.max(1, Number(d.ebDailyNewInput) || 1));
         mergedParams.intervals = this.parseIntervalsInput(d.ebIntervalsInput);
-        mergedParams.reviewRepeat = Math.max(1, Number(d.ebReviewRepeatInput) || 1);
-        mergedParams.newRepeat = Math.max(1, Number(d.ebNewRepeatInput) || 1);
+        mergedParams.reviewRepeat = Math.min(10, Math.max(1, Number(d.ebReviewRepeatInput) || 1));
+        mergedParams.newRepeat = Math.min(10, Math.max(1, Number(d.ebNewRepeatInput) || 1));
       }
       payload.modeParamsJson = JSON.stringify(mergedParams);
       const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
