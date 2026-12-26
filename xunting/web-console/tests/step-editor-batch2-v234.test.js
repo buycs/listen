@@ -49,6 +49,8 @@ assert.ok(!stepHtml.includes('i-check'), '角色药丸选中应去掉多余勾�
 assert.ok(!stepHtml.includes('播放预览'), '不应再单独渲染「播放预览」小标题行');
 assert.ok(!stepHtml.includes('step-preview-head'), '应清理独立的 .step-preview-head');
 assert.ok(stepHtml.includes('class="chips"') && stepHtml.includes('class="chip"'), '应使用原型流式轻药丸 .chips/.chip');
+assert.ok(!stepHtml.includes('stepEditPlanHint'), '1. 选择计划药丸下方不应渲染冗余计划摘要行');
+assert.ok(!stepHtml.includes('一起听时按设备实际时长'), '听众角色药丸下方不应渲染冗余说明文案');
 assert.ok(stepHtml.includes('step-add-plan-chip') && stepHtml.includes('新建计划'), '新增态计划药丸末尾应带轻量 + 新建计划药丸');
 assert.ok(stepHtml.includes('class="kv-row"') && stepHtml.includes('步骤倍速覆盖'), '应使用无框白底直排 .kv-row 与「步骤倍速覆盖」');
 assert.ok(stepHtml.includes('>取消<') && stepHtml.includes("'保存步骤'") && stepHtml.includes("'添加步骤'"), '底栏应为 Demo 等宽双按钮');
@@ -64,6 +66,10 @@ assert.ok(scopedCss.includes('border: 1px solid var(--line);') && scopedCss.incl
 assert.ok(scopedCss.includes('font-size: 13px;') && scopedCss.includes('color: var(--ink-2);'), '一级分区标题应为 13px 中深暖灰');
 assert.ok(scopedCss.includes('font-size: 15px;') && scopedCss.includes('color: var(--ink);'), '配置行名应为 15px 深黑加粗');
 assert.ok(!scopedCss.includes('border-top: 1px solid var(--line);'), '正文区不应残留多余横贯分隔线');
+assert.ok(/\.step-editor-sheet\s+\.chips\s*\{[^}]*gap:\s*7px;/.test(scopedCss), '.step-editor-sheet .chips 间距应收至 7px');
+assert.ok(/\.step-editor-sheet\s+\.chip\s*\{[^}]*padding:\s*0 11px;/.test(scopedCss), '.step-editor-sheet .chip 左右内边距应收至 11px');
+assert.ok(/\.step-editor-sheet\s+\.chip\s*\{[^}]*font-size:\s*13px;/.test(scopedCss), '.step-editor-sheet .chip 字号应调为 13px');
+assert.ok(/\.step-editor-sheet\s+\.chip\s*\{[^}]*white-space:\s*nowrap;/.test(scopedCss), '.step-editor-sheet .chip 应保持 white-space: nowrap');
 const selectors = [...scopedCss.matchAll(/([^{}]+)\{/g)]
   .map((m) => m[1].replace(/\/\*[\s\S]*?\*\//g, '').trim())
   .filter(Boolean);

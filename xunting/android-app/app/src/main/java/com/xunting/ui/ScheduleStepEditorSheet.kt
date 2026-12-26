@@ -332,12 +332,6 @@ internal fun StepParamsSheet(
                         }
                     }
                 }
-                Text(
-                    text = "一起听时按设备实际时长只计一次，分角色各自完整计入。",
-                    fontSize = 11.5.sp,
-                    color = extended.ink3,
-                    modifier = Modifier.padding(top = 8.dp)
-                )
             }
 
             // 2. 结束条件（互斥）（5 项流式全圆轻药丸，自然排成 4 + 1）

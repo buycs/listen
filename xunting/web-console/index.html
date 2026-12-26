@@ -1841,7 +1841,6 @@
           <button type="button" class="chip step-add-plan-chip" x-show="!stepEditDraft.id" @click="startNewPlanFromStepModal()"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>新建计划</button>
         </div>
         <div class="cap faint" style="margin-top:6px" x-show="scheduleState.plans.length === 0">还没有共享计划，请先新建书目后再添加。</div>
-        <div class="cap faint" style="margin-top:6px" x-show="stepEditDraft.planId" x-text="stepEditPlanHint()"></div>
 
         <template x-if="isMultiRoleEnabled()">
           <div>

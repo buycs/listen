@@ -2088,6 +2088,14 @@ svg.i.is-spinning { animation: lib-spin .8s linear infinite; }
 .step-editor-sheet .step-sec-label + .chips {
   margin-top: 10px;
 }
+.step-editor-sheet .chips {
+  gap: 7px;
+}
+.step-editor-sheet .chip {
+  padding: 0 11px;
+  font-size: 13px;
+  white-space: nowrap;
+}
 .step-editor-sheet .sh-b > .cap {
   margin-top: 8px !important;
 }
