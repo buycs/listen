@@ -7872,7 +7872,7 @@ onWheelScroll(e) {
           const b = res.byRole[rid];
           if (!b || typeof b !== 'object') return;
           const merged = this._normalizeRoleBundle(Object.assign({}, b, {
-            topTracks: sharedTopTracks,
+            topTracks: Array.isArray(b.topTracks) ? b.topTracks : sharedTopTracks,
             globalDailyTargetMinutes: sharedGlobalTarget,
             roles: sharedRoles,
             todayRoleMinutes: sharedTodayRoleMin,
@@ -7907,8 +7907,13 @@ onWheelScroll(e) {
       }
       this.ensureStatsRoleFilterValid();
       const currentFilter = String(this.statsRoleFilter || 'ALL');
+      let effectiveAppliedFilter = appliedFilter;
       if (currentFilter !== appliedFilter) {
-        this._statsAppliedFilter = currentFilter;
+        const cachedCurrent = this.statsByRole && this.statsByRole[currentFilter];
+        if (cachedCurrent) {
+          this._applyCachedRoleBundle(currentFilter, cachedCurrent);
+          effectiveAppliedFilter = currentFilter;
+        }
       }
       // 全局每日目标只取 globalDailyTargetMinutes（筛选 ALL 时也可回退 dailyTargetMinutes）
       const rawGlobal = Number(res.globalDailyTargetMinutes);
@@ -7919,7 +7924,7 @@ onWheelScroll(e) {
         this.setGlobalDailyTarget(rawFiltered);
       }
       // 缓存当前筛选口径的今日分钟数与目标，用于切换筛选时即时预显示
-      if (currentFilter === appliedFilter) {
+      if (currentFilter === effectiveAppliedFilter) {
         this._statsTodayMinutesCache = this._statsTodayMinutesCache || {};
         this._statsTodayMinutesCache[currentFilter] = this.statsTodayMinutesRaw();
         if (currentFilter !== 'ALL' && Number.isFinite(rawFiltered) && rawFiltered >= 5 && rawFiltered <= 600) {
@@ -8669,7 +8674,14 @@ onWheelScroll(e) {
       });
     },
 
+    _isStatsMatchingActiveRole() {
+      const activeFilter = String(this.statsRoleFilter || 'ALL');
+      if (!this._statsAppliedFilter) return true;
+      return String(this._statsAppliedFilter) === activeFilter;
+    },
+
     statsAlbums() {
+      if (!this._isStatsMatchingActiveRole()) return [];
       const nowMs = Date.now();
       const idleThresholdMs = 14 * 24 * 60 * 60 * 1000;
       return (this.stats.albums || []).map((album) => {
@@ -8684,6 +8696,22 @@ onWheelScroll(e) {
           statusBadge: mastered ? 'mastered' : (idle ? 'idle' : '')
         };
       });
+    },
+
+    statsTopTracks() {
+      if (!this._isStatsMatchingActiveRole()) return [];
+      const list = Array.isArray(this.stats && this.stats.topTracks) ? this.stats.topTracks : [];
+      return list.slice(0, 8);
+    },
+
+    statsAlbumsEmptyText() {
+      const role = this.activeStatsRole();
+      return role ? ('「' + (role.name || '当前角色') + '」暂无专辑听熟记录') : '暂无专辑/目录听熟数据';
+    },
+
+    statsTopTracksEmptyText() {
+      const role = this.activeStatsRole();
+      return role ? ('「' + (role.name || '当前角色') + '」暂无单曲听熟记录') : '还没有单曲听熟数据';
     },
 
     openStatsGoalEditor() {

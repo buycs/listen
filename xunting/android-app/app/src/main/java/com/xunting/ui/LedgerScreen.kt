@@ -88,6 +88,7 @@ fun LedgerScreen(
 ) {
     val settings by viewModel.settings.collectAsState()
     val stats by viewModel.ledgerStats.collectAsState()
+    val statsAppliedRoleFilter by viewModel.ledgerStatsRoleFilter.collectAsState()
     val loading by viewModel.ledgerLoading.collectAsState()
     val dayLogs by viewModel.ledgerDayLogs.collectAsState()
     val dayLogsLoading by viewModel.ledgerDayLogsLoading.collectAsState()
@@ -119,6 +120,7 @@ fun LedgerScreen(
     }
 
     val apiRoleFilter = if (roleFilter == ROLE_FILTER_ALL) null else roleFilter
+    val statsMatchesRole = stats != null && statsAppliedRoleFilter == apiRoleFilter
     val reloadStats: () -> Unit = {
         viewModel.loadLedgerStats(apiRoleFilter)
         selectedDate?.let { d -> viewModel.loadLedgerDayLogs(d, apiRoleFilter) }
@@ -166,12 +168,14 @@ fun LedgerScreen(
         ) {
             LedgerMainBody(
                 stats = stats,
+                statsMatchesRole = statsMatchesRole,
                 loading = loading,
                 dayLogs = dayLogs,
                 dayLogsLoading = dayLogsLoading,
                 roles = activeRoles,
                 multiRoleEnabled = multiRoleEnabled,
                 roleFilter = roleFilter,
+                activeRoleName = activeRoleObj?.name,
                 activeDailyTarget = activeDailyTarget,
                 periodIndex = periodIndex,
                 selectedDate = selectedDate,
@@ -262,12 +266,14 @@ fun LedgerScreen(
 @Composable
 private fun LedgerMainBody(
     stats: StatsResponseDto?,
+    statsMatchesRole: Boolean,
     loading: Boolean,
     dayLogs: List<PlayRecordDto>,
     dayLogsLoading: Boolean,
     roles: List<ChildRole>,
     multiRoleEnabled: Boolean,
     roleFilter: String,
+    activeRoleName: String?,
     activeDailyTarget: Int,
     periodIndex: Int,
     selectedDate: String?,
@@ -397,8 +403,9 @@ private fun LedgerMainBody(
                 LedgerMasteryRankCard(
                     rankMode = rankMode,
                     onSelectRankMode = onSelectRankMode,
-                    albums = s.albums,
-                    topTracks = s.topTracks
+                    albums = if (statsMatchesRole) s.albums else emptyList(),
+                    topTracks = if (statsMatchesRole) s.topTracks else emptyList(),
+                    activeRoleName = activeRoleName
                 )
             }
         }

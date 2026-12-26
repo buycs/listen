@@ -1253,19 +1253,19 @@
                 <div class="bar"><i :style="'width:' + album.percent + '%'"></i></div>
               </div>
             </template>
-            <div class="row" x-show="statsAlbums().length === 0"><div class="r-s">暂无专辑/目录听熟数据</div></div>
+            <div class="row" x-show="statsAlbums().length === 0"><div class="r-s" x-text="statsAlbumsEmptyText()"></div></div>
           </div>
         </template>
         <template x-if="statsRankMode === 'track'">
           <div>
-            <template x-for="(tr, i) in stats.topTracks.slice(0, 8)" :key="'tt_' + tr.trackId">
+            <template x-for="(tr, i) in statsTopTracks()" :key="'tt_' + tr.trackId">
               <div class="row">
                 <span class="cap faint num" style="width:18px" x-text="(i + 1) + '.'"></span>
                 <div class="r-main"><div class="r-t ellipsis" x-text="tr.title"></div></div>
                 <span class="tag ok num" x-text="tr.playCount + ' 遍'"></span>
               </div>
             </template>
-            <div class="row" x-show="!stats.topTracks || stats.topTracks.length === 0"><div class="r-s">还没有听熟数据</div></div>
+            <div class="row" x-show="statsTopTracks().length === 0"><div class="r-s" x-text="statsTopTracksEmptyText()"></div></div>
           </div>
         </template>
       </div>

@@ -108,6 +108,7 @@ object StatsAggregator {
             folderById = folderById,
             slotById = slotById,
             categoryOf = ::categoryOf,
+            useLogPlayCounts = normalizedFilter != null,
             scheduleControl = scheduleControl,
             modeWeekdayConfigs = modeWeekdayConfigs,
             activeStepSlotIds = activeStepSlotIds
@@ -155,6 +156,7 @@ object StatsAggregator {
                     folderById = folderById,
                     slotById = slotById,
                     categoryOf = ::categoryOf,
+                    useLogPlayCounts = true,
                     scheduleControl = scheduleControl,
                     modeWeekdayConfigs = modeWeekdayConfigs,
                     activeStepSlotIds = activeStepSlotIds
@@ -165,20 +167,13 @@ object StatsAggregator {
             null
         }
 
-        val topTracks = tracks.asSequence()
-            .filter { it.playCount > 0 }
-            .sortedByDescending { it.playCount }
-            .take(TOP_TRACK_LIMIT)
-            .map { TopTrackDto(it.id, it.title, it.playCount) }
-            .toList()
-
         return StatsResponseDto(
             todayMinutes = primaryBundle.todayMinutes,
             weekMinutes = primaryBundle.weekMinutes,
             totalMinutes = primaryBundle.totalMinutes,
             todayBySubject = primaryBundle.todayBySubject,
             weekBySubject = primaryBundle.weekBySubject,
-            topTracks = topTracks,
+            topTracks = primaryBundle.topTracks,
             daily = primaryBundle.daily,
             monthly = primaryBundle.monthly,
             todayStats = primaryBundle.todayStats,
@@ -215,6 +210,7 @@ object StatsAggregator {
         folderById: Map<Long, FolderEntity>,
         slotById: Map<Long, ScheduleSlotEntity>,
         categoryOf: (PlayLogEntity) -> String,
+        useLogPlayCounts: Boolean = false,
         scheduleControl: com.xunting.domain.schedule.ScheduleControlState? = null,
         modeWeekdayConfigs: Map<com.xunting.data.db.ScheduleMode, Int>? = null,
         activeStepSlotIds: Set<Long>? = null
@@ -240,9 +236,34 @@ object StatsAggregator {
             )
         }
 
+        val completedCountByTrackId = HashMap<Long, Int>()
+        val lastPlayedByTrackId = HashMap<Long, Long>()
+        for (log in filteredLogs) {
+            val prev = lastPlayedByTrackId[log.trackId]
+            if (prev == null || log.playedAt > prev) {
+                lastPlayedByTrackId[log.trackId] = log.playedAt
+            }
+            if (useLogPlayCounts && log.completed == 1) {
+                completedCountByTrackId[log.trackId] = (completedCountByTrackId[log.trackId] ?: 0) + 1
+            }
+        }
+
         val daily = buildDaily(filteredLogs, today, zone, DAILY_WINDOW_DAYS, categoryOf)
         val monthly = buildMonthly(filteredLogs, today, zone, MONTHLY_WINDOW_MONTHS)
-        val albums = buildAlbums(filteredLogs, tracks, trackById, folderById)
+        val albums = buildAlbums(
+            logs = filteredLogs,
+            tracks = tracks,
+            trackById = trackById,
+            folderById = folderById,
+            useLogPlayCounts = useLogPlayCounts,
+            completedCountByTrackId = completedCountByTrackId
+        )
+        val topTracks = buildTopTracks(
+            tracks = tracks,
+            useLogPlayCounts = useLogPlayCounts,
+            completedCountByTrackId = completedCountByTrackId,
+            lastPlayedByTrackId = lastPlayedByTrackId
+        )
         val todayLogs = filteredLogs.filter { it.playedAt in todayStart until tomorrowStart }
         val todayRecords = buildRecordsForLogs(todayLogs, trackById, folderById, slotById, categoryOf)
         val todayAlbums = buildTodayAlbums(todayLogs, trackById, folderById, categoryOf)
@@ -273,6 +294,7 @@ object StatsAggregator {
             monthStats = periodStats(monthStart, tomorrowStart),
             allStats = periodStats(Long.MIN_VALUE),
             albums = albums,
+            topTracks = topTracks,
             dailyTargetMinutes = dailyTargetMinutes
         )
     }
@@ -702,7 +724,9 @@ object StatsAggregator {
         logs: List<PlayLogEntity>,
         tracks: List<TrackEntity>,
         trackById: Map<Long, TrackEntity>,
-        folderById: Map<Long, FolderEntity>
+        folderById: Map<Long, FolderEntity>,
+        useLogPlayCounts: Boolean = false,
+        completedCountByTrackId: Map<Long, Int> = emptyMap()
     ): List<AlbumStatDto> {
         val lastPlayedByFolder = HashMap<Long, Long>()
         for (log in logs) {
@@ -712,13 +736,16 @@ object StatsAggregator {
                 lastPlayedByFolder[folderId] = log.playedAt
             }
         }
+        fun playCountOf(track: TrackEntity): Int =
+            if (useLogPlayCounts) (completedCountByTrackId[track.id] ?: 0) else track.playCount
+
         return tracks.groupBy { it.folderId }
             .mapNotNull { (folderId, folderTracks) ->
                 val folder = folderById[folderId] ?: return@mapNotNull null
                 val trackCount = folderTracks.size
-                val totalPlays = folderTracks.sumOf { it.playCount }
+                val totalPlays = folderTracks.sumOf { playCountOf(it) }
                 if (trackCount <= 0 || totalPlays <= 0) return@mapNotNull null
-                val listenedCount = folderTracks.count { it.playCount > 0 }
+                val listenedCount = folderTracks.count { playCountOf(it) > 0 }
                 AlbumStatDto(
                     folderId = folder.id,
                     name = folder.name.ifBlank { folder.relativePath.substringAfterLast('/') },
@@ -730,7 +757,34 @@ object StatsAggregator {
                     lastPlayedAt = lastPlayedByFolder[folderId]
                 )
             }
-            .sortedByDescending { it.avgPlays }
+            .sortedWith(
+                compareByDescending<AlbumStatDto> { it.avgPlays }
+                    .thenByDescending { it.totalPlays }
+                    .thenByDescending { it.lastPlayedAt ?: 0L }
+                    .thenBy { it.folderId }
+            )
             .take(ALBUM_LIMIT)
+    }
+
+    private fun buildTopTracks(
+        tracks: List<TrackEntity>,
+        useLogPlayCounts: Boolean,
+        completedCountByTrackId: Map<Long, Int>,
+        lastPlayedByTrackId: Map<Long, Long>
+    ): List<TopTrackDto> {
+        return tracks.asSequence()
+            .map { track ->
+                val count = if (useLogPlayCounts) (completedCountByTrackId[track.id] ?: 0) else track.playCount
+                track to count
+            }
+            .filter { it.second > 0 }
+            .sortedWith(
+                compareByDescending<Pair<TrackEntity, Int>> { it.second }
+                    .thenByDescending { lastPlayedByTrackId[it.first.id] ?: 0L }
+                    .thenBy { it.first.id }
+            )
+            .take(TOP_TRACK_LIMIT)
+            .map { (track, count) -> TopTrackDto(track.id, track.title, count) }
+            .toList()
     }
 }

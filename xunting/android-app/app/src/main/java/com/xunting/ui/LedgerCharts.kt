@@ -1247,7 +1247,8 @@ internal fun LedgerMasteryRankCard(
     rankMode: Int,
     onSelectRankMode: (Int) -> Unit,
     albums: List<AlbumStatDto>,
-    topTracks: List<TopTrackDto>
+    topTracks: List<TopTrackDto>,
+    activeRoleName: String? = null
 ) {
     val colors = MaterialTheme.colorScheme
     val extended = LocalHearthColors.current
@@ -1272,7 +1273,7 @@ internal fun LedgerMasteryRankCard(
             if (rankMode == 0) {
                 if (albums.isEmpty()) {
                     Text(
-                        text = "暂无专辑/目录听熟数据",
+                        text = if (!activeRoleName.isNullOrBlank()) "「${activeRoleName}」暂无专辑听熟记录" else "暂无专辑/目录听熟数据",
                         fontSize = 12.5.sp,
                         color = extended.ink3,
                         modifier = Modifier.padding(horizontal = 15.dp, vertical = 14.dp)
@@ -1341,7 +1342,7 @@ internal fun LedgerMasteryRankCard(
                 val visibleTracks = topTracks.take(8)
                 if (visibleTracks.isEmpty()) {
                     Text(
-                        text = "还没有单曲听熟数据",
+                        text = if (!activeRoleName.isNullOrBlank()) "「${activeRoleName}」暂无单曲听熟记录" else "还没有单曲听熟数据",
                         fontSize = 12.5.sp,
                         color = extended.ink3,
                         modifier = Modifier.padding(horizontal = 15.dp, vertical = 14.dp)

@@ -205,6 +205,7 @@ data class RoleStatsBundleDto(
     val monthStats: PeriodStatsDto? = null,
     val allStats: PeriodStatsDto? = null,
     val albums: List<AlbumStatDto> = emptyList(),
+    val topTracks: List<TopTrackDto> = emptyList(),
     val dailyTargetMinutes: Int = XuntingPreferences.DEFAULT_DAILY_TARGET_MINUTES
 )
 

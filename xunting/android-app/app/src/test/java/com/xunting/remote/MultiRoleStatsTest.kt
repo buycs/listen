@@ -527,4 +527,141 @@ class MultiRoleStatsTest {
         )
         assertEquals("单孩场景不附带 byRole", null, singleChild.byRole)
     }
+
+    @Test
+    fun `mastery ranking follows role filter with shared listening and completed counts`() {
+        val threeRoles = listOf(
+            ChildRole(id = "r_1", name = "大宝", colorHex = "#4E8A6E", dailyTargetMinutes = 120),
+            ChildRole(id = "r_2", name = "二宝", colorHex = "#5B7FA6", dailyTargetMinutes = 90),
+            ChildRole(id = "r_3", name = "三宝", colorHex = "#C2845A", dailyTargetMinutes = 60)
+        )
+        val masteryTracks = listOf(
+            TrackEntity(id = 1, folderId = 10, title = "英语第一课", fileName = "01.mp3", playCount = 3),
+            TrackEntity(id = 2, folderId = 10, title = "英语第二课", fileName = "02.mp3", playCount = 2),
+            TrackEntity(id = 3, folderId = 20, title = "语文古诗", fileName = "03.mp3", playCount = 1),
+            TrackEntity(id = 4, folderId = 30, title = "科学百科", fileName = "04.mp3", playCount = 1)
+        )
+        val masteryFolders = listOf(
+            FolderEntity(id = 10, name = "英语", relativePath = "baidu/英语"),
+            FolderEntity(id = 20, name = "语文", relativePath = "baidu/语文"),
+            FolderEntity(id = 30, name = "科学", relativePath = "baidu/科学")
+        )
+        val masteryLogs = listOf(
+            // 一起听（r_1 + r_2）已完播：双方各计 1 遍
+            PlayLogEntity(
+                id = 1, trackId = 1, rootFolderName = "baidu",
+                playedAt = epoch(today, 8), effectiveDurationSec = 600, completed = 1,
+                roleIdsJson = """["r_1","r_2"]"""
+            ),
+            // r_1 独听已完播：仅计入 r_1
+            PlayLogEntity(
+                id = 2, trackId = 1, rootFolderName = "baidu",
+                playedAt = epoch(today, 9), effectiveDurationSec = 600, completed = 1,
+                roleIdsJson = """["r_1"]"""
+            ),
+            // r_2 独听未完播（completed=0）：不计听熟遍数，仅更新 lastPlayedAt
+            PlayLogEntity(
+                id = 3, trackId = 2, rootFolderName = "baidu",
+                playedAt = epoch(today, 10), effectiveDurationSec = 300, completed = 0,
+                roleIdsJson = """["r_2"]"""
+            ),
+            // r_2 独听已完播：仅计入 r_2
+            PlayLogEntity(
+                id = 4, trackId = 3, rootFolderName = "baidu",
+                playedAt = epoch(today, 11), effectiveDurationSec = 420, completed = 1,
+                roleIdsJson = """["r_2"]"""
+            ),
+            // 未分配角色已完播：仅计入 UNASSIGNED
+            PlayLogEntity(
+                id = 5, trackId = 4, rootFolderName = "baidu",
+                playedAt = epoch(today, 12), effectiveDurationSec = 300, completed = 1,
+                roleIdsJson = "[]"
+            ),
+            // 已删除角色 ID 已完播：计入 UNASSIGNED
+            PlayLogEntity(
+                id = 6, trackId = 2, rootFolderName = "baidu",
+                playedAt = epoch(today, 13), effectiveDurationSec = 300, completed = 1,
+                roleIdsJson = """["r_deleted"]"""
+            )
+        )
+
+        // ALL 维持按全局 tracks.playCount 聚合，多角色共听不翻倍
+        val all = StatsAggregator.compute(
+            logs = masteryLogs, tracks = masteryTracks, folders = masteryFolders,
+            now = now, zone = zone, roleFilter = "ALL", roles = threeRoles
+        )
+        assertEquals(listOf(3, 2, 1, 1), all.topTracks.map { it.playCount })
+        assertEquals(5, all.albums.first { it.folderId == 10L }.totalPlays)
+
+        // 大宝 r_1：仅英语第一课 2 遍（一起听 1 + 独听 1）
+        val r1 = StatsAggregator.compute(
+            logs = masteryLogs, tracks = masteryTracks, folders = masteryFolders,
+            now = now, zone = zone, roleFilter = "r_1", roles = threeRoles
+        )
+        assertEquals(listOf(TopTrackDto(1L, "英语第一课", 2)), r1.topTracks)
+        assertEquals(1, r1.albums.size)
+        val r1English = r1.albums.single()
+        assertEquals(10L, r1English.folderId)
+        assertEquals(2, r1English.totalPlays)
+        assertEquals(1, r1English.listenedCount)
+        assertEquals(1.0f, r1English.avgPlays, 0.001f)
+        assertEquals(epoch(today, 9), r1English.lastPlayedAt)
+
+        // 二宝 r_2：英语第一课 1 遍（一起听）+ 语文古诗 1 遍（独听）；英语第二课 completed=0 不计入
+        val r2 = StatsAggregator.compute(
+            logs = masteryLogs, tracks = masteryTracks, folders = masteryFolders,
+            now = now, zone = zone, roleFilter = "r_2", roles = threeRoles
+        )
+        assertEquals(
+            listOf(
+                TopTrackDto(3L, "语文古诗", 1),
+                TopTrackDto(1L, "英语第一课", 1)
+            ),
+            r2.topTracks
+        )
+        assertEquals(listOf(20L, 10L), r2.albums.map { it.folderId })
+        val r2English = r2.albums.first { it.folderId == 10L }
+        assertEquals(1, r2English.totalPlays)
+        assertEquals(1, r2English.listenedCount)
+        assertEquals(0.5f, r2English.avgPlays, 0.001f)
+        assertEquals(epoch(today, 10), r2English.lastPlayedAt)
+
+        // 三宝 r_3：无任何记录，必须返回空列表
+        val r3 = StatsAggregator.compute(
+            logs = masteryLogs, tracks = masteryTracks, folders = masteryFolders,
+            now = now, zone = zone, roleFilter = "r_3", roles = threeRoles
+        )
+        assertTrue(r3.albums.isEmpty())
+        assertTrue(r3.topTracks.isEmpty())
+
+        // UNASSIGNED：科学百科 1 遍 + 英语第二课 1 遍
+        val unassigned = StatsAggregator.compute(
+            logs = masteryLogs, tracks = masteryTracks, folders = masteryFolders,
+            now = now, zone = zone, roleFilter = "UNASSIGNED", roles = threeRoles
+        )
+        assertEquals(
+            listOf(
+                TopTrackDto(2L, "英语第二课", 1),
+                TopTrackDto(4L, "科学百科", 1)
+            ),
+            unassigned.topTracks
+        )
+        assertEquals(setOf(30L, 10L), unassigned.albums.map { it.folderId }.toSet())
+
+        // byRole 中的 albums / topTracks 与单独查角色 100% 一致
+        val byRole = all.byRole!!
+        assertEquals(3, byRole.size)
+        for ((role, expected) in listOf(threeRoles[0] to r1, threeRoles[1] to r2, threeRoles[2] to r3)) {
+            assertEquals(expected.albums, byRole[role.id]!!.albums)
+            assertEquals(expected.topTracks, byRole[role.id]!!.topTracks)
+        }
+
+        // JSON 兼容：RoleStatsBundleDto 序列化含 topTracks，旧 JSON 缺省 topTracks 可反序列化为空列表
+        val json = Json { encodeDefaults = true; ignoreUnknownKeys = true }
+        val encodedBundle = json.encodeToString(byRole["r_1"]!!)
+        assertTrue(encodedBundle.contains("\"topTracks\""))
+        val legacyBundleJson = """{"todayMinutes":5,"weekMinutes":5,"totalMinutes":5,"todayBySubject":[],"weekBySubject":[]}"""
+        val decodedLegacy = json.decodeFromString(RoleStatsBundleDto.serializer(), legacyBundleJson)
+        assertTrue(decodedLegacy.topTracks.isEmpty())
+    }
 }

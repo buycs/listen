@@ -320,12 +320,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // 本地熏听账本二级页只读状态（复用 RemoteCommandRouter 聚合口，不改 Room Schema v15）
     private val _ledgerStats = MutableStateFlow<StatsResponseDto?>(null)
     val ledgerStats: StateFlow<StatsResponseDto?> = _ledgerStats.asStateFlow()
+    private val _ledgerStatsRoleFilter = MutableStateFlow<String?>(null)
+    val ledgerStatsRoleFilter: StateFlow<String?> = _ledgerStatsRoleFilter.asStateFlow()
     private val _ledgerLoading = MutableStateFlow(false)
     val ledgerLoading: StateFlow<Boolean> = _ledgerLoading.asStateFlow()
     private val _ledgerDayLogs = MutableStateFlow<List<PlayRecordDto>>(emptyList())
     val ledgerDayLogs: StateFlow<List<PlayRecordDto>> = _ledgerDayLogs.asStateFlow()
     private val _ledgerDayLogsLoading = MutableStateFlow(false)
     val ledgerDayLogsLoading: StateFlow<Boolean> = _ledgerDayLogsLoading.asStateFlow()
+    private var ledgerStatsJob: Job? = null
+    private var ledgerDayLogsJob: Job? = null
 
     // 首次全新安装且关键权限缺失时弹出一次的轻量权限向导（可选择跳过，不强锁）
     private val _permissionWizardVisible = MutableStateFlow(false)
@@ -628,33 +632,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ==================== 本地熏听账本桥接（批次 3 二级页复用） ====================
 
     fun loadLedgerStats(roleFilter: String? = null) {
-        viewModelScope.launch(Dispatchers.IO) {
+        val normalized = roleFilter?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals(ChildRolePolicy.ALL_FILTER, ignoreCase = true) }
+        ledgerStatsJob?.cancel()
+        val job = viewModelScope.launch(Dispatchers.IO) {
             _ledgerLoading.value = true
             try {
-                _ledgerStats.value = app.commandRouter.computeStatsForApi(roleFilter)
+                val stats = app.commandRouter.computeStatsForApi(normalized)
+                _ledgerStats.value = stats
+                _ledgerStatsRoleFilter.value = normalized
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 _toastMessage.value = "加载账本失败：${t.message ?: "请稍后重试"}"
             } finally {
-                _ledgerLoading.value = false
+                if (coroutineContext[Job] === ledgerStatsJob) {
+                    _ledgerLoading.value = false
+                }
             }
         }
+        ledgerStatsJob = job
     }
 
     fun loadLedgerDayLogs(dateStr: String, roleFilter: String? = null) {
-        viewModelScope.launch(Dispatchers.IO) {
+        val normalized = roleFilter?.trim()
+            ?.takeIf { it.isNotEmpty() && !it.equals(ChildRolePolicy.ALL_FILTER, ignoreCase = true) }
+        ledgerDayLogsJob?.cancel()
+        val job = viewModelScope.launch(Dispatchers.IO) {
             _ledgerDayLogsLoading.value = true
             try {
-                _ledgerDayLogs.value = app.commandRouter.computeDayLogsForApi(dateStr, roleFilter)
+                _ledgerDayLogs.value = app.commandRouter.computeDayLogsForApi(dateStr, normalized)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
                 _toastMessage.value = "加载当日明细失败：${t.message ?: "请稍后重试"}"
             } finally {
-                _ledgerDayLogsLoading.value = false
+                if (coroutineContext[Job] === ledgerDayLogsJob) {
+                    _ledgerDayLogsLoading.value = false
+                }
             }
         }
+        ledgerDayLogsJob = job
     }
 
     /** 与 RemoteCommandRouter UPDATE_PLAY_LOG_ROLES 严格同口径 */
