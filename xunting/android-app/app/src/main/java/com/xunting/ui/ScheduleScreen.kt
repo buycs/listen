@@ -525,9 +525,6 @@ fun ScheduleScreen(
             changeSourcePlanId = null
             newPlanSlotId = null
         },
-        onPlanEditSelected = { planId ->
-            editingPlanId = planId
-        },
         duplicatePlanCandidate = duplicatePlanCandidate,
         onDuplicatePlanCandidateChange = { duplicatePlanCandidate = it },
         editingStep = editingStep,
@@ -823,7 +820,6 @@ private fun ScheduleOverlayEditors(
     changeSourcePlanId: Long?,
     newPlanSlotId: Long?,
     onClearPickers: () -> Unit,
-    onPlanEditSelected: (Long) -> Unit,
     duplicatePlanCandidate: DuplicatePlanCandidate?,
     onDuplicatePlanCandidateChange: (DuplicatePlanCandidate?) -> Unit,
     editingStep: ScheduleStepEntity?,
@@ -938,12 +934,13 @@ private fun ScheduleOverlayEditors(
                         }
                     }
                     targetChangePlanId != null -> {
+                        // 等待 IO 落库并把重置后的计划写入 UI 状态后再由 pendingPlanEdit 自动打开编辑弹层
                         viewModel.changePlanSource(
                             targetChangePlanId,
                             folder.relativePath,
-                            LibrarySource.normalize(folder.source)
+                            LibrarySource.normalize(folder.source),
+                            openEditorAfterSave = true
                         )
-                        onPlanEditSelected(targetChangePlanId)
                     }
                     else -> viewModel.createPlanFromFolder(folder)
                 }
@@ -971,8 +968,12 @@ private fun ScheduleOverlayEditors(
                         }
                     }
                     targetChangePlanId != null -> {
-                        viewModel.changePlanSourceFromCloud(targetChangePlanId, path)
-                        onPlanEditSelected(targetChangePlanId)
+                        // 等待网盘同步与落库完成后再由 pendingPlanEdit 自动打开编辑弹层
+                        viewModel.changePlanSourceFromCloud(
+                            targetChangePlanId,
+                            path,
+                            openEditorAfterSave = true
+                        )
                     }
                     else -> viewModel.createPlanFromCloudFolder(path, name)
                 }

@@ -3062,7 +3062,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun changePlanSource(planId: Long, sourceUri: String, source: String? = null) {
+    fun changePlanSource(
+        planId: Long,
+        sourceUri: String,
+        source: String? = null,
+        openEditorAfterSave: Boolean = false
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
             val resolvedSource = source ?: run {
                 val rel = sourceUri.trim('/')
@@ -3083,9 +3088,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _toastMessage.value = "目录不存在或计划已删除"
                 return@launch
             }
+            // 先把已重置进度与新来源的 saved 写入 UI 状态，再触发编辑弹层，防止带着旧 cursorIndex 打开回写
             _scheduleUi.value = _scheduleUi.value.copy(
                 plans = _scheduleUi.value.plans.map { if (it.id == saved.id) saved else it }
             )
+            if (openEditorAfterSave) {
+                _pendingPlanEdit.value = saved.id
+            }
             app.slotScheduler.scheduleNext()
             precachePlanAsync(planId)
             app.notifyRemoteChannels(pushSchedules = true)
@@ -3094,7 +3103,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun changePlanSourceFromCloud(planId: Long, remotePath: String) {
+    fun changePlanSourceFromCloud(
+        planId: Long,
+        remotePath: String,
+        openEditorAfterSave: Boolean = false
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
             val source = app.webDavClient.getDefaultSource()
             if (source == null) {
@@ -3108,7 +3121,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _toastMessage.value = "该网盘目录下没有可用音频"
                     return@launch
                 }
-                changePlanSource(planId, folder.relativePath, com.xunting.data.model.LibrarySource.NETDISK)
+                changePlanSource(
+                    planId,
+                    folder.relativePath,
+                    com.xunting.data.model.LibrarySource.NETDISK,
+                    openEditorAfterSave = openEditorAfterSave
+                )
             }.onFailure {
                 _toastMessage.value = "网盘同步失败：${it.message ?: "网络异常"}"
             }

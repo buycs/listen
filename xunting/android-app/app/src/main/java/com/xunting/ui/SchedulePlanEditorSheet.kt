@@ -292,6 +292,22 @@ internal fun buildUpdatedPlanFromEditor(
     )
 }
 
+/** 计划编辑表单版本键：除计划 ID 与时间戳外，显式纳入来源与目录以防同时间戳换源漏重置 */
+internal data class PlanEditorVersionKey(
+    val planId: Long,
+    val sourceUri: String,
+    val source: String,
+    val updatedAt: Long
+)
+
+internal fun planEditorVersionKey(plan: ListeningPlanEntity): PlanEditorVersionKey =
+    PlanEditorVersionKey(
+        planId = plan.id,
+        sourceUri = plan.sourceUri,
+        source = plan.source,
+        updatedAt = plan.updatedAt
+    )
+
 /** 轻浮层详情类型 */
 private enum class PlanDetailKind {
     SOURCE,
@@ -312,7 +328,7 @@ internal fun PlanEditorSheet(
     onDismiss: () -> Unit,
     onSave: (ListeningPlanEntity) -> Unit
 ) {
-    val versionKey = plan.id to plan.updatedAt
+    val versionKey = planEditorVersionKey(plan)
     var name by remember(versionKey) { mutableStateOf(plan.name) }
     var targetType by remember(versionKey) { mutableStateOf(plan.targetType) }
     var prevTargetBeforePicker by remember(versionKey) { mutableStateOf(plan.targetType) }
@@ -323,7 +339,7 @@ internal fun PlanEditorSheet(
     }
     var tracks by remember { mutableStateOf<List<PlanTrackItem>>(emptyList()) }
     var showTrackPicker by remember { mutableStateOf(false) }
-    LaunchedEffect(plan.id) {
+    LaunchedEffect(plan.id, plan.sourceUri, plan.source) {
         tracks = loadTracks(plan.id)
         if (rangeEnd.isBlank() || rangeEnd.toIntOrNull() == 0) {
             rangeEnd = tracks.size.coerceAtLeast(1).toString()

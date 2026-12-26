@@ -1380,7 +1380,7 @@ private fun PlayingWaveIndicator(
     }
 }
 
-/** 音量轻白甲板（对齐 Web .vol-deck：12/10/8dp 内边距，响度均衡 26dp 与左侧严格中线对齐） */
+/** 音量轻白甲板（对齐 Web .vol-deck：12/10/8dp 内边距，音量自动平衡 26dp 与左侧严格中线对齐） */
 @Composable
 private fun HomeVolumeDeckCard(
     currentVolumePercent: Int,
@@ -1418,7 +1418,7 @@ private fun HomeVolumeDeckCard(
                     softWrap = false
                 )
                 HearthChip(
-                    text = "响度均衡 · ${if (loudnessNormEnabled) "开" else "关"}",
+                    text = "音量自动平衡 · ${if (loudnessNormEnabled) "开" else "关"}",
                     icon = HearthIcons.Wave,
                     tone = if (loudnessNormEnabled) {
                         HearthChipTone.AccentSoft
@@ -2271,7 +2271,7 @@ private fun HearthSecondaryButton(
  * - 小标题 + 居中 40sp 大号 tnum 读数
  * - 三颗等宽饱满胶囊（-0.05 / 1.0x 原速 / +0.05）
  * - 空心圆环倍速滑条 + 7 刻度尺
- * - 音量与输出分组卡（实时响度均衡 HearthSwitch + 当前音频输出真实设备名与百分比）
+ * - 音量与输出分组卡（音量自动平衡 HearthSwitch + 当前音频输出真实设备名与百分比）
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -2411,7 +2411,7 @@ private fun SoundAndSpeedSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "实时响度均衡",
+                            text = "音量自动平衡",
                             fontSize = 15.sp,
                             lineHeight = 20.sp,
                             fontWeight = FontWeight.Medium,

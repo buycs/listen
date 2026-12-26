@@ -33,7 +33,7 @@ function xuntingApp() {
 
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v236',
+    webShellVersion: 'v237',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');
@@ -2664,9 +2664,12 @@ function xuntingApp() {
         p.ebIntervalsInput = (mp.intervals || []).join(', ');
         p.ebReviewRepeatInput = String(mp.reviewRepeat);
         p.ebNewRepeatInput = String(mp.newRepeat == null ? 1 : mp.newRepeat);
-        // 正在输入的当前计划：保留未提交的输入草稿，仅更新底层其他字段
+        // 正在输入的当前计划：仅在目录与来源均未变更时保留未提交草稿；换目录后强制使用服务端最新重置游标
         const old = oldPlans.get(Number(p.id));
-        if (Number(p.id) === activePlanId && old) {
+        const sameSource = !!old &&
+          String(old.sourceUri || '') === String(p.sourceUri || '') &&
+          String(old.source || '') === String(p.source || '');
+        if (Number(p.id) === activePlanId && sameSource) {
           p.cursorInput = old.cursorInput;
           p.dayInput = old.dayInput;
           p.ebDailyNewInput = old.ebDailyNewInput;

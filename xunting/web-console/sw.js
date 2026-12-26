@@ -3,17 +3,17 @@
  * - 仅在 https: 或 localhost 环境注册，局域网 HTTP 环境不注册
  * - 显式绕过 /cdn-cgi/trace 与 /api/ 请求，确保同网检测与接口永远走真实网络
  */
-const CACHE_NAME = 'xunting-shell-v236';
+const CACHE_NAME = 'xunting-shell-v237';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './icon.svg',
-  './css/style.css?v=236',
-  './js/crypto.js?v=236',
-  './js/transport.js?v=236',
-  './js/qr-decoder.js?v=236',
-  './js/app.js?v=236',
+  './css/style.css?v=237',
+  './js/crypto.js?v=237',
+  './js/transport.js?v=237',
+  './js/qr-decoder.js?v=237',
+  './js/app.js?v=237',
   './js/vendor/mqtt.min.js',
   './js/vendor/jsQR.js',
   './js/vendor/alpine.min.js'

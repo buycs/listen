@@ -365,4 +365,20 @@ class SchedulePlanEditorHelperTest {
         assertEquals(4, icons.toSet().size)
         assertTrue(icons.none { it == HearthIcons.Book })
     }
+
+    @Test
+    fun `换目录或来源即使 id 与 updatedAt 不变也生成不同 versionKey`() {
+        val original = basePlan().copy(
+            sourceUri = "english/oxford-3",
+            source = "LOCAL",
+            updatedAt = 123456L
+        )
+        val samePlan = original.copy()
+        val uriChanged = original.copy(sourceUri = "english/oxford-4")
+        val sourceChanged = original.copy(source = "NETDISK")
+
+        assertEquals(planEditorVersionKey(original), planEditorVersionKey(samePlan))
+        assertFalse(planEditorVersionKey(original) == planEditorVersionKey(uriChanged))
+        assertFalse(planEditorVersionKey(original) == planEditorVersionKey(sourceChanged))
+    }
 }

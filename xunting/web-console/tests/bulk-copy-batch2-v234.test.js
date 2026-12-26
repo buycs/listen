@@ -18,7 +18,7 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 版本锁定 v234
-assert.ok(html.includes('js/app.js?v=236') && sw.includes('xunting-shell-v236') && js.includes("webShellVersion: 'v236'"));
+assert.ok(html.includes('js/app.js?v=237') && sw.includes('xunting-shell-v237') && js.includes("webShellVersion: 'v237'"));
 
 // 2. 单时段复制弹层（原样保留）
 const singleStart = html.indexOf('<!-- 复制单时段到 -->');
