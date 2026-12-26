@@ -328,6 +328,63 @@ class PlanSourceChangeResetTest {
         )
     }
 
+    @Test
+    fun `EbbinghausAdvanceCommitter rejects stale snapshot after reset or cursor edit on same source`() {
+        val basePlan = richPlan(
+            sourceUri = "English/BookA",
+            source = LibrarySource.LOCAL,
+            cursorIndex = 25,
+            ebbinghausDayIndex = 4,
+            lastPlayedDate = "2026-12-23"
+        ).copy(playMode = PlaybackMode.EBBINGHAUS)
+        val fp = EbbinghausCommitPolicy.computeConfigFingerprint(basePlan)
+        val pending = PendingEbbinghausAdvance(
+            planId = 10L,
+            targetCursorIndex = 26,
+            targetDayIndex = 5,
+            targetLastAdvanceDate = "2026-12-24",
+            targetHistoryJson = """{"1":"4","2":"5"}""",
+            compiledTodayIso = "2026-12-24",
+            sourceUri = "English/BookA",
+            source = LibrarySource.LOCAL,
+            configFingerprint = fp,
+            baseDayIndex = 4,
+            baseCursorIndex = 25,
+            baseLastAdvanceDate = "2026-12-23",
+            baseHasHistory = true
+        )
+        // 同源但已重置 -> 拦截
+        assertFalse(
+            EbbinghausAdvanceCommitter.shouldCommit(
+                dbPlanLastPlayedDate = null,
+                dbStateLastAdvanceDate = null,
+                dbDayIndex = 0,
+                dbHasHistory = false,
+                pending = pending,
+                dbPlanSourceUri = "English/BookA",
+                dbPlanSource = LibrarySource.LOCAL,
+                dbPlanPlayMode = PlaybackMode.EBBINGHAUS,
+                dbConfigFingerprint = fp,
+                dbCursorIndex = 0
+            )
+        )
+        // 同源仅游标变更 -> 拦截
+        assertFalse(
+            EbbinghausAdvanceCommitter.shouldCommit(
+                dbPlanLastPlayedDate = "2026-12-23",
+                dbStateLastAdvanceDate = "2026-12-23",
+                dbDayIndex = 4,
+                dbHasHistory = true,
+                pending = pending,
+                dbPlanSourceUri = "English/BookA",
+                dbPlanSource = LibrarySource.LOCAL,
+                dbPlanPlayMode = PlaybackMode.EBBINGHAUS,
+                dbConfigFingerprint = fp,
+                dbCursorIndex = 28
+            )
+        )
+    }
+
     private class FakePlanSourceStore(
         val plans: MutableMap<Long, ListeningPlanEntity>,
         val steps: MutableMap<Long, ScheduleStepEntity>,

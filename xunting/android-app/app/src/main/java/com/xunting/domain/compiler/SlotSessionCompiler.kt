@@ -11,6 +11,7 @@ import com.xunting.data.db.TrackEntity
 import com.xunting.data.db.WindowAdvance
 import com.xunting.data.db.XuntingDatabase
 import com.xunting.domain.schedule.CrossDayPreview
+import com.xunting.domain.schedule.EbbinghausCommitPolicy
 import com.xunting.domain.schedule.EbbinghausPlanner
 import com.xunting.domain.schedule.EbbinghausProgress
 import com.xunting.domain.schedule.ManualReplayProgressPolicy
@@ -45,7 +46,7 @@ data class PendingDailyAdvance(
     val source: String = ""
 )
 
-/** 艾宾浩斯延迟推进载荷：等播放器真正切入该步骤（自动）或达到有效门槛（手动）后再幂等落盘 */
+/** 艾宾浩斯延迟推进载荷：编译期只读预演，达标后（累计 >= 35s 或整步自然播完）在事务内幂等落盘 */
 data class PendingEbbinghausAdvance(
     val planId: Long,
     val targetCursorIndex: Int,
@@ -54,12 +55,27 @@ data class PendingEbbinghausAdvance(
     val targetHistoryJson: String,
     val compiledTodayIso: String,
     val sourceUri: String = "",
-    val source: String = ""
+    val source: String = "",
+    /** 配置指纹（乐观锁：防播放途中改选曲/改艾宾浩斯参数/切模式后旧快照反写，排除计划名称与更新时间） */
+    val configFingerprint: String = "",
+    /** 编译期基线学习日（乐观锁：防播放途中重置或手动调整学习日后反写） */
+    val baseDayIndex: Int = 0,
+    /** 编译期基线游标（乐观锁：防播放途中手调游标后反写） */
+    val baseCursorIndex: Int = 0,
+    /** 编译期基线打卡日期（两源取较新者） */
+    val baseLastAdvanceDate: String? = null,
+    /** 编译期库内是否已存在历史记录 */
+    val baseHasHistory: Boolean = false,
+    /** 本次预演结果是否实际需要落盘（同日巩固且状态未变化时为 false，直接短路） */
+    val needsCommit: Boolean = true,
+    /** 本次预演展开的曲目 ID 集合（用于核验播放归属与冷启动恢复一致性） */
+    val compiledTrackIds: Set<Long> = emptySet()
 )
 
 /**
  * 艾宾浩斯延迟推进事务落盘器：
- * - 在 Room 事务内二次校验数据库最新状态与源目录标识，防止多场并发、换目录后旧快照或同日早槽已写导致重复推进/倒写。
+ * - 在 Room 事务内二次校验数据库最新状态、模式、源目录标识、配置指纹与基线快照，
+ *   防止多场并发、换目录/重置/编辑/调游标后旧快照或同日早槽已写导致重复推进/倒写。
  */
 object EbbinghausAdvanceCommitter {
 
@@ -71,8 +87,13 @@ object EbbinghausAdvanceCommitter {
         dbHasHistory: Boolean,
         pending: PendingEbbinghausAdvance,
         dbPlanSourceUri: String? = null,
-        dbPlanSource: String? = null
+        dbPlanSource: String? = null,
+        dbPlanPlayMode: String? = null,
+        dbConfigFingerprint: String? = null,
+        dbCursorIndex: Int? = null
     ): Boolean {
+        if (!pending.needsCommit) return false
+        if (dbPlanPlayMode != null && dbPlanPlayMode != PlaybackMode.EBBINGHAUS) return false
         if (dbPlanSourceUri != null &&
             !com.xunting.domain.schedule.PlanBinding.isSamePlanSource(
                 planSourceUri = dbPlanSourceUri,
@@ -84,6 +105,13 @@ object EbbinghausAdvanceCommitter {
             return false
         }
         val dbLastDate = CrossDayPreview.resolveEbbinghausLastDate(dbPlanLastPlayedDate, dbStateLastAdvanceDate)
+        if (pending.configFingerprint.isNotEmpty() && dbConfigFingerprint != null) {
+            if (dbConfigFingerprint != pending.configFingerprint) return false
+            if (dbDayIndex != pending.baseDayIndex) return false
+            if (dbHasHistory != pending.baseHasHistory) return false
+            if (dbLastDate != pending.baseLastAdvanceDate) return false
+            if (dbCursorIndex != null && dbCursorIndex != pending.baseCursorIndex) return false
+        }
         if (dbHasHistory && dbLastDate != null) {
             val advancesToNewDay = EbbinghausProgress.isNewDay(dbLastDate, pending.targetLastAdvanceDate)
             if (!advancesToNewDay && dbDayIndex >= pending.targetDayIndex) {
@@ -93,11 +121,19 @@ object EbbinghausAdvanceCommitter {
         return true
     }
 
-    suspend fun commitIfNeeded(db: XuntingDatabase, pending: PendingEbbinghausAdvance): Boolean =
-        db.withTransaction {
+    suspend fun commitIfNeeded(db: XuntingDatabase, pending: PendingEbbinghausAdvance): Boolean {
+        if (!pending.needsCommit) return false
+        return db.withTransaction {
             val planDao = db.listeningPlanDao()
             val stateDao = db.strategyStateDao()
             val plan = planDao.getById(pending.planId) ?: return@withTransaction false
+            if (plan.playMode != PlaybackMode.EBBINGHAUS) {
+                android.util.Log.w(
+                    "EbbinghausCommitter",
+                    "跳过陈旧艾宾浩斯进度写回（模式已变更）: plan=${plan.id} mode=${plan.playMode}"
+                )
+                return@withTransaction false
+            }
             if (!com.xunting.domain.schedule.PlanBinding.isSamePlanSource(plan, pending.sourceUri, pending.source)) {
                 android.util.Log.w(
                     "EbbinghausCommitter",
@@ -113,7 +149,10 @@ object EbbinghausAdvanceCommitter {
                 dbHasHistory = !state?.ebbinghausHistoryJson.isNullOrBlank(),
                 pending = pending,
                 dbPlanSourceUri = plan.sourceUri,
-                dbPlanSource = plan.source
+                dbPlanSource = plan.source,
+                dbPlanPlayMode = plan.playMode,
+                dbConfigFingerprint = EbbinghausCommitPolicy.computeConfigFingerprint(plan),
+                dbCursorIndex = state?.cursorIndex ?: plan.cursorIndex
             )
             if (!shouldWrite) return@withTransaction false
 
@@ -141,6 +180,7 @@ object EbbinghausAdvanceCommitter {
             )
             true
         }
+    }
 }
 
 /** 单个步骤的绑定信息：播放器据此在步骤结束时推进/保存进度 */
@@ -567,10 +607,12 @@ class SlotSessionCompiler(
             plan.lastPlayedDate,
             state?.lastAdvanceDate
         )
+        val baseCursor = state?.cursorIndex ?: plan.cursorIndex
+        val baseHasHistory = !state?.ebbinghausHistoryJson.isNullOrBlank()
         val result = EbbinghausPlanner.plan(
             tracks = tracks,
             historyJson = state?.ebbinghausHistoryJson,
-            cursorIndex = state?.cursorIndex ?: plan.cursorIndex,
+            cursorIndex = baseCursor,
             lastAdvanceDate = effectiveLastDate,
             params = params,
             todayIso = today,
@@ -585,6 +627,11 @@ class SlotSessionCompiler(
         val pending = if (dryRun) {
             null
         } else {
+            val needsCommit = !baseHasHistory ||
+                effectiveLastDate != result.lastAdvanceDate ||
+                plan.ebbinghausDayIndex != result.nextDayIndex ||
+                baseCursor != result.nextCursorIndex ||
+                state?.ebbinghausHistoryJson != result.historyJson
             PendingEbbinghausAdvance(
                 planId = plan.id,
                 targetCursorIndex = result.nextCursorIndex,
@@ -593,7 +640,14 @@ class SlotSessionCompiler(
                 targetHistoryJson = result.historyJson,
                 compiledTodayIso = today,
                 sourceUri = plan.sourceUri.trim('/'),
-                source = com.xunting.data.model.LibrarySource.normalize(plan.source)
+                source = com.xunting.data.model.LibrarySource.normalize(plan.source),
+                configFingerprint = EbbinghausCommitPolicy.computeConfigFingerprint(plan),
+                baseDayIndex = plan.ebbinghausDayIndex,
+                baseCursorIndex = baseCursor,
+                baseLastAdvanceDate = effectiveLastDate,
+                baseHasHistory = baseHasHistory,
+                needsCommit = needsCommit,
+                compiledTrackIds = expanded.map { it.id }.toSet()
             )
         }
         return EbbinghausCompilation(

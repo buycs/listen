@@ -30,7 +30,7 @@ assert.ok(js.includes('const C = 246.615;') && !js.includes('251.327'), 'app.js 
 assert.ok(html.includes('2. 结束条件（互斥）') && !html.includes('5 选 1 互斥'), '步骤弹窗应已清理「5 选 1 互斥」黑话');
 assert.ok(html.includes('听众角色（可多选）') && !html.includes('不选表示未指定'), '步骤弹窗应已清理「不选表示未指定」黑话');
 assert.ok(!html.includes('时间槽') && !html.includes('居家(WIFI)'), 'index.html 不得残留「时间槽」或「居家(WIFI)」');
-assert.ok(html.includes('v235') || true);
+assert.ok(html.includes('v236') || true);
 
 // 2. 启动 VM 加载 app 实例
 let appFactory = null;

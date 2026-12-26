@@ -13,17 +13,17 @@ const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 
 // 1. 版本号保持 v234
-assert.ok(html.includes('css/style.css?v=235') && html.includes('js/app.js?v=235'), 'index.html 版本号应保持 v234');
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v235'"), 'sw.js 版本号应保持 v234');
-assert.ok(js.includes("webShellVersion: 'v235'"), 'app.js 版本号应保持 v234');
+assert.ok(html.includes('css/style.css?v=236') && html.includes('js/app.js?v=236'), 'index.html 版本号应保持 v234');
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v236'"), 'sw.js 版本号应保持 v234');
+assert.ok(js.includes("webShellVersion: 'v236'"), 'app.js 版本号应保持 v234');
 
 // 2. HTML 与 CSS 契约
 assert.ok(html.includes('class="row health-row" :class="healthOpen ? \'is-open\' : \'\'"'), '体检卡头部应绑定展开态紧凑 class');
 assert.ok(html.includes('<div class="r-t" :style="healthHeadlineStyle()" x-text="healthHeadline()"></div>'), '头部主标题应绑定 healthHeadline 与样式');
 assert.ok(html.includes('<div class="r-s ellipsis num" x-show="!healthOpen" x-text="healthSummaryLine()"></div>'), '展开态应隐藏头部复读副标');
 assert.ok(html.includes('<div class="hl">电量 · 温度</div>'), '展开态第一格标题应为 电量 · 温度');
-assert.ok(html.includes('<div class="hv num" :style="healthBatteryStyle()"><span x-text="healthBatteryPct() + \'%\'"></span><span class="hv-dot" aria-hidden="true">·</span><span x-text="healthBatteryTempC() + \'℃\'"></span></div>'), '展开态第一格主值应等大显示百分比·温度');
-assert.ok(html.includes('<div class="hs" x-text="healthChargingLabel()"></div>'), '展开态第一格第二行应绑定 healthChargingLabel');
+assert.ok(html.includes('<div class="hv num" :style="healthBatteryPctStyle()" x-text="healthBatteryPct() + \'%\'"></div>'), '展开态第一格主行应仅显示电量百分比防截断');
+assert.ok(html.includes('<div class="hs num"><span x-text="healthChargingLabel()"></span><span x-show="healthHasBatteryTemp()"><span aria-hidden="true"> · </span><span :style="healthTempStyle()" x-text="healthBatteryTempC() + \'°C\'"></span></span></div>'), '展开态第一格副行应拼为 <充电状态> · <温度> 且无温度时隐藏温度');
 assert.ok(html.includes('<div class="hv num" :style="healthStorageStyle()" x-text="(status.health.freeStorageGb || 0) + \' GB\'"></div>'), '展开态第二格应绑定 healthStorageStyle');
 
 assert.ok(css.includes('.health-row.is-open { min-height: 44px; padding-top: 10px; padding-bottom: 10px; }'), '展开态头部应收紧高度与上下内边距');
@@ -99,10 +99,22 @@ vm.runInNewContext(js, ctx, { filename: 'app.js' });
 
 const app = ctx.xuntingApp();
 
-// 3.1 纯净三态充电状态 + 折叠态副标
+// 3.1 纯净三态充电状态 + 展开态副行温度下沉 + 折叠态副标
 app.status.health = { batteryPct: 100, charging: true, batteryTempC: 26.4, freeStorageGb: 87.5, totalStorageGb: 128, openListAlive: true, expiredCloudProviders: [] };
 assert.equal(app.healthChargingLabel(), '已充满');
+assert.equal(app.healthHasBatteryTemp(), true);
+assert.equal(app.healthBatterySubText(), '已充满 · 26°C');
+assert.equal(app.healthBatteryPctStyle(), '');
+assert.equal(app.healthTempStyle(), '');
 assert.equal(app.healthSummaryLine(), '电量 100% · 26℃ · 已充满 · 剩 87.5GB · 网盘正常');
+
+app.status.health = { batteryPct: 100, charging: true, batteryTempC: 28, freeStorageGb: 87.5, totalStorageGb: 128, openListAlive: true, expiredCloudProviders: [] };
+assert.equal(app.healthBatterySubText(), '已充满 · 28°C');
+
+app.status.health = { batteryPct: 85, charging: true, batteryTempC: 0, freeStorageGb: 12.4, openListAlive: true, expiredCloudProviders: [] };
+assert.equal(app.healthChargingLabel(), '充电中');
+assert.equal(app.healthHasBatteryTemp(), false);
+assert.equal(app.healthBatterySubText(), '充电中');
 
 app.status.health = { batteryPct: 85, charging: true, batteryTempC: 31.2, freeStorageGb: 12.4, openListAlive: true, expiredCloudProviders: [] };
 assert.equal(app.healthChargingLabel(), '充电中');
@@ -136,14 +148,23 @@ app.status.health = { batteryPct: 15, charging: false, batteryTempC: 30, freeSto
 assert.equal(app.healthHeadline(), '播放端电量偏低');
 assert.equal(app.healthHeadlineStyle(), 'color:var(--amber)');
 assert.equal(app.healthBatteryStyle(), 'color:var(--amber)');
+assert.equal(app.healthBatteryPctStyle(), 'color:var(--amber)');
+assert.equal(app.healthTempStyle(), '');
 assert.equal(app.healthStorageStyle(), '');
 
-// 3. 高温 > 低电量（tempC=42.0）
+// 3. 高温 > 低电量（tempC=42.0）：仅温度文本标红，主行仅随低电量标橙
 app.status.health = { batteryPct: 10, charging: false, batteryTempC: 42.0, freeStorageGb: 10, openListAlive: true, expiredCloudProviders: [] };
 assert.equal(app.healthHeadline(), '播放端温度偏高');
 assert.equal(app.healthHeadlineStyle(), 'color:var(--danger)');
 assert.equal(app.healthBatteryStyle(), 'color:var(--danger)');
+assert.equal(app.healthBatteryPctStyle(), 'color:var(--amber)');
+assert.equal(app.healthTempStyle(), 'color:var(--danger)');
 assert.equal(app.healthStorageStyle(), '');
+
+// 正常电量 + 高温：主行无告警色，温度文本标红
+app.status.health = { batteryPct: 88, charging: false, batteryTempC: 42.0, freeStorageGb: 10, openListAlive: true, expiredCloudProviders: [] };
+assert.equal(app.healthBatteryPctStyle(), '');
+assert.equal(app.healthTempStyle(), 'color:var(--danger)');
 
 // 2. 存储紧张 > 高温（freeStorageGb=0.9）
 app.status.health = { batteryPct: 10, charging: false, batteryTempC: 45, freeStorageGb: 0.9, openListAlive: true, expiredCloudProviders: [] };

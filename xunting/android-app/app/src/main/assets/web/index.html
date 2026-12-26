@@ -26,13 +26,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=235" />
+  <link rel="stylesheet" href="css/style.css?v=236" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=235"></script>
-  <script src="js/transport.js?v=235"></script>
-  <script src="js/qr-decoder.js?v=235"></script>
-  <script src="js/app.js?v=235"></script>
+  <script src="js/crypto.js?v=236"></script>
+  <script src="js/transport.js?v=236"></script>
+  <script src="js/qr-decoder.js?v=236"></script>
+  <script src="js/app.js?v=236"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -377,8 +377,8 @@
         <div class="health-grid" x-show="healthOpen">
           <div>
             <div class="hl">电量 · 温度</div>
-            <div class="hv num" :style="healthBatteryStyle()"><span x-text="healthBatteryPct() + '%'"></span><span class="hv-dot" aria-hidden="true">·</span><span x-text="healthBatteryTempC() + '℃'"></span></div>
-            <div class="hs" x-text="healthChargingLabel()"></div>
+            <div class="hv num" :style="healthBatteryPctStyle()" x-text="healthBatteryPct() + '%'"></div>
+            <div class="hs num"><span x-text="healthChargingLabel()"></span><span x-show="healthHasBatteryTemp()"><span aria-hidden="true"> · </span><span :style="healthTempStyle()" x-text="healthBatteryTempC() + '°C'"></span></span></div>
           </div>
           <div>
             <div class="hl">剩余存储</div>

@@ -217,10 +217,18 @@ class XuntingPlaybackService : MediaSessionService() {
     private var activeUnitReachedReady: Boolean = false
     // 滑窗 DAILY 延迟推进已落盘步骤集合（保证每个步骤单次会话最多推进一次）
     private val committedDailyAdvanceStepIds = mutableSetOf<Long>()
-    // 艾宾浩斯延迟推进已落盘步骤集合（保证每个步骤单次会话最多推进一次）
+    // 艾宾浩斯延迟推进已落盘/在途步骤集合（保证每个步骤单次会话最多推进一次）
     private val committedEbbinghausAdvanceStepIds = mutableSetOf<Long>()
-    // 当前步骤累计实际播放毫秒数（用于严格归属当前艾宾浩斯步骤的手动 5 秒门槛，杜绝前序步骤串味）
+    // 槽位会话代际令牌（Main 线程维护）：防止旧会话在途 IO 回调污染新会话状态
+    private var slotSessionGeneration: Long = 0L
+    // 当前步骤累计真实出声播放毫秒数（用于艾宾浩斯 35 秒达标门槛，自动/手动统一口径）
     private var activeStepPlayElapsedMs: Long = 0L
+    // 当前步骤是否至少有一次成功进入 STATE_READY（防未就绪/Seek 假完播）
+    private var activeStepReachedReady: Boolean = false
+    // 当前步骤内各队列下标在 STATE_READY 后上报的真实音频时长（毫秒）
+    private val activeStepActualDurationByIndex = mutableMapOf<Int, Long>()
+    // 在途艾宾浩斯事务提交句柄（供换场/清空/销毁前等待收尾）
+    private val inFlightEbbinghausJobs = java.util.concurrent.CopyOnWriteArrayList<Job>()
     // 步骤时长到期 2s 渐弱停播防重入锁（防 250ms 轮询多次拉起 fadeOutAndStop）
     private var stepFadeOutInProgress: Boolean = false
     private var activeStepId: Long = -1L
@@ -852,7 +860,8 @@ class XuntingPlaybackService : MediaSessionService() {
             val idx = (startIndex ?: folder.lastTrackIndex).coerceIn(0, units.lastIndex)
             val seekPos = if (startIndex == null) folder.lastPositionMs else 0L
 
-            // 手动点播接管：先等待旧时间槽断点落盘完成，再结束会话
+            // 手动点播接管：先等待在途艾宾浩斯提交与旧时间槽断点落盘完成，再结束会话
+            awaitInFlightEbbinghausCommits()
             if (activeSlotId != null) {
                 persistActiveSlotProgressAwait(naturalEnd = false, stepCompleted = false)
                 clearSlotSession()
@@ -935,9 +944,10 @@ class XuntingPlaybackService : MediaSessionService() {
                 netdiskStallGuard.reset()
                 streamReconnectGuard.reset()
 
-                // 1. 先补存进度（此时队列元数据、时间槽绑定与播放器位置仍完好）
+                // 1. 先等待在途艾宾浩斯提交并补存进度（此时队列元数据、时间槽绑定与播放器位置仍完好）
                 val finalPosMs = currentPlaybackPositionForSettle()
                 val finalDurMs = currentPlaybackDurationForSettle()
+                awaitInFlightEbbinghausCommits()
                 if (activeSlotId != null) {
                     persistActiveSlotProgressAwait(naturalEnd = false, stepCompleted = false)
                 }
@@ -1613,7 +1623,8 @@ class XuntingPlaybackService : MediaSessionService() {
         if (stepFadeOutInProgress || sleepTimerFadingOut) {
             cancelFadeAndReset()
         }
-        // 换场前必须等待旧会话断点落盘完成，消除异步写读竞态
+        // 换场前必须等待在途艾宾浩斯提交与旧会话断点落盘完成，消除异步写读竞态
+        awaitInFlightEbbinghausCommits()
         if (activeSlotId != null) {
             persistActiveSlotProgressAwait(naturalEnd = false, stepCompleted = false)
         }
@@ -1703,6 +1714,7 @@ class XuntingPlaybackService : MediaSessionService() {
         queueEndedStandby = false
         stopSeqResumeHeartbeat()
         lastSeqResumeMediaId = null
+        slotSessionGeneration++
         activePlan = plan
         activePlanStepIds = stepIds
         queueUnits = plan.units
@@ -1710,6 +1722,8 @@ class XuntingPlaybackService : MediaSessionService() {
         committedDailyAdvanceStepIds.clear()
         committedEbbinghausAdvanceStepIds.clear()
         activeStepPlayElapsedMs = 0L
+        activeStepReachedReady = false
+        activeStepActualDurationByIndex.clear()
         activeUnitResolvedStartPosMs = 0L
         activeUnitReachedReady = false
         stepFadeOutInProgress = false
@@ -2072,6 +2086,7 @@ class XuntingPlaybackService : MediaSessionService() {
         // 独立 IO 作用域 + 超时等待：先结算账本尾数并刷新快照，再写计划断点，避免 ANR
         val job = CoroutineScope(SupervisorJob() + playLogDispatcher).launch {
             withContext(NonCancellable) {
+                awaitInFlightEbbinghausCommits()
                 runCatching {
                     playLogRecorder.settle(
                         ended = false,
@@ -2217,6 +2232,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 else u
             }
             val restoredSlotSteps: Map<Long, CompiledSlotStep> = snapshot.activeSlotId?.let { slotId ->
+                val todayIso = java.time.LocalDate.now().toString()
                 runCatching {
                     val settings = app.preferences.getSettings()
                     SlotSessionCompiler(
@@ -2246,6 +2262,28 @@ class XuntingPlaybackService : MediaSessionService() {
                                 matched
                             }
                         }
+                        ?.map { step ->
+                            if (step.playMode == PlaybackMode.EBBINGHAUS && step.pendingEbbinghausAdvance != null) {
+                                val stepUnits = restoredUnits.filter { it.sourceStepId == step.stepId }
+                                val canAttach = com.xunting.domain.schedule.EbbinghausCommitPolicy.canAttachRestoredPending(
+                                    pending = step.pendingEbbinghausAdvance,
+                                    restoredStepUnits = stepUnits,
+                                    snapshotSavedAtMs = snapshot.savedAt,
+                                    nowTodayIso = todayIso
+                                )
+                                if (!canAttach) {
+                                    Log.w(
+                                        TAG,
+                                        "冷启动恢复丢弃跨日或曲目不匹配的艾宾浩斯待提交快照: step=${step.stepId} plan=${step.planId} savedAt=${snapshot.savedAt} today=$todayIso"
+                                    )
+                                    step.copy(pendingEbbinghausAdvance = null)
+                                } else {
+                                    step
+                                }
+                            } else {
+                                step
+                            }
+                        }
                         ?.associateBy { it.stepId }
                 }.getOrNull()
             }.orEmpty()
@@ -2272,10 +2310,13 @@ class XuntingPlaybackService : MediaSessionService() {
                 val effectiveAutoPlay = restoreCoordinator.consumePendingAutoPlay(generation)
                 queueEndedStandby = false
                 queueUnits = restoredUnits
+                slotSessionGeneration++
                 consumedUnitStartIndices.clear()
                 committedDailyAdvanceStepIds.clear()
                 committedEbbinghausAdvanceStepIds.clear()
                 activeStepPlayElapsedMs = 0L
+                activeStepReachedReady = false
+                activeStepActualDurationByIndex.clear()
                 activeUnitResolvedStartPosMs = 0L
                 activeUnitReachedReady = false
                 stepFadeOutInProgress = false
@@ -2529,38 +2570,92 @@ class XuntingPlaybackService : MediaSessionService() {
         }
     }
 
-    /**
-     * 艾宾浩斯延迟推进幂等落盘：
-     * - 自动播放（allowManual == false）：真正切入该步骤时写入；若串播第 1 步中途取消则永不消耗当天新学；
-     * - 手动补听（allowManual == true）：必须满足当前步骤有效播放门槛（>= 5 秒且账本归属当前曲目）或短曲自然播完后才写入；
-     * - 数据库事务内由 EbbinghausAdvanceCommitter 二次校验最新 lastAdvanceDate，防多场并发与陈旧快照重复推进。
-     */
-    private fun commitPendingEbbinghausAdvanceIfNeeded(
-        binding: CompiledSlotStep?,
-        allowManual: Boolean = false
-    ) {
-        if (binding == null) return
-        if (activeSlotManual && !allowManual) return
-        val pending = binding.pendingEbbinghausAdvance ?: return
-        if (!committedEbbinghausAdvanceStepIds.add(binding.stepId)) return
-        serviceScope.launch(Dispatchers.IO) {
-            val committed = com.xunting.domain.compiler.EbbinghausAdvanceCommitter.commitIfNeeded(
-                app.database,
-                pending
-            )
-            if (committed) {
-                Log.i(
-                    TAG,
-                    "艾宾浩斯延迟推进落盘: plan=${pending.planId} day=${pending.targetDayIndex} cursor=${pending.targetCursorIndex} date=${pending.targetLastAdvanceDate}"
-                )
-                app.autoBackupManager.requestAutoBackup("slot_progress")
-            } else {
-                Log.i(
-                    TAG,
-                    "艾宾浩斯延迟推进幂等跳过（库内已结算或较新）: plan=${pending.planId} targetDay=${pending.targetDayIndex} targetDate=${pending.targetLastAdvanceDate}"
-                )
+    /** 等待在途艾宾浩斯提交事务完成（超时保护防 ANR） */
+    private suspend fun awaitInFlightEbbinghausCommits(timeoutMs: Long = FINAL_FLUSH_TIMEOUT_MS) {
+        val snapshot = inFlightEbbinghausJobs.toList()
+        if (snapshot.isEmpty()) return
+        withTimeoutOrNull(timeoutMs) {
+            snapshot.forEach { job ->
+                if (job.isActive) job.join()
             }
         }
+    }
+
+    /** 计算当前艾宾浩斯步骤已知的墙钟总时长（未知时长且已知不足 35s 时返回 0L 走未知时长兜底） */
+    private fun resolveStepKnownWallDurationMs(stepId: Long, finishedIdx: Int, finishedDurMs: Long): Long {
+        var totalWallMs = 0L
+        var hasUnknown = false
+        for (idx in queueUnits.indices) {
+            val u = queueUnits[idx]
+            if (u.sourceStepId != stepId) continue
+            val durMs = when {
+                idx == finishedIdx && finishedDurMs > 0L -> finishedDurMs
+                (activeStepActualDurationByIndex[idx] ?: 0L) > 0L -> activeStepActualDurationByIndex[idx]!!
+                u.durationMs > 0L -> u.durationMs
+                else -> 0L
+            }
+            if (durMs <= 0L) {
+                hasUnknown = true
+                continue
+            }
+            val speed = u.speed.coerceIn(0.5f, 2.0f)
+            totalWallMs += (durMs / speed).toLong().coerceAtLeast(1L)
+        }
+        if (hasUnknown && totalWallMs < com.xunting.domain.schedule.EbbinghausCommitPolicy.COMMIT_THRESHOLD_MS) {
+            return 0L
+        }
+        return totalWallMs
+    }
+
+    /**
+     * 艾宾浩斯延迟推进幂等落盘（自动/手动统一入口）：
+     * - 仅在累计真实出声播放 >= 35 秒，或整步最后一首自然播完且通过短音频防拖尾校验后触发；
+     * - 事务内由 EbbinghausAdvanceCommitter 二次校验模式、源、配置指纹与基线乐观锁；
+     * - 通过 slotSessionGeneration 隔离跨会话回调，并用 inFlightEbbinghausJobs 防止写读竞态。
+     */
+    private fun commitPendingEbbinghausAdvanceIfNeeded(binding: CompiledSlotStep?) {
+        if (binding == null) return
+        val pending = binding.pendingEbbinghausAdvance ?: return
+        if (!pending.needsCommit) {
+            committedEbbinghausAdvanceStepIds.add(binding.stepId)
+            return
+        }
+        if (!committedEbbinghausAdvanceStepIds.add(binding.stepId)) return
+        val commitGen = slotSessionGeneration
+        val stepId = binding.stepId
+        lateinit var commitJob: Job
+        commitJob = serviceScope.launch(Dispatchers.IO) {
+            try {
+                val committed = com.xunting.domain.compiler.EbbinghausAdvanceCommitter.commitIfNeeded(
+                    app.database,
+                    pending
+                )
+                if (committed) {
+                    Log.i(
+                        TAG,
+                        "艾宾浩斯达标提交落盘: plan=${pending.planId} day=${pending.targetDayIndex} cursor=${pending.targetCursorIndex} date=${pending.targetLastAdvanceDate}"
+                    )
+                    app.autoBackupManager.requestAutoBackup("slot_progress")
+                    app.notifyRemoteChannels(pushSchedules = true)
+                } else {
+                    Log.i(
+                        TAG,
+                        "艾宾浩斯达标提交幂等跳过（库内已结算/已变更）: plan=${pending.planId} targetDay=${pending.targetDayIndex} targetDate=${pending.targetLastAdvanceDate}"
+                    )
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.w(TAG, "艾宾浩斯达标提交异常，允许同会话后续重试: plan=${pending.planId}", t)
+                withContext(Dispatchers.Main.immediate) {
+                    if (slotSessionGeneration == commitGen) {
+                        committedEbbinghausAdvanceStepIds.remove(stepId)
+                    }
+                }
+            }
+        }
+        inFlightEbbinghausJobs.add(commitJob)
+        commitJob.invokeOnCompletion { inFlightEbbinghausJobs.remove(commitJob) }
     }
 
     /**
@@ -2583,9 +2678,8 @@ class XuntingPlaybackService : MediaSessionService() {
         }
         if (stepId !in manualEffectiveStepIds) return
 
-        // 艾宾浩斯手动补听：达到有效门槛（满 5 秒且归属本步，或短曲自然播完）后幂等落盘延迟推进
+        // 艾宾浩斯统一走 35 秒累计 / 整步自然播完达标提交，严禁从 5 秒账本路径绕过
         if (binding.playMode == PlaybackMode.EBBINGHAUS) {
-            commitPendingEbbinghausAdvanceIfNeeded(binding, allowManual = true)
             return
         }
 
@@ -2746,12 +2840,15 @@ class XuntingPlaybackService : MediaSessionService() {
     /** 时间槽会话结束时清空会话标记 */
     private fun clearSlotSession() {
         stopSeqResumeHeartbeat()
+        slotSessionGeneration++
         lastSeqResumeMediaId = null
         resumeHighWaterTracker.clear()
         consumedUnitStartIndices.clear()
         committedDailyAdvanceStepIds.clear()
         committedEbbinghausAdvanceStepIds.clear()
         activeStepPlayElapsedMs = 0L
+        activeStepReachedReady = false
+        activeStepActualDurationByIndex.clear()
         activeUnitResolvedStartPosMs = 0L
         activeUnitReachedReady = false
         stepFadeOutInProgress = false
@@ -2925,6 +3022,8 @@ class XuntingPlaybackService : MediaSessionService() {
             activeStepId = unit.sourceStepId
             activeStepStartElapsedMs = SystemClock.elapsedRealtime()
             activeStepPlayElapsedMs = 0L
+            activeStepReachedReady = false
+            activeStepActualDurationByIndex.clear()
             softStopWaitingTrackEnd = false
             stepFadeOutInProgress = false
             lastSeqResumeMediaId = null
@@ -2938,7 +3037,6 @@ class XuntingPlaybackService : MediaSessionService() {
                 resumeHighWaterTracker.clear()
             }
             commitPendingDailyAdvanceIfNeeded(binding)
-            commitPendingEbbinghausAdvanceIfNeeded(binding, allowManual = false)
         } else if (index != prevIndex) {
             // 同一步骤内切入后续曲目：立即将高水位重置为新曲起点（常规为 0L），防止前曲高水位污染后曲断点
             resumeHighWaterTracker.resetOnManualSeek(
@@ -3135,6 +3233,10 @@ class XuntingPlaybackService : MediaSessionService() {
             if (playbackState == Player.STATE_READY) {
                 consecutiveErrorCount = 0
                 activeUnitReachedReady = true
+                activeStepReachedReady = true
+                if (player.duration > 0L) {
+                    activeStepActualDurationByIndex[currentIndex] = player.duration
+                }
                 streamReconnectGuard.onPlaybackReady()
                 audioEffects.bindAudioSession(player.audioSessionId)
                 onWakeupPlayerPrepared()
@@ -3301,11 +3403,43 @@ class XuntingPlaybackService : MediaSessionService() {
             advanceFolderResumePointAsync(finishedUnit.folderId, finishedUnit.trackId)
         }
 
+        // 艾宾浩斯整步自然播完达标判定（自动/手动统一，口径 2-A：仅整步最后一首且已 READY 才豁免短音频）
+        if (finishedUnit != null) {
+            val ebbBinding = activeSlotSteps[finishedUnit.sourceStepId]
+            val isLastUnitOfStep = queueUnits.getOrNull(finishedIdx + 1)?.sourceStepId != finishedUnit.sourceStepId
+            if (ebbBinding != null &&
+                ebbBinding.playMode == PlaybackMode.EBBINGHAUS &&
+                ebbBinding.pendingEbbinghausAdvance != null &&
+                ebbBinding.stepId !in committedEbbinghausAdvanceStepIds &&
+                isLastUnitOfStep
+            ) {
+                val knownStepWallMs = resolveStepKnownWallDurationMs(
+                    stepId = finishedUnit.sourceStepId,
+                    finishedIdx = finishedIdx,
+                    finishedDurMs = finishedDurMs
+                )
+                val shouldCommit = com.xunting.domain.schedule.EbbinghausCommitPolicy.shouldCommitOnNaturalStepEnd(
+                    stepPlayElapsedMs = activeStepPlayElapsedMs,
+                    stepReachedReady = activeStepReachedReady,
+                    knownStepWallDurationMs = knownStepWallMs,
+                    isLastUnitOfStep = true,
+                    finishedTrackId = finishedUnit.trackId,
+                    compiledTrackIds = ebbBinding.pendingEbbinghausAdvance.compiledTrackIds
+                )
+                if (shouldCommit) {
+                    if (activeSlotManual) manualEffectiveStepIds += finishedUnit.sourceStepId
+                    commitPendingEbbinghausAdvanceIfNeeded(ebbBinding)
+                }
+            }
+        }
+
         // 手动补听：步骤自然播完即有效，不依赖是否达到 30 秒统计门槛。
         // 放在软停止/定时停止分支之前，避免这些分支提前结束而漏结算。
         if (activeSlotManual && finishedUnit != null) {
             val nextStepId = queueUnits.getOrNull(currentIndex + 1)?.sourceStepId
-            if (nextStepId != finishedUnit.sourceStepId) {
+            if (nextStepId != finishedUnit.sourceStepId &&
+                activeSlotSteps[finishedUnit.sourceStepId]?.playMode != PlaybackMode.EBBINGHAUS
+            ) {
                 settleManualStepProgress(
                     stepId = finishedUnit.sourceStepId,
                     queueIndex = currentIndex,
@@ -3491,22 +3625,23 @@ class XuntingPlaybackService : MediaSessionService() {
                     activeStepPlayElapsedMs += delta
                     val curPos = player.currentPosition.coerceAtLeast(0L)
                     if (curPos > 0L) lastKnownPositionMs = curPos
-                    // 艾宾浩斯手动补听：严格要求当前步骤累计播放 >= 5 秒且账本归属当前曲目，杜绝前序步骤串味触发
-                    if (activeSlotManual) {
-                        val curUnit = queueUnits.getOrNull(currentIndex)
-                        val curBinding = curUnit?.let { activeSlotSteps[it.sourceStepId] }
-                        if (curUnit != null &&
-                            curBinding != null &&
-                            curBinding.playMode == PlaybackMode.EBBINGHAUS &&
-                            curBinding.pendingEbbinghausAdvance != null &&
-                            curBinding.stepId !in committedEbbinghausAdvanceStepIds &&
-                            activeStepPlayElapsedMs >= PlayLogSessionRecorder.MIN_EFFECTIVE_PLAY_SEC * 1_000L &&
-                            playLogRecorder.state.trackId == curUnit.trackId &&
-                            playLogRecorder.hasEffectiveLog()
-                        ) {
-                            manualEffectiveStepIds += curUnit.sourceStepId
-                            commitPendingEbbinghausAdvanceIfNeeded(curBinding, allowManual = true)
-                        }
+                    // 艾宾浩斯达标提交（自动/手动统一）：累计真实出声播放 >= 35 秒且曲目归属本步，脱离 5 秒账本门槛
+                    val curUnit = queueUnits.getOrNull(currentIndex)
+                    val curBinding = curUnit?.let { activeSlotSteps[it.sourceStepId] }
+                    val curPendingEbb = curBinding?.pendingEbbinghausAdvance
+                    if (curUnit != null &&
+                        curBinding != null &&
+                        curBinding.playMode == PlaybackMode.EBBINGHAUS &&
+                        curPendingEbb != null &&
+                        curBinding.stepId !in committedEbbinghausAdvanceStepIds &&
+                        com.xunting.domain.schedule.EbbinghausCommitPolicy.shouldCommitOnProgress(
+                            stepPlayElapsedMs = activeStepPlayElapsedMs,
+                            currentTrackId = curUnit.trackId,
+                            compiledTrackIds = curPendingEbb.compiledTrackIds
+                        )
+                    ) {
+                        if (activeSlotManual) manualEffectiveStepIds += curUnit.sourceStepId
+                        commitPendingEbbinghausAdvanceIfNeeded(curBinding)
                     }
                     val tickWallMs = System.currentTimeMillis()
                     val tickDurationMs = currentPlaybackDurationForSettle()
@@ -3891,14 +4026,10 @@ class XuntingPlaybackService : MediaSessionService() {
             val curUnit = queueUnits.getOrNull(currentIndex)
             val stepId = curUnit?.sourceStepId
             val curBinding = stepId?.let { activeSlotSteps[it] }
-            val effectiveForStep = if (curBinding?.playMode == PlaybackMode.EBBINGHAUS) {
-                activeStepPlayElapsedMs >= PlayLogSessionRecorder.MIN_EFFECTIVE_PLAY_SEC * 1_000L &&
-                    playLogRecorder.state.trackId == curUnit.trackId &&
-                    playLogRecorder.hasEffectiveLog()
-            } else {
+            if (stepId != null &&
+                curBinding?.playMode != PlaybackMode.EBBINGHAUS &&
                 playLogRecorder.hasEffectiveLog()
-            }
-            if (stepId != null && effectiveForStep) {
+            ) {
                 settleManualStepProgress(
                     stepId = stepId,
                     queueIndex = currentIndex,

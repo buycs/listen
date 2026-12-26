@@ -33,7 +33,7 @@ function xuntingApp() {
 
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v235',
+    webShellVersion: 'v236',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');
@@ -2069,6 +2069,23 @@ function xuntingApp() {
       if (f.highTemp) return 'color:var(--danger)';
       if (f.lowBattery) return 'color:var(--amber)';
       return '';
+    },
+
+    healthHasBatteryTemp() {
+      return (Number(((this.status && this.status.health) || {}).batteryTempC) || 0) > 0;
+    },
+
+    healthBatteryPctStyle() {
+      return this.healthFlags().lowBattery ? 'color:var(--amber)' : '';
+    },
+
+    healthTempStyle() {
+      return this.healthFlags().highTemp ? 'color:var(--danger)' : '';
+    },
+
+    healthBatterySubText() {
+      const chg = this.healthChargingLabel();
+      return this.healthHasBatteryTemp() ? (chg + ' · ' + this.healthBatteryTempC() + '°C') : chg;
     },
 
     healthStorageStyle() {

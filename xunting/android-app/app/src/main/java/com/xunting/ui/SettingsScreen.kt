@@ -8,9 +8,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,8 +39,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xunting.AppBrandConfig
@@ -583,6 +590,40 @@ private fun SettingsHeroHeader(
     }
 }
 
+/** 硬件体检条第 1 列（电量 · 温度）展示模型，抽离纯逻辑便于 JVM 单测 */
+internal data class HardwareBatteryDisplay(
+    val pctText: String,
+    val chargingLabel: String,
+    val tempText: String?,
+    val isLowBattery: Boolean,
+    val isHighTemp: Boolean
+)
+
+internal fun formatHardwareBatteryDisplay(
+    batteryPct: Int,
+    charging: Boolean,
+    batteryTempC: Double
+): HardwareBatteryDisplay {
+    val pctText = if (batteryPct > 0) "${batteryPct}%" else "--%"
+    val chargingLabel = when {
+        charging && batteryPct >= 100 -> "已充满"
+        charging -> "充电中"
+        else -> "未充电"
+    }
+    val tempText = if (batteryTempC > 0.0) {
+        String.format(Locale.US, "%.0f°C", batteryTempC)
+    } else {
+        null
+    }
+    return HardwareBatteryDisplay(
+        pctText = pctText,
+        chargingLabel = chargingLabel,
+        tempText = tempText,
+        isLowBattery = batteryPct in 1..15 && !charging,
+        isHighTemp = batteryTempC >= 42.0
+    )
+}
+
 /** 对齐 Demo .hw-strip 3 列硬件条 */
 @Composable
 private fun SettingsHardwareStrip(
@@ -592,16 +633,24 @@ private fun SettingsHardwareStrip(
     onOpenStorage: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
-    val lowBattery = deviceHealth.batteryPct in 1..15 && !deviceHealth.charging
-    val highTemp = deviceHealth.batteryTempC >= 42.0
+    val battery = formatHardwareBatteryDisplay(
+        batteryPct = deviceHealth.batteryPct,
+        charging = deviceHealth.charging,
+        batteryTempC = deviceHealth.batteryTempC
+    )
     val lowStorage = deviceHealth.freeStorageGb > 0.0 && deviceHealth.freeStorageGb < 1.0
 
-    val batteryValue = buildString {
-        if (deviceHealth.batteryPct > 0) append("${deviceHealth.batteryPct}%") else append("--%")
-        if (deviceHealth.batteryTempC > 0.0) {
-            append(String.format(Locale.US, " · %.0f℃", deviceHealth.batteryTempC))
-        } else if (deviceHealth.charging) {
-            append(" · 充")
+    val batterySub = buildAnnotatedString {
+        append(battery.chargingLabel)
+        if (battery.tempText != null) {
+            append(" · ")
+            withStyle(
+                SpanStyle(
+                    color = if (battery.isHighTemp) colors.error else colors.onSurfaceVariant
+                )
+            ) {
+                append(battery.tempText)
+            }
         }
     }
     val storageValue = if (deviceHealth.freeStorageGb > 0.0) {
@@ -624,29 +673,38 @@ private fun SettingsHardwareStrip(
     }
 
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min),
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         HardwareStripCard(
             label = "电量 · 温度",
-            value = batteryValue,
-            valueColor = if (lowBattery || highTemp) colors.tertiary else colors.onSurface,
+            value = battery.pctText,
+            valueColor = if (battery.isLowBattery) colors.tertiary else colors.onSurface,
+            subText = batterySub,
             onClick = onOpenHealth,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
         )
         HardwareStripCard(
             label = "剩余存储",
             value = storageValue,
             valueColor = if (lowStorage) colors.error else colors.onSurface,
             onClick = onOpenStorage,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
         )
         HardwareStripCard(
             label = "网盘服务",
             value = openListText,
             valueColor = openListColor,
             onClick = onOpenStorage,
-            modifier = Modifier.weight(1f)
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxHeight()
         )
     }
 }
@@ -657,7 +715,8 @@ private fun HardwareStripCard(
     value: String,
     valueColor: Color,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    subText: AnnotatedString? = null
 ) {
     val extended = LocalHearthColors.current
     HearthSurfaceCard(
@@ -691,6 +750,18 @@ private fun HardwareStripCard(
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
+            if (subText != null) {
+                Text(
+                    text = subText,
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
         }
     }
 }

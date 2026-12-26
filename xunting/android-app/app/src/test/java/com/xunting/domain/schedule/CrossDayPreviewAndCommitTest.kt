@@ -110,4 +110,141 @@ class CrossDayPreviewAndCommitTest {
             )
         )
     }
+
+    @Test
+    fun `committer enforces needsCommit playMode fingerprint and baseline optimistic lock`() {
+        val basePlan = ebbinghausPlan(dayIndex = 2, lastPlayedDate = "2026-12-25")
+        val fp = EbbinghausCommitPolicy.computeConfigFingerprint(basePlan)
+        val pending = PendingEbbinghausAdvance(
+            planId = 10L,
+            targetCursorIndex = 6,
+            targetDayIndex = 3,
+            targetLastAdvanceDate = "2026-12-26",
+            targetHistoryJson = """{"0":"0","1":"1","2":"2","3":"3"}""",
+            compiledTodayIso = "2026-12-26",
+            sourceUri = "english/test",
+            source = "LOCAL",
+            configFingerprint = fp,
+            baseDayIndex = 2,
+            baseCursorIndex = 4,
+            baseLastAdvanceDate = "2026-12-25",
+            baseHasHistory = true,
+            needsCommit = true
+        )
+
+        // 基线完全一致 -> 放行（含跨零点后仍按编译日 2026-12-26 推进）
+        assertTrue(
+            EbbinghausAdvanceCommitter.shouldCommit(
+                dbPlanLastPlayedDate = "2026-12-25",
+                dbStateLastAdvanceDate = "2026-12-25",
+                dbDayIndex = 2,
+                dbHasHistory = true,
+                pending = pending,
+                dbPlanSourceUri = "english/test",
+                dbPlanSource = "LOCAL",
+                dbPlanPlayMode = PlaybackMode.EBBINGHAUS,
+                dbConfigFingerprint = EbbinghausCommitPolicy.computeConfigFingerprint(basePlan.copy(name = "仅改名称")),
+                dbCursorIndex = 4
+            )
+        )
+
+        // 同日第二场 needsCommit=false -> 短路跳过
+        assertFalse(
+            EbbinghausAdvanceCommitter.shouldCommit(
+                dbPlanLastPlayedDate = "2026-12-25",
+                dbStateLastAdvanceDate = "2026-12-25",
+                dbDayIndex = 2,
+                dbHasHistory = true,
+                pending = pending.copy(needsCommit = false),
+                dbPlanSourceUri = "english/test",
+                dbPlanSource = "LOCAL",
+                dbPlanPlayMode = PlaybackMode.EBBINGHAUS,
+                dbConfigFingerprint = fp,
+                dbCursorIndex = 4
+            )
+        )
+
+        // 切换 playMode -> 拦截反写
+        assertFalse(
+            EbbinghausAdvanceCommitter.shouldCommit(
+                dbPlanLastPlayedDate = "2026-12-25",
+                dbStateLastAdvanceDate = "2026-12-25",
+                dbDayIndex = 2,
+                dbHasHistory = true,
+                pending = pending,
+                dbPlanSourceUri = "english/test",
+                dbPlanSource = "LOCAL",
+                dbPlanPlayMode = PlaybackMode.SEQ_RESUME,
+                dbConfigFingerprint = fp,
+                dbCursorIndex = 4
+            )
+        )
+
+        // 修改选曲/艾宾浩斯参数导致指纹变化 -> 拦截反写
+        val changedFp = EbbinghausCommitPolicy.computeConfigFingerprint(
+            basePlan.copy(modeParamsJson = """{"dailyNew":3}""")
+        )
+        assertFalse(
+            EbbinghausAdvanceCommitter.shouldCommit(
+                dbPlanLastPlayedDate = "2026-12-25",
+                dbStateLastAdvanceDate = "2026-12-25",
+                dbDayIndex = 2,
+                dbHasHistory = true,
+                pending = pending,
+                dbPlanSourceUri = "english/test",
+                dbPlanSource = "LOCAL",
+                dbPlanPlayMode = PlaybackMode.EBBINGHAUS,
+                dbConfigFingerprint = changedFp,
+                dbCursorIndex = 4
+            )
+        )
+
+        // 播放中途重置进度（day=0, history=false, date=null） -> 拦截反写
+        assertFalse(
+            EbbinghausAdvanceCommitter.shouldCommit(
+                dbPlanLastPlayedDate = null,
+                dbStateLastAdvanceDate = null,
+                dbDayIndex = 0,
+                dbHasHistory = false,
+                pending = pending,
+                dbPlanSourceUri = "english/test",
+                dbPlanSource = "LOCAL",
+                dbPlanPlayMode = PlaybackMode.EBBINGHAUS,
+                dbConfigFingerprint = fp,
+                dbCursorIndex = 0
+            )
+        )
+
+        // 播放中途手调学习日 -> 拦截反写
+        assertFalse(
+            EbbinghausAdvanceCommitter.shouldCommit(
+                dbPlanLastPlayedDate = null,
+                dbStateLastAdvanceDate = null,
+                dbDayIndex = 5,
+                dbHasHistory = true,
+                pending = pending,
+                dbPlanSourceUri = "english/test",
+                dbPlanSource = "LOCAL",
+                dbPlanPlayMode = PlaybackMode.EBBINGHAUS,
+                dbConfigFingerprint = fp,
+                dbCursorIndex = 4
+            )
+        )
+
+        // 播放中途手调游标（baseCursorIndex 不一致） -> 拦截反写
+        assertFalse(
+            EbbinghausAdvanceCommitter.shouldCommit(
+                dbPlanLastPlayedDate = "2026-12-25",
+                dbStateLastAdvanceDate = "2026-12-25",
+                dbDayIndex = 2,
+                dbHasHistory = true,
+                pending = pending,
+                dbPlanSourceUri = "english/test",
+                dbPlanSource = "LOCAL",
+                dbPlanPlayMode = PlaybackMode.EBBINGHAUS,
+                dbConfigFingerprint = fp,
+                dbCursorIndex = 7
+            )
+        )
+    }
 }

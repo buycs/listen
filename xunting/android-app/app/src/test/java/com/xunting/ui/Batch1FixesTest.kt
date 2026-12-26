@@ -61,4 +61,28 @@ class Batch1FixesTest {
         )
         assertEquals(45, dto.scheduleHeadsetVol)
     }
+
+    @Test
+    fun formatHardwareBatteryDisplay_separatesTempIntoSubtitle() {
+        val full = formatHardwareBatteryDisplay(batteryPct = 100, charging = true, batteryTempC = 28.4)
+        assertEquals("100%", full.pctText)
+        assertEquals("已充满", full.chargingLabel)
+        assertEquals("28°C", full.tempText)
+        assertEquals(false, full.isLowBattery)
+        assertEquals(false, full.isHighTemp)
+
+        val noTemp = formatHardwareBatteryDisplay(batteryPct = 82, charging = true, batteryTempC = 0.0)
+        assertEquals("82%", noTemp.pctText)
+        assertEquals("充电中", noTemp.chargingLabel)
+        assertEquals(null, noTemp.tempText)
+        assertEquals(false, noTemp.isLowBattery)
+        assertEquals(false, noTemp.isHighTemp)
+
+        val lowAndHot = formatHardwareBatteryDisplay(batteryPct = 12, charging = false, batteryTempC = 43.0)
+        assertEquals("12%", lowAndHot.pctText)
+        assertEquals("未充电", lowAndHot.chargingLabel)
+        assertEquals("43°C", lowAndHot.tempText)
+        assertEquals(true, lowAndHot.isLowBattery)
+        assertEquals(true, lowAndHot.isHighTemp)
+    }
 }
