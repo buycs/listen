@@ -18,7 +18,7 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 版本锁定 v234
-assert.ok(html.includes('js/app.js?v=234') && sw.includes('xunting-shell-v234') && js.includes("webShellVersion: 'v234'"));
+assert.ok(html.includes('js/app.js?v=235') && sw.includes('xunting-shell-v235') && js.includes("webShellVersion: 'v235'"));
 
 // 2. 全局弹层位置与层级关系
 const slotMenuPos = html.indexOf('<!-- 时段更多操作弹层 -->');

@@ -18,10 +18,10 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 保持 v234 版本一致性
-assert.ok(html.includes('css/style.css?v=234'), 'index.html CSS 版本应保持 v234');
-assert.ok(html.includes('js/app.js?v=234'), 'index.html JS 版本应保持 v234');
-assert.ok(js.includes("webShellVersion: 'v234'"), 'app.js webShellVersion 应保持 v234');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v234';"), 'sw.js 缓存名应保持 xunting-shell-v234');
+assert.ok(html.includes('css/style.css?v=235'), 'index.html CSS 版本应保持 v234');
+assert.ok(html.includes('js/app.js?v=235'), 'index.html JS 版本应保持 v234');
+assert.ok(js.includes("webShellVersion: 'v235'"), 'app.js webShellVersion 应保持 v234');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v235';"), 'sw.js 缓存名应保持 xunting-shell-v235');
 
 // 2. HTML 模板绑定核验
 assert.ok(html.includes('x-text="statsAlbumsEmptyText()"'), '专辑空态应绑定 statsAlbumsEmptyText()');
