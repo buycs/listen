@@ -298,6 +298,7 @@ class XuntingPlaybackService : MediaSessionService() {
     // 临时暂停被清除后待补发的远端状态同步标记（在 UI/通知/小组件更新完成后统一发送一次）
     private var tempPauseClearedNeedsRemoteNotify: Boolean = false
     private var gapJob: Job? = null
+    private val gapPauseCoordinator = GapPauseCoordinator()
     private var seqResumeHeartbeatJob: Job? = null
     private var lastSeqResumeMediaId: String? = null
     // 续播断点高水位追踪器：防计划级大回退后短听覆盖倒退（SEQ_RESUME / BY_ROUNDS / 当日接力共用）
@@ -753,7 +754,7 @@ class XuntingPlaybackService : MediaSessionService() {
         val seqSnapshot = captureSeqResumeSnapshot()
         monitorJob?.cancel()
         cancelFadeAndReset()
-        gapJob?.cancel()
+        cancelGapPause(preserveNextForResume = false)
         cancelHomeSpeakerAutoConnect()
         seamlessResumeJob?.cancel()
         seamlessResumeJob = null
@@ -802,7 +803,7 @@ class XuntingPlaybackService : MediaSessionService() {
         seamlessResumeJob = null
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
         cancelFadeAndReset()
-        gapJob?.cancel()
+        cancelGapPause(preserveNextForResume = false)
         clearPendingPreempt()
         interruptNetdiskBufferingIfNeeded()
         serviceScope.launch {
@@ -879,6 +880,7 @@ class XuntingPlaybackService : MediaSessionService() {
     fun playTrack(trackId: Long, source: String? = null) {
         preemptOngoingRestore()
         cancelFadeAndReset()
+        cancelGapPause(preserveNextForResume = false)
         interruptNetdiskBufferingIfNeeded()
         serviceScope.launch {
             val track: TrackEntity = withContext(Dispatchers.IO) {
@@ -926,8 +928,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 sleepTimerJob = null
                 sleepTimerEndAtMs = 0L
                 sleepTimerStopAfterTrack = false
-                gapJob?.cancel()
-                gapJob = null
+                cancelGapPause(preserveNextForResume = false)
                 clearPendingPreempt()
                 seamlessResumeJob?.cancel()
                 seamlessResumeJob = null
@@ -1012,7 +1013,7 @@ class XuntingPlaybackService : MediaSessionService() {
             resumePlayback()
             return
         }
-        if (player.isPlaying) {
+        if (gapPauseCoordinator.shouldPauseOnToggle(player.isPlaying, gapJob?.isActive == true)) {
             pausePlayback(saveDailySnapshot = false)
         } else {
             resumePlayback()
@@ -1030,7 +1031,7 @@ class XuntingPlaybackService : MediaSessionService() {
         val decision = tempPauseController.pauseTemporarily(
             minutes = minutes,
             hasActivePlayback = hasActive,
-            isPlaying = player.isPlaying,
+            isPlaying = player.isPlaying || isInGapPause(),
             allowToggleOff = allowToggleOff
         )
         return when (decision) {
@@ -1051,7 +1052,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 seamlessResumeJob?.cancel()
                 seamlessResumeJob = null
                 cancelFadeAndReset()
-                gapJob?.cancel()
+                cancelGapPause(preserveNextForResume = true)
                 if (player.isPlaying) {
                     lastKnownPositionMs = player.currentPosition.coerceAtLeast(lastKnownPositionMs)
                     player.pause()
@@ -1161,7 +1162,7 @@ class XuntingPlaybackService : MediaSessionService() {
         seamlessResumeJob = null
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
         cancelFadeAndReset()
-        gapJob?.cancel()
+        cancelGapPause(preserveNextForResume = true)
         stopSeqResumeHeartbeat()
         clearPendingPreempt()
         interruptNetdiskBufferingIfNeeded()
@@ -1206,6 +1207,20 @@ class XuntingPlaybackService : MediaSessionService() {
             Log.i(TAG, "实时现场快照正在恢复中，已登记待恢复完成后自动起播")
             return
         }
+        // 停顿期被暂停后点击恢复：直接消费待续播的下一首，避免因 STATE_ENDED 误判重播旧曲或归位第 1 首
+        val pendingGapNextIdx = gapPauseCoordinator.consumePendingNextIndex(queueUnits.size)
+        if (pendingGapNextIdx != null) {
+            cancelGapPause(preserveNextForResume = false)
+            ensureForegroundAndAudioFocusForResume()
+            playUnitAt(
+                pendingGapNextIdx,
+                consumeUnitStartPositionMs(pendingGapNextIdx),
+                fadeIn = false,
+                autoPlay = true
+            )
+            return
+        }
+        cancelGapPause(preserveNextForResume = false)
         // 整列自然播完待命态 / STATE_ENDED / 最后一首末尾 500ms 内：丢弃旧断点，统一从第 1 首 00:00 重新起播
         if (queueUnits.isNotEmpty()) {
             val currentDur = currentPlaybackDurationForSettle()
@@ -1335,7 +1350,7 @@ class XuntingPlaybackService : MediaSessionService() {
     fun nextTrack() {
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
         cancelFadeAndReset()
-        gapJob?.cancel()
+        cancelGapPause(preserveNextForResume = false)
         clearPendingPreempt()
         interruptNetdiskBufferingIfNeeded()
         if (queueUnits.isEmpty()) return
@@ -1354,7 +1369,7 @@ class XuntingPlaybackService : MediaSessionService() {
     fun previousTrack() {
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
         cancelFadeAndReset()
-        gapJob?.cancel()
+        cancelGapPause(preserveNextForResume = false)
         clearPendingPreempt()
         interruptNetdiskBufferingIfNeeded()
         if (queueUnits.isEmpty()) return
@@ -1392,13 +1407,12 @@ class XuntingPlaybackService : MediaSessionService() {
     fun playQueueItemAt(index: Int) {
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
         cancelFadeAndReset()
-        gapJob?.cancel()
+        cancelGapPause(preserveNextForResume = false)
         clearPendingPreempt()
         interruptNetdiskBufferingIfNeeded()
         if (index !in queueUnits.indices) return
         queueEndedStandby = false
         resumeHighWaterTracker.clear()
-        gapJob?.cancel()
         settlePlayLogAsync(ended = false, clearBinding = true)
         clearAbLoop()
         playUnitAt(index, consumeManualSwitchStartPositionMs(index), fadeIn = false)
@@ -1437,7 +1451,7 @@ class XuntingPlaybackService : MediaSessionService() {
                     seamlessResumeJob?.cancel()
                     seamlessResumeJob = null
                     clearTempPauseAndCompensateStepClock(compensateStepClock = false)
-                    gapJob?.cancel()
+                    cancelGapPause(preserveNextForResume = true)
                     stopSeqResumeHeartbeat()
                     clearPendingPreempt()
                     persistActiveSlotProgress(naturalEnd = false, stepCompleted = false)
@@ -1640,7 +1654,7 @@ class XuntingPlaybackService : MediaSessionService() {
     /** 抢占旧播控前立即复位渐变并瞬停（配合新排课走柔和淡入，避免旧淡出尾巴打断新场次） */
     private fun stopCurrentForPreempt() {
         cancelFadeAndReset()
-        gapJob?.cancel()
+        cancelGapPause(preserveNextForResume = false)
         stopSeqResumeHeartbeat()
         if (player.isPlaying) {
             lastKnownPositionMs = player.currentPosition.coerceAtLeast(lastKnownPositionMs)
@@ -1685,7 +1699,7 @@ class XuntingPlaybackService : MediaSessionService() {
 
     /** 把编译结果装载为当前播放队列（旧计划与新时间槽共用） */
     private fun launchCompiledPlan(plan: CompiledPlan, stepIds: List<Long>) {
-        gapJob?.cancel()
+        cancelGapPause(preserveNextForResume = false)
         queueEndedStandby = false
         stopSeqResumeHeartbeat()
         lastSeqResumeMediaId = null
@@ -2759,6 +2773,7 @@ class XuntingPlaybackService : MediaSessionService() {
             finishQueueAndStop()
             return
         }
+        cancelGapPause(preserveNextForResume = false)
         queueEndedStandby = false
         userManuallyPaused = false
         seamlessResumeJob?.cancel()
@@ -3341,14 +3356,36 @@ class XuntingPlaybackService : MediaSessionService() {
             return
         }
 
-        if (gapMs > 0L) {
-            gapJob?.cancel()
-            gapJob = serviceScope.launch {
-                PlaybackHub.updateState { it.copy(inGapPause = true) }
-                delay(gapMs)
-                PlaybackHub.updateState { it.copy(inGapPause = false) }
-                playUnitAt(nextIdx, consumeUnitStartPositionMs(nextIdx), fadeIn = false)
+        val shouldWaitGap = gapPauseCoordinator.shouldWaitGapAfterTrack(
+            gapMs = gapMs,
+            currentStepId = finishedUnit?.sourceStepId,
+            nextStepId = queueUnits.getOrNull(nextIdx)?.sourceStepId,
+            nextIndex = nextIdx,
+            queueSize = queueUnits.size
+        )
+        if (shouldWaitGap) {
+            cancelGapPause(preserveNextForResume = false)
+            val gapGen = gapPauseCoordinator.beginGap(nextIdx)
+            PlaybackHub.updateState { it.copy(inGapPause = true) }
+            var job: Job? = null
+            job = serviceScope.launch {
+                var completedNormally = false
+                try {
+                    delay(gapMs)
+                    completedNormally = true
+                } finally {
+                    if (gapJob === job) {
+                        gapJob = null
+                    }
+                    if (gapPauseCoordinator.finishGap(gapGen)) {
+                        PlaybackHub.updateState { it.copy(inGapPause = false) }
+                    }
+                }
+                if (completedNormally) {
+                    playUnitAt(nextIdx, consumeUnitStartPositionMs(nextIdx), fadeIn = false)
+                }
             }
+            gapJob = job
         } else {
             playUnitAt(nextIdx, consumeUnitStartPositionMs(nextIdx), fadeIn = false)
         }
@@ -3560,7 +3597,9 @@ class XuntingPlaybackService : MediaSessionService() {
                     player.pause()
                 }
                 audioEffects.setPlayingState(false)
-                releasePlaybackWakeLock()
+                if (StepFadeOutPolicy.shouldReleaseWakeLockOnPause(hasNextStep = nextStepIdx != null)) {
+                    releasePlaybackWakeLock()
+                }
                 if (nextStepIdx == null) {
                     userManuallyPaused = true
                     wasPlayingBeforeRouteSwitch = false
@@ -3599,6 +3638,19 @@ class XuntingPlaybackService : MediaSessionService() {
         return null
     }
 
+    /** 当前是否处于曲间静音停顿倒计时 */
+    private fun isInGapPause(): Boolean =
+        gapJob?.isActive == true || gapPauseCoordinator.isInGapPause
+
+    /** 统一取消曲间停顿任务并可靠复位 PlaybackHub.inGapPause（供暂停/切歌/停播/抢占/清队列复用） */
+    private fun cancelGapPause(preserveNextForResume: Boolean = false): Boolean {
+        gapJob?.cancel()
+        gapJob = null
+        val wasInGap = gapPauseCoordinator.cancelGap(preserveNextForResume)
+        PlaybackHub.updateState { if (it.inGapPause) it.copy(inGapPause = false) else it }
+        return wasInGap
+    }
+
     /** 统一取消淡入淡出协程并立即将软音量复位为 1.0f（用于瞬停、切歌、打断、抢占、清空队列与销毁） */
     private fun cancelFadeAndReset() {
         stepFadeOutInProgress = false
@@ -3624,7 +3676,7 @@ class XuntingPlaybackService : MediaSessionService() {
         // 1. 取消临停/fade/gap/pendingPreempt
         clearTempPauseAndCompensateStepClock(compensateStepClock = false)
         cancelFadeAndReset()
-        gapJob?.cancel()
+        cancelGapPause(preserveNextForResume = false)
         clearPendingPreempt()
         // 2. 按需清理当日接力
         if (clearContinueDaily) clearContinueDailySnapshots()
@@ -4063,6 +4115,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 tempPauseResumeAtMs = tempResumeAt,
                 tempPauseMinutes = tempMinutes,
                 softStopPendingFinish = softStopWaitingTrackEnd,
+                inGapPause = gapPauseCoordinator.isInGapPause,
                 hasActiveSession = hasActiveSession,
                 isRestoringSession = isRestoringSession,
                 stateSynced = true

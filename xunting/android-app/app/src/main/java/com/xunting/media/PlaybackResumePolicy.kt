@@ -419,3 +419,97 @@ object StepTransitionPolicy {
         )
     }
 }
+
+/**
+ * 曲间停顿（gapMs）协调状态机（线程安全，带代际号防过期协程 finally 竞态）：
+ * - 仅在同一步骤内（currentStepId == nextStepId）且下一曲有效时才等待 gapMs，跨步骤直接衔接；
+ * - 停顿倒计时期间点击播放/暂停视为暂停：取消停顿、复位 inGapPause 并保留 pendingNextIndex 供恢复时直接播下一首；
+ * - 切歌、停播、清队列、新开播等操作通过 cancelGap(preserveNextForResume = false) 立即清空 pendingNextIndex。
+ */
+class GapPauseCoordinator {
+
+    private var generation: Long = 0L
+    private var inGapPause: Boolean = false
+    private var activeGapNextIndex: Int? = null
+    private var pendingGapNextIndex: Int? = null
+
+    val isInGapPause: Boolean
+        @Synchronized get() = inGapPause
+
+    val pendingNextIndex: Int?
+        @Synchronized get() = pendingGapNextIndex
+
+    /** 是否应在当前曲自然结束后等待 gapMs 静音停顿 */
+    fun shouldWaitGapAfterTrack(
+        gapMs: Long,
+        currentStepId: Long?,
+        nextStepId: Long?,
+        nextIndex: Int,
+        queueSize: Int
+    ): Boolean {
+        if (gapMs <= 0L) return false
+        if (nextIndex !in 0 until queueSize) return false
+        if (currentStepId != nextStepId) return false
+        return true
+    }
+
+    /** 点击 togglePlayPause 时是否应视为暂停（播放器出声中或正处于曲间停顿倒计时） */
+    @Synchronized
+    fun shouldPauseOnToggle(isPlayerPlaying: Boolean, isGapJobActive: Boolean): Boolean {
+        return isPlayerPlaying || isGapJobActive || inGapPause
+    }
+
+    /** 开启新一轮曲间停顿倒计时，返回本次停顿的唯一代际号 */
+    @Synchronized
+    fun beginGap(nextIndex: Int): Long {
+        generation += 1L
+        inGapPause = true
+        activeGapNextIndex = nextIndex
+        pendingGapNextIndex = null
+        return generation
+    }
+
+    /** 仅当仍属于当前有效代际时复位 inGapPause，防止被取消的旧协程误清新一轮停顿 */
+    @Synchronized
+    fun finishGap(gen: Long): Boolean {
+        if (gen != generation) return false
+        inGapPause = false
+        activeGapNextIndex = null
+        return true
+    }
+
+    /**
+     * 取消当前停顿并复位状态；返回值表示取消前是否处于停顿中。
+     * - preserveNextForResume = true：停顿期暂停时保留待续播下一首下标（若重复暂停且当前不在停顿中，保持既有 pending 不被覆盖）
+     * - preserveNextForResume = false：切歌/停播/清队列/新开播时彻底清空待续播下标
+     */
+    @Synchronized
+    fun cancelGap(preserveNextForResume: Boolean): Boolean {
+        val wasInGap = inGapPause
+        if (preserveNextForResume) {
+            if (wasInGap) {
+                pendingGapNextIndex = activeGapNextIndex
+            }
+        } else {
+            pendingGapNextIndex = null
+        }
+        generation += 1L
+        inGapPause = false
+        activeGapNextIndex = null
+        return wasInGap
+    }
+
+    /** 消费并返回有效的待续播下一首下标（越界时安全返回 null） */
+    @Synchronized
+    fun consumePendingNextIndex(queueSize: Int): Int? {
+        val next = pendingGapNextIndex
+        pendingGapNextIndex = null
+        return next?.takeIf { it in 0 until queueSize }
+    }
+}
+
+/** 步骤到点淡出切换策略（纯函数，便于单测） */
+object StepFadeOutPolicy {
+    /** 淡出停播后若存在待衔接的同槽下一步，保持 WakeLock 持锁直至切入下一步，消除无锁切换空窗 */
+    fun shouldReleaseWakeLockOnPause(hasNextStep: Boolean): Boolean = !hasNextStep
+}
