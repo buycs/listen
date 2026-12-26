@@ -366,23 +366,23 @@
     <!-- 设备体检紧凑折叠条 -->
     <div class="sec" style="margin-top:20px">
       <div class="group">
-        <button type="button" class="row" @click="healthOpen = !healthOpen">
+        <button type="button" class="row health-row" :class="healthOpen ? 'is-open' : ''" @click="healthOpen = !healthOpen">
           <span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-radio"/></svg></span>
           <div class="r-main">
-            <div class="r-t" x-text="hasExpiredCloudProvider() ? '网盘服务需留意' : '播放端体检正常'"></div>
-            <div class="r-s ellipsis num" x-text="healthSummaryLine()"></div>
+            <div class="r-t" :style="healthHeadlineStyle()" x-text="healthHeadline()"></div>
+            <div class="r-s ellipsis num" x-show="!healthOpen" x-text="healthSummaryLine()"></div>
           </div>
           <svg class="i sm" style="color:var(--ink-3);transition:transform var(--base)" :style="healthOpen ? 'transform:rotate(180deg)' : ''" aria-hidden="true"><use href="#i-chev-d"/></svg>
         </button>
         <div class="health-grid" x-show="healthOpen">
           <div>
-            <div class="hl">电量 / 温度</div>
-            <div class="hv num" x-text="(status.health.batteryPct || 0) + '%'"></div>
-            <div class="hs" x-text="Math.round(status.health.batteryTempC || 0) + '℃' + (status.health.charging ? ' · 充电中' : '')"></div>
+            <div class="hl">电量 · 温度</div>
+            <div class="hv num" :style="healthBatteryStyle()"><span x-text="healthBatteryPct() + '%'"></span><span class="hv-dot" aria-hidden="true">·</span><span x-text="healthBatteryTempC() + '℃'"></span></div>
+            <div class="hs" x-text="healthChargingLabel()"></div>
           </div>
           <div>
             <div class="hl">剩余存储</div>
-            <div class="hv num" x-text="(status.health.freeStorageGb || 0) + ' GB'"></div>
+            <div class="hv num" :style="healthStorageStyle()" x-text="(status.health.freeStorageGb || 0) + ' GB'"></div>
             <div class="hs num" x-text="Number(status.health.totalStorageGb || 0) > 0 ? ('共 ' + formatStorageTotalGb(status.health.totalStorageGb) + ' GB') : '本机可用'"></div>
           </div>
           <div>

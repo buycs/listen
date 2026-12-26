@@ -107,7 +107,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   :root { --fast: 0ms; --base: 0ms; --sheet: 0ms; }
-  .t-sub-viewport.is-looping { -webkit-mask-image: none; mask-image: none; }
+  .t-sub-viewport.is-looping, .t-sub-viewport.is-looping.is-scrolling { -webkit-mask-image: none; mask-image: none; }
   .t-sub-viewport .marquee-copy { display: none !important; }
   .t-sub-inner { transform: none !important; display: block !important; width: 100% !important; overflow: hidden; text-overflow: ellipsis; }
 }
@@ -244,6 +244,10 @@ svg.i.xs { width: 15px; height: 15px; }
 .top-sub-row { display: flex; align-items: center; gap: 5px; font-size: 12px; line-height: 16px; color: var(--ink-2); min-width: 0; }
 .t-sub-viewport { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; position: relative; }
 .t-sub-viewport.is-looping {
+  -webkit-mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 14px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 0, #000 calc(100% - 14px), transparent 100%);
+}
+.t-sub-viewport.is-looping.is-scrolling {
   -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 10px, #000 calc(100% - 14px), transparent 100%);
   mask-image: linear-gradient(90deg, transparent 0, #000 10px, #000 calc(100% - 14px), transparent 100%);
 }
@@ -835,13 +839,17 @@ button.row:disabled { opacity: .45; cursor: not-allowed; }
 .next-acts { display: flex; gap: 10px; margin-top: 14px; }
 .next-acts .btn { flex: 1; height: 40px; font-size: 13.5px; }
 
-.health-grid { display: grid; grid-template-columns: repeat(3, 1fr); border-top: 1px solid var(--line); }
-.health-grid > div { padding: 12px 8px 13px 12px; position: relative; min-width: 0; }
-.health-grid > div + div::before { content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 1px; background: var(--line); }
+.health-row.is-open { min-height: 44px; padding-top: 10px; padding-bottom: 10px; }
+.health-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 0 14px; border-top: 1px solid var(--line); }
+.health-grid > div { padding: 11px 8px 12px 10px; position: relative; min-width: 0; }
+.health-grid > div:first-child { padding-left: 0; }
+.health-grid > div:last-child { padding-right: 0; }
+.health-grid > div + div::before { content: ""; position: absolute; left: 0; top: 12px; bottom: 12px; width: 1px; background: var(--line); }
 .health-grid .hl, .health-grid .hv, .health-grid .hs { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.health-grid .hl { font-size: 11.5px; color: var(--ink-3); }
-.health-grid .hv { font-size: 15.5px; font-weight: 600; margin-top: 3px; }
-.health-grid .hs { font-size: 11.5px; color: var(--ink-2); margin-top: 1px; }
+.health-grid .hl { font-size: 11.5px; line-height: 16px; color: var(--ink-3); }
+.health-grid .hv { font-size: 15.5px; line-height: 21px; font-weight: 600; margin-top: 3px; white-space: nowrap; }
+.health-grid .hv-dot { display: inline-block; margin: 0 1px; opacity: .55; font-weight: 500; }
+.health-grid .hs { font-size: 11.5px; line-height: 16px; color: var(--ink-2); margin-top: 1px; }
 .blind-tip { margin: 22px var(--px) 0; text-align: center; font-size: 12px; color: var(--ink-3); }
 
 /* ============================================================

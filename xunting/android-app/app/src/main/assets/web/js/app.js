@@ -2011,13 +2011,78 @@ function xuntingApp() {
       return Number.isInteger(n) ? String(n) : n.toFixed(1);
     },
 
-    /** 播控首页底部设备体检精简摘要（补充电态并统一 ℃），避免窄屏末尾截断 */
+    /** 体检卡电量百分比（四舍五入为整数） */
+    healthBatteryPct() {
+      const h = (this.status && this.status.health) || {};
+      return Math.round(Number(h.batteryPct) || 0);
+    },
+
+    /** 体检卡电池温度（四舍五入为整数 ℃） */
+    healthBatteryTempC() {
+      const h = (this.status && this.status.health) || {};
+      return Math.round(Number(h.batteryTempC) || 0);
+    },
+
+    /** 体检卡展开态第二行：纯净三态充电状态 */
+    healthChargingLabel() {
+      const h = (this.status && this.status.health) || {};
+      const pct = this.healthBatteryPct();
+      if (h.charging && pct >= 100) return '已充满';
+      if (h.charging) return '充电中';
+      return '未充电';
+    },
+
+    /** 体检异常判定（严格对齐 Android SettingsScreen.kt 口径） */
+    healthFlags() {
+      const h = (this.status && this.status.health) || {};
+      const pct = this.healthBatteryPct();
+      const tempRaw = Number(h.batteryTempC) || 0;
+      const freeGb = Number(h.freeStorageGb) || 0;
+      return {
+        lowBattery: pct >= 1 && pct <= 15 && !h.charging,
+        highTemp: tempRaw >= 42,
+        lowStorage: freeGb > 0 && freeGb < 1,
+        expiredCloud: this.hasExpiredCloudProvider()
+      };
+    },
+
+    /** 体检卡头部主标题（优先级与 Android 设置页一致） */
+    healthHeadline() {
+      const f = this.healthFlags();
+      if (f.expiredCloud) return '网盘服务需留意';
+      if (f.lowStorage) return '播放端存储紧张';
+      if (f.highTemp) return '播放端温度偏高';
+      if (f.lowBattery) return '播放端电量偏低';
+      return '播放端体检正常';
+    },
+
+    healthHeadlineStyle() {
+      const f = this.healthFlags();
+      if (f.expiredCloud || f.lowStorage || f.highTemp) return 'color:var(--danger)';
+      if (f.lowBattery) return 'color:var(--amber)';
+      return '';
+    },
+
+    healthBatteryStyle() {
+      const f = this.healthFlags();
+      if (f.highTemp) return 'color:var(--danger)';
+      if (f.lowBattery) return 'color:var(--amber)';
+      return '';
+    },
+
+    healthStorageStyle() {
+      const f = this.healthFlags();
+      if (f.lowStorage) return 'color:var(--danger)';
+      return '';
+    },
+
+    /** 播控首页底部设备体检精简摘要（区分已充满/充电中，未充电不拼防截断） */
     healthSummaryLine() {
       const h = (this.status && this.status.health) || {};
-      const pct = h.batteryPct || 0;
-      const temp = Math.round(h.batteryTempC || 0);
+      const pct = this.healthBatteryPct();
+      const temp = this.healthBatteryTempC();
       const free = h.freeStorageGb || 0;
-      const chg = h.charging ? ' · 充电中' : '';
+      const chg = h.charging ? (pct >= 100 ? ' · 已充满' : ' · 充电中') : '';
       const cloud = this.hasExpiredCloudProvider() ? '网盘异常' : (h.openListAlive ? '网盘正常' : '网盘未启');
       return '电量 ' + pct + '% · ' + temp + '℃' + chg + ' · 剩 ' + free + 'GB · ' + cloud;
     },
@@ -6225,17 +6290,32 @@ function xuntingApp() {
       restart();
     },
 
-    /** 顶栏副标防硬切舒缓跑马灯：仅溢出时滚动，开头短暂停顿，兼容减弱动态效果 */
+    /** 顶栏副标防硬切舒缓跑马灯：仅溢出时滚动；停顿期无左侧渐隐，避免首字左侧泛白 */
     initSubMarquee(wrap) {
       const inner = wrap.firstElementChild;
       if (!inner || inner.children.length < 2) return;
       const first = inner.children[0];
       const second = inner.children[1];
       let anim = null;
+      let pauseTimer = null;
+      let runToken = 0;
+      const pauseMs = 1800;
       const reducedQuery = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)');
+      const stop = () => {
+        runToken += 1;
+        if (pauseTimer !== null) {
+          clearTimeout(pauseTimer);
+          pauseTimer = null;
+        }
+        if (anim) {
+          anim.onfinish = null;
+          anim.cancel();
+          anim = null;
+        }
+        wrap.classList.remove('is-scrolling');
+      };
       const restart = () => {
-        if (anim) anim.cancel();
-        anim = null;
+        stop();
         if (reducedQuery && reducedQuery.matches) {
           wrap.classList.remove('is-looping');
           return;
@@ -6247,18 +6327,30 @@ function xuntingApp() {
         if (!overflow || !inner.animate) return;
         const segment = second.getBoundingClientRect().left - first.getBoundingClientRect().left;
         if (!(segment > 0)) return;
-        const pauseMs = 1800;
         const moveMs = Math.max(2600, segment * 45); // 约 22px/秒，比曲名更舒缓
-        const totalMs = pauseMs + moveMs;
-        const pauseRatio = Math.min(0.45, pauseMs / totalMs);
-        anim = inner.animate(
-          [
-            { transform: 'translateX(0)', offset: 0 },
-            { transform: 'translateX(0)', offset: pauseRatio },
-            { transform: `translateX(-${segment}px)`, offset: 1 }
-          ],
-          { duration: totalMs, iterations: Infinity }
-        );
+        const scheduleCycle = (token) => {
+          if (token !== runToken || wrap.isConnected === false) return;
+          // 停顿在起点：去掉 is-scrolling，仅保留右侧渐隐，首字左侧清晰无遮罩
+          wrap.classList.remove('is-scrolling');
+          pauseTimer = setTimeout(() => {
+            pauseTimer = null;
+            if (token !== runToken || wrap.isConnected === false) return;
+            wrap.classList.add('is-scrolling');
+            anim = inner.animate(
+              [
+                { transform: 'translateX(0)' },
+                { transform: `translateX(-${segment}px)` }
+              ],
+              { duration: moveMs, iterations: 1, easing: 'linear' }
+            );
+            anim.onfinish = () => {
+              if (token !== runToken) return;
+              anim = null;
+              scheduleCycle(token);
+            };
+          }, pauseMs);
+        };
+        scheduleCycle(runToken);
       };
       if (window.ResizeObserver) {
         const ro = new ResizeObserver(restart);
