@@ -34,6 +34,12 @@ val hasFixedKeystore = fixedStoreFile != null &&
     fixedKeyAlias != null &&
     fixedKeyPassword != null
 
+// 关于页「支持项目」入口编译开关：默认开启；上架应用商店等场景可经 -PenableSponsorEntry=false 一键隐藏
+val enableSponsorEntry = providers.gradleProperty("enableSponsorEntry").orNull
+    ?.trim()
+    ?.let { !it.equals("false", ignoreCase = true) }
+    ?: true
+
 android {
     namespace = "com.xunting"
     compileSdk = 35
@@ -44,6 +50,9 @@ android {
         targetSdk = 34
         versionCode = 13
         versionName = "1.0.9"
+
+        // BuildConfig.ENABLE_SPONSOR_ENTRY：关于页右侧「支持项目」按钮是否渲染（关闭时「检查更新」铺满整行）
+        buildConfigField("boolean", "ENABLE_SPONSOR_ENTRY", enableSponsorEntry.toString())
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {

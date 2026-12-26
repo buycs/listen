@@ -1,0 +1,127 @@
+package com.xunting.ui
+
+import com.xunting.update.UpdateCheckResult
+import com.xunting.update.UpdateCheckUiState
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AboutPagePolicyTest {
+
+    @Test
+    fun `guide link points to docs site and sponsor link extends guide path`() {
+        assertEquals("https://docs.xtbox.top/listen", AboutPagePolicy.USER_GUIDE_URL)
+        assertEquals(AboutPagePolicy.USER_GUIDE_URL + "/sponsor", AboutPagePolicy.SPONSOR_URL)
+    }
+
+    @Test
+    fun `feedback mailto uri keeps plain address and percent-encodes subject`() {
+        assertEquals("support@xtbox.top", AboutPagePolicy.SUPPORT_EMAIL)
+        assertEquals(
+            "mailto:support@xtbox.top?subject=%5B%E6%8B%BE%E7%BA%A7%E4%BC%B4%E5%90%AC%E5%8F%8D%E9%A6%88%5D",
+            AboutPagePolicy.feedbackMailToUri()
+        )
+    }
+
+    @Test
+    fun `wechat entry copies the official account name only`() {
+        assertEquals("拾级伴学", AboutPagePolicy.OFFICIAL_ACCOUNT_NAME)
+    }
+
+    @Test
+    fun `single-line subtitle is slogan followed by version and license without build number`() {
+        assertEquals("安静陪伴 拾级而上", AboutPagePolicy.SLOGAN)
+        assertEquals(" · v1.0.9 · AGPL-3.0", AboutPagePolicy.subtitleSuffix("1.0.9"))
+        val whole = AboutPagePolicy.SLOGAN + AboutPagePolicy.subtitleSuffix("1.0.9")
+        assertEquals("安静陪伴 拾级而上 · v1.0.9 · AGPL-3.0", whole)
+        assertFalse(whole.contains("("))
+    }
+
+    @Test
+    fun `check-update button label reflects existing update state`() {
+        assertEquals("检查更新", AboutPagePolicy.updateButtonLabel(UpdateCheckUiState.Idle))
+        assertEquals("正在检查…", AboutPagePolicy.updateButtonLabel(UpdateCheckUiState.Checking))
+
+        val upToDate = AboutPagePolicy.updateButtonLabel(
+            UpdateCheckUiState.Done(UpdateCheckResult.UpToDate(latestVersionCode = 13, latestVersionName = "1.0.9"))
+        )
+        assertEquals("已是最新", upToDate)
+
+        val updateAvailable = AboutPagePolicy.updateButtonLabel(
+            UpdateCheckUiState.Done(
+                UpdateCheckResult.UpdateAvailable(
+                    latestVersionCode = 14,
+                    latestVersionName = "1.0.10",
+                    releaseNotes = emptyList(),
+                    downloadUrl = "https://example.com/app.apk"
+                )
+            )
+        )
+        assertEquals("检查更新", updateAvailable)
+
+        val failed = AboutPagePolicy.updateButtonLabel(
+            UpdateCheckUiState.Done(UpdateCheckResult.Failed("网络异常"))
+        )
+        assertEquals("检查更新", failed)
+    }
+
+    @Test
+    fun `core embedded components match copyleft notices`() {
+        assertEquals(2, AboutPagePolicy.coreComponents.size)
+
+        val openList = AboutPagePolicy.coreComponents[0]
+        assertEquals("OpenList", openList.name)
+        assertEquals("v4.2.10", openList.version)
+        assertEquals("AGPL-3.0", openList.license)
+        assertEquals("https://github.com/OpenListTeam/OpenList", openList.sourceUrl)
+
+        val ffmpeg = AboutPagePolicy.coreComponents[1]
+        assertEquals("Jellyfin Media3 FFmpeg", ffmpeg.name)
+        assertEquals("1.5.0+1", ffmpeg.version)
+        assertEquals("GPL-3.0", ffmpeg.license)
+        assertEquals("https://github.com/jellyfin/jellyfin-androidx-media", ffmpeg.sourceUrl)
+
+        AboutPagePolicy.coreComponents.forEach { component ->
+            assertTrue(component.name.isNotBlank())
+            assertTrue(component.purpose.isNotBlank())
+            assertTrue(component.sourceUrl.startsWith("https://"))
+        }
+    }
+
+    @Test
+    fun `framework tag cloud lists the seven apache frameworks in display order`() {
+        assertEquals(
+            listOf("Jetpack Compose", "AndroidX Media3", "Room", "Ktor", "OkHttp", "HiveMQ MQTT", "ZXing"),
+            AboutPagePolicy.frameworkTags
+        )
+        assertEquals("主要开源框架 · Apache-2.0", AboutPagePolicy.FRAMEWORK_SECTION_TITLE)
+    }
+
+    @Test
+    fun `full notices link targets the notices file in the source repository`() {
+        assertEquals(
+            "https://github.com/buycs/listen/blob/main/THIRD_PARTY_NOTICES.md",
+            AboutPagePolicy.NOTICES_FILE_URL
+        )
+        assertEquals("完整依赖清单见源码仓库 THIRD_PARTY_NOTICES", AboutPagePolicy.NOTICES_FILE_LINK_TEXT)
+    }
+
+    @Test
+    fun `notices screen text never contains raw markdown symbols`() {
+        val texts = AboutPagePolicy.noticeDisplayTexts()
+        assertTrue(texts.size > 10)
+        texts.forEach { text ->
+            assertFalse("raw markdown in: $text", AboutPagePolicy.hasRawMarkdown(text))
+        }
+    }
+
+    @Test
+    fun `raw markdown detector recognizes every forbidden marker`() {
+        listOf("# 标题", "a | b", "---", "`code`", "**bold**").forEach { text ->
+            assertTrue(text, AboutPagePolicy.hasRawMarkdown(text))
+        }
+        assertFalse(AboutPagePolicy.hasRawMarkdown("v4.2.10 · 网盘挂载服务"))
+        assertFalse(AboutPagePolicy.hasRawMarkdown("完整依赖清单见源码仓库 THIRD_PARTY_NOTICES"))
+    }
+}
