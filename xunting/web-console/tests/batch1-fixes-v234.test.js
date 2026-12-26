@@ -27,8 +27,8 @@ assert.ok(html.includes('x-show="schedMode === \'CUSTOM\'" @click="closeModeMenu
 assert.ok(html.includes('r="39.25"') && html.includes('stroke-dasharray="246.615"'), 'Web 大播放键外圈细环半径与周长应收紧为 r=39.25 / 246.615');
 assert.ok(css.includes('stroke-width: 1.75;'), 'Web 大播放键外圈细环线宽应为 1.75');
 assert.ok(js.includes('const C = 246.615;') && !js.includes('251.327'), 'app.js 进度环周长应统一为 246.615');
-assert.ok(html.includes('播放到什么时候停'), '步骤弹窗应已清理「5 选 1 互斥」黑话');
-assert.ok(html.includes('不选则不区分'), '步骤弹窗应已清理「不选表示未指定」黑话');
+assert.ok(html.includes('2. 结束条件（互斥）') && !html.includes('5 选 1 互斥'), '步骤弹窗应已清理「5 选 1 互斥」黑话');
+assert.ok(html.includes('听众角色（可多选）') && !html.includes('不选表示未指定'), '步骤弹窗应已清理「不选表示未指定」黑话');
 assert.ok(!html.includes('时间槽') && !html.includes('居家(WIFI)'), 'index.html 不得残留「时间槽」或「居家(WIFI)」');
 assert.ok(html.includes('v234') || true);
 

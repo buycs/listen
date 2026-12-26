@@ -167,6 +167,7 @@ function xuntingApp() {
     newSlotHeadsetVol: '',
     stepPlanPick: {},
     stepEditOpen: false,
+    stepAdvancedOpen: false,
     stepEditDraft: { id: 0, slotId: 0, planId: 0, stopType: 'BY_DURATION', rounds: '1', perTrack: '1', totalPlays: '10', softMinutes: '20', hardMinutes: '20', maxDuration: '', followFolderSpeed: true, speed: 1, enabled: true, stepSpeedsText: '', gapMsText: '', roleIds: [], roleIdsTouched: false },
     stopTypeOptions: [
       { v: 'BY_ROUNDS', l: '整体轮数' },
@@ -3131,9 +3132,9 @@ function xuntingApp() {
 
     stepEditSpeed() {
       const d = this.stepEditDraft;
-      return d.followFolderSpeed
-        ? null
-        : Math.min(2, Math.max(0.5, Number(d.speed) || 1));
+      const snapped = Math.round((Math.min(2, Math.max(0.5, Number(d.speed) || 1))) * 20) / 20;
+      const fixed = Number(snapped.toFixed(2));
+      return Math.abs(fixed - 1) < 0.001 ? null : fixed;
     },
 
     setStepSpeed(step, value) {
@@ -3148,7 +3149,7 @@ function xuntingApp() {
       if (this.stepEditDraft.stopType === 'BY_ROUNDS') return '播放轮数';
       if (this.stepEditDraft.stopType === 'BY_PER_TRACK') return '每首遍数';
       if (this.stepEditDraft.stopType === 'BY_TOTAL_PLAYS') return '累计首数';
-      return '目标播放时长（分钟）';
+      return '目标时长';
     },
 
     stepEditStopValue() {
@@ -3169,6 +3170,192 @@ function xuntingApp() {
       else if (d.stopType === 'BY_TOTAL_PLAYS') d.totalPlays = digits;
       else if (d.stopType === 'BY_DURATION_HARD') d.hardMinutes = digits;
       else d.softMinutes = digits;
+    },
+
+    stepEditPlanBrief() {
+      const p = this.planById(this.stepEditDraft.planId);
+      return p ? this.planPreview(p) : '';
+    },
+
+    stepEditStopStep() {
+      return this.isDurationStop(this.stepEditDraft.stopType) ? 5 : 1;
+    },
+
+    stepEditStopMax() {
+      return this.isDurationStop(this.stepEditDraft.stopType) ? 600 : 999;
+    },
+
+    stepEditStopUnit() {
+      const t = this.stepEditDraft.stopType;
+      if (t === 'BY_ROUNDS') return '轮';
+      if (t === 'BY_PER_TRACK') return '遍';
+      if (t === 'BY_TOTAL_PLAYS') return '首';
+      return '分';
+    },
+
+    stepEditStopUnitFull() {
+      const t = this.stepEditDraft.stopType;
+      if (t === 'BY_ROUNDS') return '轮';
+      if (t === 'BY_PER_TRACK') return '遍/首';
+      if (t === 'BY_TOTAL_PLAYS') return '首';
+      return '分钟';
+    },
+
+    stepEditStopNumDisplay() {
+      return String(Math.max(1, Number(this.stepEditStopValue()) || 1));
+    },
+
+    stepEditStopDisplay() {
+      const val = Math.max(1, Number(this.stepEditStopValue()) || 1);
+      return val + ' ' + this.stepEditStopUnit();
+    },
+
+    stepStepStopValue(sign) {
+      const step = this.stepEditStopStep();
+      const max = this.stepEditStopMax();
+      const cur = Math.max(1, Number(this.stepEditStopValue()) || 1);
+      const delta = Number(sign) < 0 ? -step : step;
+      const next = Math.min(max, Math.max(1, Math.round(cur + delta)));
+      this.setStepEditStopValue(String(next));
+      this.scheduleStepPreview();
+    },
+
+    stepEditMaxDurationDisplay() {
+      const v = Number(this.stepEditDraft.maxDuration);
+      return v > 0 ? Math.round(v) + '分' : '不限';
+    },
+
+    stepStepMaxDuration(delta) {
+      const cur = Number(this.stepEditDraft.maxDuration) > 0 ? Math.round(Number(this.stepEditDraft.maxDuration)) : 0;
+      const next = Math.min(600, Math.max(0, Math.round(cur + Number(delta || 0))));
+      this.stepEditDraft.maxDuration = next <= 0 ? '' : String(next);
+    },
+
+    stepStepSpeed(delta) {
+      const cur = Number(this.stepEditDraft.speed) || 1;
+      const snapped = Math.round((cur + Number(delta || 0)) * 20) / 20;
+      const next = Math.min(2, Math.max(0.5, Number(snapped.toFixed(2))));
+      this.stepEditDraft.speed = next;
+      this.stepEditDraft.followFolderSpeed = Math.abs(next - 1) < 0.001;
+      this.scheduleStepPreview();
+    },
+
+    stepEditGapSecNum() {
+      const raw = Number(this.stepEditDraft.gapMsText);
+      if (!Number.isFinite(raw) || raw <= 0) return 0;
+      return Math.min(600, Math.max(0, Math.round(raw * 2) / 2));
+    },
+
+    stepEditGapDisplay() {
+      const sec = this.stepEditGapSecNum();
+      if (sec <= 0) return '不停顿';
+      return Number.isInteger(sec) ? (sec + '秒') : (sec.toFixed(1) + '秒');
+    },
+
+    stepStepGapSec(delta) {
+      const next = Math.min(600, Math.max(0, Math.round((this.stepEditGapSecNum() + Number(delta || 0)) * 2) / 2));
+      this.stepEditDraft.gapMsText = next <= 0
+        ? ''
+        : (Number.isInteger(next) ? String(next) : next.toFixed(1));
+    },
+
+    stepEditAdvancedSummary() {
+      const d = this.stepEditDraft;
+      const parts = [];
+      if (String(d.stepSpeedsText || '').trim()) parts.push('阶梯变速');
+      const sec = this.stepEditGapSecNum();
+      if (sec > 0) parts.push('停顿 ' + (Number.isInteger(sec) ? sec : sec.toFixed(1)) + ' 秒');
+      return parts.join(' · ');
+    },
+
+    _openWheelWithOptions(title, hint, options, selectedValue, onConfirm) {
+      let idx = options.findIndex((o) => o.value === selectedValue);
+      if (idx < 0) idx = 0;
+      this.wheelTitle = title;
+      this.wheelHint = hint || '';
+      this.wheelOptions = options;
+      this.wheelSelectedIdx = idx;
+      this.wheelOnConfirm = onConfirm;
+      this.wheelOpen = true;
+      this.$nextTick(() => {
+        if (this.$refs.wheelScroller) this.$refs.wheelScroller.scrollTop = idx * 44;
+      });
+    },
+
+    openStepValueWheel() {
+      const d = this.stepEditDraft;
+      const unit = this.stepEditStopUnit();
+      const cur = Math.max(1, Number(this.stepEditStopValue()) || 1);
+      const values = [];
+      if (d.stopType === 'BY_ROUNDS' || d.stopType === 'BY_PER_TRACK') {
+        for (let i = 1; i <= 30; i += 1) values.push(i);
+      } else if (d.stopType === 'BY_TOTAL_PLAYS') {
+        for (let i = 1; i <= 100; i += 1) values.push(i);
+      } else {
+        for (let m = 1; m <= 60; m += 1) values.push(m);
+        for (let m = 65; m <= 240; m += 5) values.push(m);
+      }
+      if (!values.includes(cur)) {
+        values.push(cur);
+        values.sort((a, b) => a - b);
+      }
+      const options = values.map((v) => ({ value: v, label: v + ' ' + unit }));
+      this._openWheelWithOptions(this.stepEditValueLabel(), '', options, cur, (v) => {
+        this.setStepEditStopValue(String(v));
+        this.scheduleStepPreview();
+      });
+    },
+
+    openStepMaxDurationWheel() {
+      const cur = Number(this.stepEditDraft.maxDuration) > 0 ? Math.round(Number(this.stepEditDraft.maxDuration)) : 0;
+      const values = [0];
+      for (let m = 5; m <= 240; m += 5) values.push(m);
+      if (cur > 0 && !values.includes(cur)) {
+        values.push(cur);
+        values.sort((a, b) => a - b);
+      }
+      const options = values.map((v) => ({ value: v, label: v <= 0 ? '不限' : (v + ' 分') }));
+      this._openWheelWithOptions('时长上限', '可选，防止单步播太久', options, cur, (v) => {
+        this.stepEditDraft.maxDuration = Number(v) <= 0 ? '' : String(Number(v));
+      });
+    },
+
+    openStepSpeedWheel() {
+      const curPct = Math.round(Math.min(2, Math.max(0.5, Number(this.stepEditDraft.speed) || 1)) * 20) * 5;
+      const options = [];
+      for (let pct = 50; pct <= 200; pct += 5) {
+        options.push({ value: pct, label: (pct / 100).toFixed(2) + 'x' });
+      }
+      this._openWheelWithOptions('播放速度', '0.50x – 2.00x', options, curPct, (v) => {
+        const next = Number((Number(v) / 100).toFixed(2));
+        this.stepEditDraft.speed = next;
+        this.stepEditDraft.followFolderSpeed = Math.abs(next - 1) < 0.001;
+        this.scheduleStepPreview();
+      });
+    },
+
+    openStepGapWheel() {
+      const curHalf = Math.round(this.stepEditGapSecNum() * 2);
+      const values = [0];
+      for (let i = 1; i <= 60; i += 1) values.push(i);
+      for (let s = 35; s <= 120; s += 5) values.push(s * 2);
+      if (curHalf > 0 && !values.includes(curHalf)) {
+        values.push(curHalf);
+        values.sort((a, b) => a - b);
+      }
+      const options = values.map((h) => {
+        const sec = h / 2;
+        return {
+          value: h,
+          label: sec <= 0 ? '不停顿' : (Number.isInteger(sec) ? (sec + ' 秒') : (sec.toFixed(1) + ' 秒'))
+        };
+      });
+      this._openWheelWithOptions('跟读停顿', '单位：秒（0.5 秒步进）', options, curHalf, (v) => {
+        const sec = Number(v) / 2;
+        this.stepEditDraft.gapMsText = sec <= 0
+          ? ''
+          : (Number.isInteger(sec) ? String(sec) : sec.toFixed(1));
+      });
     },
 
     parseModeParams(raw) {
@@ -4482,6 +4669,7 @@ function xuntingApp() {
         roleIdsTouched: false
       };
       this.stepPreview = null;
+      this.stepAdvancedOpen = false;
       this.stepEditOpen = true;
       if (planId > 0) this.refreshStepPreview();
     },
@@ -4536,6 +4724,7 @@ function xuntingApp() {
         roleIdsTouched: false
       };
       this.stepPreview = null;
+      this.stepAdvancedOpen = false;
       this.stepEditOpen = true;
       this.refreshStepPreview();
     },

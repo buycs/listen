@@ -1685,62 +1685,24 @@
 
   <!-- 编辑播放步骤弹窗（置于全局弹层区且层级高于 slotEditOpen，确保嵌套打开始终置顶） -->
   <div class="modal-backdrop" x-show="stepEditOpen" :hidden="!stepEditOpen" hidden @click.self="stepEditOpen = false" style="z-index:68;" x-cloak>
-    <div class="modal-sheet tall">
+    <div class="modal-sheet tall step-editor-sheet">
       <div class="grab"></div>
       <div class="sh-h"><h3 x-text="stepEditDraft.id ? '步骤播放方式' : '添加播放步骤'"></h3><button type="button" class="ibtn faint" @click="stepEditOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-sub">放什么 · 放多久 · 怎么放</div>
       <div class="sh-b">
-        <template x-if="!stepEditDraft.id">
-          <div class="col-flex">
-            <div class="row-flex between">
-              <span class="sh-label" style="margin:0">1. 选择计划 / 书目</span>
-              <button type="button" class="btn tonal sm" @click="startNewPlanFromStepModal()">+ 新建计划</button>
-            </div>
-            <select class="h-in" :value="stepEditDraft.planId ? String(stepEditDraft.planId) : ''" @change="onStepPlanChange($event.target.value)" x-show="scheduleState.plans.length > 0">
-              <option value="">请选择共享计划…</option>
-              <template x-for="p in scheduleState.plans" :key="'step_pick_' + p.id">
-                <option :value="String(p.id)" x-text="planOptionLabel(p)"></option>
-              </template>
-            </select>
-            <div class="cap faint" x-show="scheduleState.plans.length === 0">还没有共享计划，请先新建书目后再添加。</div>
-            <div class="cap faint" x-show="stepEditDraft.planId" x-text="stepEditPlanHint()"></div>
-          </div>
-        </template>
-        <div class="small muted truncate" x-show="stepEditDraft.id" x-text="stepEditOpen ? planName(stepEditDraft.planId) : ''"></div>
-
-        <div class="sh-label">播放到什么时候停</div>
-        <div class="segmented-3plus2">
-          <template x-for="opt in stopTypeOptions" :key="'st_' + opt.v">
-            <button type="button" :class="stepEditDraft.stopType === opt.v ? 'active' : ''" @click="stepEditDraft.stopType = opt.v; scheduleStepPreview()" x-text="opt.l"></button>
+        <div class="step-sec-label">1. 选择计划</div>
+        <div class="chips">
+          <template x-for="p in scheduleState.plans" :key="'step_pick_' + p.id">
+            <button type="button" class="chip" :class="Number(stepEditDraft.planId) === Number(p.id) ? 'on' : ''" @click="onStepPlanChange(p.id)" x-text="p.name"></button>
           </template>
+          <button type="button" class="chip step-add-plan-chip" x-show="!stepEditDraft.id" @click="startNewPlanFromStepModal()"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>新建计划</button>
         </div>
-        <div class="form-grid-2" x-show="!isDurationStop(stepEditDraft.stopType)">
-          <div class="field"><label x-text="stepEditValueLabel()"></label><input type="number" min="1" inputmode="numeric" :value="stepEditStopValue()" @input="setStepEditStopValue($event.target.value); scheduleStepPreview()" /></div>
-          <div class="field"><label>时长上限（分钟）</label><input type="number" min="0" x-model="stepEditDraft.maxDuration" placeholder="不限" /></div>
-        </div>
-        <div class="field" x-show="isDurationStop(stepEditDraft.stopType)">
-          <label x-text="stepEditValueLabel()"></label><input type="number" min="1" inputmode="numeric" :value="stepEditStopValue()" @input="setStepEditStopValue($event.target.value); scheduleStepPreview()" />
-        </div>
-
-        <div class="sh-label">倍速</div>
-        <div class="seg">
-          <button type="button" :class="stepEditDraft.followFolderSpeed ? 'on' : ''" @click="stepEditDraft.followFolderSpeed = true; scheduleStepPreview()">默认 1.0x</button>
-          <button type="button" :class="!stepEditDraft.followFolderSpeed ? 'on' : ''" @click="stepEditDraft.followFolderSpeed = false; scheduleStepPreview()">自定义</button>
-        </div>
-        <div x-show="!stepEditDraft.followFolderSpeed" class="col-flex">
-          <div class="row-flex between"><span class="cap faint">播放速度</span><span class="tag ok num" x-text="(Number(stepEditDraft.speed) || 1).toFixed(2) + 'x'"></span></div>
-          <input type="range" min="0.5" max="2" step="0.05" x-model.number="stepEditDraft.speed" @input="scheduleStepPreview()" style="accent-color:var(--accent)" />
-        </div>
-        <details class="col-flex">
-          <summary class="small bold" style="cursor:pointer">精听/跟读高级设置</summary>
-          <div class="form-grid-2">
-            <div class="field"><label>阶梯倍速</label><input type="text" x-model="stepEditDraft.stepSpeedsText" placeholder="如 0.9, 1.0, 1.1" /></div>
-            <div class="field"><label>跟读停顿（秒，0 = 不停顿）</label><input type="number" min="0" max="600" step="0.5" x-model="stepEditDraft.gapMsText" placeholder="0" /></div>
-          </div>
-        </details>
+        <div class="cap faint" style="margin-top:6px" x-show="scheduleState.plans.length === 0">还没有共享计划，请先新建书目后再添加。</div>
+        <div class="cap faint" style="margin-top:6px" x-show="stepEditDraft.planId" x-text="stepEditPlanHint()"></div>
 
         <template x-if="isMultiRoleEnabled()">
-          <div class="col-flex">
-            <div class="sh-label">听众角色（可多选，不选则不区分）</div>
+          <div>
+            <div class="step-sub-label">听众角色（可多选）</div>
             <div class="chips">
               <template x-for="r in childRoles()" :key="'step_role_' + r.id">
                 <button type="button" class="chip" :class="isStepEditRoleSelected(r.id) ? 'on' : ''" @click="toggleStepEditRole(r.id)">
@@ -1752,7 +1714,80 @@
           </div>
         </template>
 
-        <div class="cap faint" x-text="stepPreview ? ('播放预览 · 共 ' + stepPreview.totalCount + ' 首 · 约 ' + formatMinutes(stepPreview.totalWallMs) + ' 分钟' + (stepPreview.pendingCrossDay ? ' · 跨日待推进' : '')) : (stepPreviewLoading ? '预览计算中…' : '暂无预览')"></div>
+        <div class="step-sec-label">2. 结束条件（互斥）</div>
+        <div class="chips">
+          <template x-for="opt in stopTypeOptions" :key="'st_' + opt.v">
+            <button type="button" class="chip" :class="stepEditDraft.stopType === opt.v ? 'on' : ''" @click="stepEditDraft.stopType = opt.v; scheduleStepPreview()" x-text="opt.l"></button>
+          </template>
+        </div>
+        <div class="step-kv-group">
+          <div class="kv-row">
+            <div class="kv-t">
+              <b x-text="stepEditValueLabel()"></b>
+              <span x-text="'单位：' + stepEditStopUnitFull()"></span>
+            </div>
+            <div class="mini">
+              <button type="button" :disabled="(Number(stepEditStopValue()) || 1) <= 1" @click="stepStepStopValue(-1)" aria-label="减小数值"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+              <b class="num" style="cursor:pointer" @click="openStepValueWheel()" x-text="stepEditStopNumDisplay()"></b>
+              <button type="button" :disabled="(Number(stepEditStopValue()) || 1) >= stepEditStopMax()" @click="stepStepStopValue(1)" aria-label="增大数值"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+            </div>
+          </div>
+          <div class="kv-row" x-show="!isDurationStop(stepEditDraft.stopType)">
+            <div class="kv-t">
+              <b>时长上限</b>
+              <span>不限则播完为止</span>
+            </div>
+            <div class="mini">
+              <button type="button" :disabled="!(Number(stepEditDraft.maxDuration) > 0)" @click="stepStepMaxDuration(-5)" aria-label="减小时长上限"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+              <b class="num" style="cursor:pointer" @click="openStepMaxDurationWheel()" x-text="stepEditMaxDurationDisplay()"></b>
+              <button type="button" :disabled="Number(stepEditDraft.maxDuration) >= 600" @click="stepStepMaxDuration(5)" aria-label="增大时长上限"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+            </div>
+          </div>
+        </div>
+
+        <div class="step-sec-head">
+          <span class="step-sec-label">3. 倍速与预览</span>
+          <span class="cap faint num" x-text="stepPreview ? ('共 ' + stepPreview.totalCount + ' 首 · 约 ' + formatMinutes(stepPreview.totalWallMs) + ' 分钟' + (stepPreview.pendingCrossDay ? ' · 跨日待推进' : '')) : (stepPreviewLoading ? '预览计算中…' : '暂无预览')"></span>
+        </div>
+        <div class="step-kv-group">
+          <div class="kv-row">
+            <div class="kv-t">
+              <b>步骤倍速覆盖</b>
+              <span>默认 1.00x</span>
+            </div>
+            <div class="mini">
+              <button type="button" :disabled="(Number(stepEditDraft.speed) || 1) <= 0.501" @click="stepStepSpeed(-0.05)" aria-label="降低倍速"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+              <b class="num" style="cursor:pointer" @click="openStepSpeedWheel()" x-text="(Number(stepEditDraft.speed) || 1).toFixed(2) + 'x'"></b>
+              <button type="button" :disabled="(Number(stepEditDraft.speed) || 1) >= 1.999" @click="stepStepSpeed(0.05)" aria-label="提高倍速"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+            </div>
+          </div>
+          <button type="button" class="kv-row step-adv-row" :class="stepAdvancedOpen ? 'open' : ''" @click="stepAdvancedOpen = !stepAdvancedOpen">
+            <div class="kv-t">
+              <b>精听 / 跟读高级设置</b>
+              <span class="num" x-text="stepEditAdvancedSummary() || '跟读停顿 · 阶梯变速'"></span>
+            </div>
+            <svg class="i xs faint adv-chev" aria-hidden="true"><use href="#i-chev-d"/></svg>
+          </button>
+          <div class="kv-row" x-show="stepAdvancedOpen">
+            <div class="kv-t">
+              <b>跟读停顿</b>
+              <span>单位：秒（0 不停顿）</span>
+            </div>
+            <div class="mini">
+              <button type="button" :disabled="stepEditGapSecNum() <= 0" @click="stepStepGapSec(-0.5)" aria-label="减小跟读停顿"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+              <b class="num" style="cursor:pointer" @click="openStepGapWheel()" x-text="stepEditGapDisplay()"></b>
+              <button type="button" :disabled="stepEditGapSecNum() >= 600" @click="stepStepGapSec(0.5)" aria-label="增大跟读停顿"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+            </div>
+          </div>
+          <div class="kv-row step-speeds-row" x-show="stepAdvancedOpen">
+            <div class="kv-t">
+              <b>阶梯变速</b>
+              <span>逗号分隔，如 0.85, 1.0</span>
+            </div>
+            <input id="stepSpeedsInput" type="text" class="step-text-in" x-model="stepEditDraft.stepSpeedsText" placeholder="如 0.85, 1.0, 1.1" />
+          </div>
+        </div>
+
         <template x-if="stepPreview">
           <div class="preview-list">
             <template x-for="(it, i) in stepPreview.items" :key="'pv_' + i">
@@ -1763,7 +1798,7 @@
       </div>
       <div class="sh-f">
         <button type="button" class="btn" @click="stepEditOpen = false">取消</button>
-        <button type="button" class="btn primary" :disabled="isPending('saveStep')" @click="saveStepEdit()" x-text="isPending('saveStep') ? '保存中…' : '保存'"></button>
+        <button type="button" class="btn primary" :disabled="isPending('saveStep')" @click="saveStepEdit()" x-text="isPending('saveStep') ? '保存中…' : (stepEditDraft.id ? '保存步骤' : '添加步骤')"></button>
       </div>
     </div>
   </div>
