@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import com.xunting.AppBrandConfig
@@ -323,6 +324,8 @@ class XuntingPreferences private constructor(
         val AUTO_BACKUP_RESTORE_RESOLVED = booleanPreferencesKey("auto_backup_restore_resolved")
         // 首次启动权限与保活体检向导是否已处理（跳过或完成）：只弹一次，不反复打扰
         val PERMISSION_WIZARD_HANDLED = booleanPreferencesKey("permission_wizard_handled")
+        // 首页顶部 3 步单条接力上手引导是否已完成/豁免（独立 DataStore key，不影响备份格式与 Schema）
+        val HOME_ONBOARDING_COMPLETED = booleanPreferencesKey("home_onboarding_completed")
         // v1.0.8→后续版本来源隔离升级后，是否已完成一次本地物理目录补扫（把旧网盘缓存同步为 LOCAL 可见）
         val SOURCE_SPLIT_LOCAL_SCAN_DONE = booleanPreferencesKey("source_split_local_scan_done")
     }
@@ -843,6 +846,14 @@ class XuntingPreferences private constructor(
 
     suspend fun setPermissionWizardHandled(handled: Boolean) {
         dataStore.edit { it[Keys.PERMISSION_WIZARD_HANDLED] = handled }
+    }
+
+    val homeOnboardingCompletedFlow: Flow<Boolean> = dataStore.data
+        .map { it[Keys.HOME_ONBOARDING_COMPLETED] ?: false }
+        .distinctUntilChanged()
+
+    suspend fun setHomeOnboardingCompleted(completed: Boolean) {
+        dataStore.edit { it[Keys.HOME_ONBOARDING_COMPLETED] = completed }
     }
 
     suspend fun isSourceSplitLocalScanDone(): Boolean =

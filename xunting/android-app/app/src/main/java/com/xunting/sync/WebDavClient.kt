@@ -205,6 +205,12 @@ class WebDavClient(
     @Volatile
     var onForceRefreshLocalOpenList: (suspend (CloudSourceEntity, String) -> Result<Unit>)? = null
 
+    /**
+     * 查询本机 OpenList 当前挂载数量（仅在根目录返回 HTTP 500 时调用），用于区分「未挂载空态」与真实错误。
+     */
+    @Volatile
+    var onQueryLocalStorageCount: (suspend (CloudSourceEntity) -> Int?)? = null
+
     fun buildAuthHeader(source: CloudSourceEntity): String? {
         val u = source.username?.trim().orEmpty()
         val p = source.password.orEmpty()
@@ -288,6 +294,23 @@ class WebDavClient(
 
         okHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
             if (resp.code !in 200..299) {
+                val errBody = runCatching { resp.body?.string() }.getOrNull()
+                if (resp.code == 500 && OpenListEmptyStoragePolicy.isRootPath(remotePath)) {
+                    val confirmedCount = if (OpenListBootstrapPolicy.isLocalOpenListUrl(source.baseUrl)) {
+                        runCatching { onQueryLocalStorageCount?.invoke(source) }.getOrNull()
+                    } else {
+                        null
+                    }
+                    if (OpenListEmptyStoragePolicy.isUnmountedRootEmpty(
+                            httpCode = resp.code,
+                            remotePath = remotePath,
+                            responseBody = errBody,
+                            confirmedMountCount = confirmedCount
+                        )
+                    ) {
+                        return@withContext emptyList()
+                    }
+                }
                 // 401/403 先旁路通知监控，回调异常绝不影响原有抛错逻辑
                 if (CloudAuthErrorClassifier.isAuthHttpCode(resp.code)) {
                     runCatching { onAuthHttpError?.invoke(remotePath, resp.code) }

@@ -93,6 +93,7 @@ import androidx.compose.ui.unit.sp
 import com.xunting.AppBrandConfig
 import com.xunting.data.db.ScheduleMode
 import com.xunting.data.model.ChildRole
+import com.xunting.domain.onboarding.HomeOnboardingStep
 import com.xunting.domain.schedule.ScheduleSlotTemplatePolicy
 import com.xunting.data.prefs.AppSettings
 import com.xunting.domain.schedule.ScheduleModeResolver
@@ -136,6 +137,7 @@ fun HomeScreen(
     isDarkTheme: Boolean = false,
     onToggleTheme: () -> Unit = {},
     onOpenSchedules: () -> Unit = {},
+    onOpenLibrary: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
     onNavigateToAudioSettings: () -> Unit = {},
     onNavigateToRemoteSettings: () -> Unit = {},
@@ -152,6 +154,7 @@ fun HomeScreen(
     val scheduleUi by viewModel.scheduleUi.collectAsState()
     val keepAliveStatus by viewModel.keepAliveStatus.collectAsState()
     val cloudAuthAlerts by viewModel.cloudAuthAlerts.collectAsState()
+    val onboardingDecision by viewModel.homeOnboardingDecision.collectAsState()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val colors = MaterialTheme.colorScheme
@@ -332,9 +335,22 @@ fun HomeScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(bottom = XuntingDimens.FloatingNavBottomSpace)
             ) {
-                // 2. 条件告警横幅（单行省略 + 右侧动作，杜绝挤压折行）
+                // 2. 首页顶部「单条接力」3 步上手引导（Step 1 时抑制重复的权限告警条）
+                HomeOnboardingGuideBanner(
+                    banner = onboardingDecision.banner,
+                    onAction = { step ->
+                        when (step) {
+                            HomeOnboardingStep.PERMISSIONS -> onNavigateToSettings()
+                            HomeOnboardingStep.RESOURCES -> onOpenLibrary()
+                            HomeOnboardingStep.SCHEDULE -> onOpenSchedules()
+                            HomeOnboardingStep.NONE -> Unit
+                        }
+                    }
+                )
+                // 条件告警横幅（单行省略 + 右侧动作，杜绝挤压折行）
                 HomeAlertBanners(
-                    canScheduleExactAlarms = keepAliveStatus.canScheduleExactAlarms,
+                    canScheduleExactAlarms = keepAliveStatus.canScheduleExactAlarms ||
+                        onboardingDecision.suppressPermissionAlertBanner,
                     cloudAuthAlerts = cloudAuthAlerts,
                     lastAlertMessage = pb.lastAlertMessage,
                     onOpenExactAlarmPermission = { KeepAliveHelper.openExactAlarmPermission(context) },

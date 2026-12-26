@@ -48,6 +48,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -74,7 +75,8 @@ import kotlinx.coroutines.delay
 fun LibraryScreen(
     viewModel: MainViewModel,
     isDarkTheme: Boolean = false,
-    onToggleTheme: () -> Unit = {}
+    onToggleTheme: () -> Unit = {},
+    onNavigateToCloudSettings: () -> Unit = {}
 ) {
     val settings by viewModel.settings.collectAsState()
     val scan by viewModel.scanProgress.collectAsState()
@@ -197,7 +199,8 @@ fun LibraryScreen(
                     viewModel = viewModel,
                     onOpenTaskPanel = { taskPanelOpen = true },
                     onLargeDirectPlay = { largeCloudPlayConfirm = it },
-                    onOpenEntryMenu = { actionTarget = LibraryActionTarget.CloudEntry(it) }
+                    onOpenEntryMenu = { actionTarget = LibraryActionTarget.CloudEntry(it) },
+                    onNavigateToCloudSettings = onNavigateToCloudSettings
                 )
             }
         }
@@ -932,7 +935,8 @@ private fun NetdiskLibraryPage(
     viewModel: MainViewModel,
     onOpenTaskPanel: () -> Unit,
     onLargeDirectPlay: (WebDavEntry) -> Unit,
-    onOpenEntryMenu: (WebDavEntry) -> Unit
+    onOpenEntryMenu: (WebDavEntry) -> Unit,
+    onNavigateToCloudSettings: () -> Unit
 ) {
     val atRoot = netdisk.path == "/" || netdisk.path.isBlank()
     val crumbs = remember(netdisk.path) {
@@ -1034,33 +1038,11 @@ private fun NetdiskLibraryPage(
     }
 
     if (netdisk.entries.isEmpty()) {
-        HearthSurfaceCard {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = if (atRoot) "暂未挂载网盘，请在系统设置完成网盘登录配置" else "当前目录为空",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant
-                )
-                if (!netdisk.error.isNullOrBlank()) {
-                    Text(
-                        text = netdisk.error,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = colors.error
-                    )
-                }
-                HearthPillButton(
-                    text = "刷新状态",
-                    onClick = { viewModel.refreshCloudDir() },
-                    variant = HearthButtonVariant.Secondary,
-                    height = 40.dp,
-                    modifier = Modifier.width(140.dp)
-                )
-            }
-        }
+        NetdiskEmptyStateCard(
+            atRoot = atRoot,
+            error = netdisk.error,
+            onNavigateToCloudSettings = onNavigateToCloudSettings
+        )
         return
     }
 
@@ -1772,6 +1754,56 @@ private fun LocalDeleteConfirmDialog(
             fontSize = 12.sp,
             color = extended.ink3
         )
+    }
+}
+
+/**
+ * 网盘目录空态/错误态卡片（独立 Composable，消除未挂载 500 误报，右上角已有旋转刷新按钮）。
+ */
+@Composable
+private fun NetdiskEmptyStateCard(
+    atRoot: Boolean,
+    error: String?,
+    onNavigateToCloudSettings: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val hasError = !error.isNullOrBlank()
+    HearthSurfaceCard {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 22.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Text(
+                text = when {
+                    atRoot && !hasError -> "暂未挂载网盘，绑定百度或夸克网盘后即可浏览并加入排课"
+                    atRoot -> "网盘服务暂时不可用，请前往网盘设置检查"
+                    else -> "当前目录为空"
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            if (hasError) {
+                Text(
+                    text = error.orEmpty(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.error,
+                    textAlign = TextAlign.Center
+                )
+            }
+            if (atRoot || hasError) {
+                HearthPillButton(
+                    text = if (hasError) "去网盘设置" else "去绑定网盘",
+                    onClick = onNavigateToCloudSettings,
+                    variant = if (hasError) HearthButtonVariant.Secondary else HearthButtonVariant.Primary,
+                    height = 40.dp,
+                    modifier = Modifier.width(148.dp)
+                )
+            }
+        }
     }
 }
 

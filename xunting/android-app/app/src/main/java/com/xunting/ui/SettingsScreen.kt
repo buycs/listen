@@ -98,6 +98,8 @@ fun SettingsScreen(
     onConsumeAudioRoute: () -> Unit = {},
     openRemoteRouteSignal: Int = 0,
     onConsumeRemoteRoute: () -> Unit = {},
+    openStorageRouteSignal: Int = 0,
+    onConsumeStorageRoute: () -> Unit = {},
     onSubPageChange: (Boolean) -> Unit = {},
     onOpenLedger: () -> Unit = {}
 ) {
@@ -143,6 +145,12 @@ fun SettingsScreen(
         if (openRemoteRouteSignal > 0) {
             currentRoute = SettingsRoute.REMOTE
             onConsumeRemoteRoute()
+        }
+    }
+    LaunchedEffect(openStorageRouteSignal) {
+        if (openStorageRouteSignal > 0) {
+            currentRoute = SettingsRoute.STORAGE
+            onConsumeStorageRoute()
         }
     }
     LaunchedEffect(currentRoute) {

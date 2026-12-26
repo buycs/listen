@@ -25,6 +25,7 @@ import com.xunting.sync.CloudAuthAlertMonitor
 import com.xunting.sync.DownloadManager
 import com.xunting.sync.DownloadQueueService
 import com.xunting.sync.OpenListBootstrapManager
+import com.xunting.sync.OpenListBootstrapPolicy
 import com.xunting.sync.OpenListLocalApiClient
 import com.xunting.sync.OpenListPhase
 import com.xunting.sync.OpenListProcessManager
@@ -166,6 +167,14 @@ class XuntingApplication : Application() {
         // 显式刷新网盘目录时穿透本机 OpenList 30 分钟缓存；日常浏览保持命中缓存
         webDavClient.onForceRefreshLocalOpenList = { source, remotePath ->
             openListBootstrap.refreshDirectoryCache(source, remotePath)
+        }
+        // 根目录 WebDAV 500 时核对挂载数，区分「未挂载空态」与真实服务报错
+        webDavClient.onQueryLocalStorageCount = { source ->
+            if (OpenListBootstrapPolicy.isLocalOpenListUrl(source.baseUrl)) {
+                openListBootstrap.queryLocalStorageCount()
+            } else {
+                null
+            }
         }
         // 被动钩子：WebDAV 访问或下载重试耗尽遇到 401/403 时触发凭证失效核验
         webDavClient.onAuthHttpError = { remotePath, code ->

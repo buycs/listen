@@ -127,6 +127,7 @@ private fun XuntingMainApp(
     var ledgerInitialRoleId by rememberSaveable { mutableStateOf<String?>(null) }
     var openAudioRouteSignal by rememberSaveable { mutableIntStateOf(0) }
     var openRemoteRouteSignal by rememberSaveable { mutableIntStateOf(0) }
+    var openStorageRouteSignal by rememberSaveable { mutableIntStateOf(0) }
     // 二级设置页时再次点击「设置」Tab，回到分组入口
     var settingsResetSignal by rememberSaveable { mutableIntStateOf(0) }
     val openLedger: (String?) -> Unit = { roleId ->
@@ -179,6 +180,7 @@ private fun XuntingMainApp(
                     isDarkTheme = isDarkTheme,
                     onToggleTheme = onToggleTheme,
                     onOpenSchedules = { selectedTab = 1 },
+                    onOpenLibrary = { selectedTab = 2 },
                     onNavigateToSettings = { selectedTab = 3 },
                     onNavigateToAudioSettings = {
                         openAudioRouteSignal++
@@ -200,7 +202,11 @@ private fun XuntingMainApp(
                 2 -> LibraryScreen(
                     viewModel = viewModel,
                     isDarkTheme = isDarkTheme,
-                    onToggleTheme = onToggleTheme
+                    onToggleTheme = onToggleTheme,
+                    onNavigateToCloudSettings = {
+                        openStorageRouteSignal++
+                        selectedTab = 3
+                    }
                 )
                 else -> SettingsScreen(
                     viewModel = viewModel,
@@ -211,6 +217,8 @@ private fun XuntingMainApp(
                     onConsumeAudioRoute = { openAudioRouteSignal = 0 },
                     openRemoteRouteSignal = openRemoteRouteSignal,
                     onConsumeRemoteRoute = { openRemoteRouteSignal = 0 },
+                    openStorageRouteSignal = openStorageRouteSignal,
+                    onConsumeStorageRoute = { openStorageRouteSignal = 0 },
                     onSubPageChange = { settingsSubPageActive = it },
                     onOpenLedger = { openLedger(null) }
                 )

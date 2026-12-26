@@ -440,6 +440,48 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val pendingStepEdit: StateFlow<Long?> = _pendingStepEdit.asStateFlow()
     val scheduleUi: StateFlow<ScheduleUiState> = _scheduleUi.asStateFlow()
 
+    // 首页顶部 3 步单条接力上手引导（冷启动就绪门控：偏好与排期快照都到达前返回 NONE 防闪黄条）
+    private val _scheduleSnapshotLoaded = MutableStateFlow(false)
+    private val _homeOnboardingCompleted = MutableStateFlow<Boolean?>(null)
+    val homeOnboardingDecision: StateFlow<com.xunting.domain.onboarding.HomeOnboardingDecision> = combine(
+        _homeOnboardingCompleted,
+        _scheduleSnapshotLoaded,
+        _keepAliveStatus,
+        _scheduleUi,
+        _cloudStorageMounts
+    ) { completed, snapshotLoaded, keepAlive, sched, mounts ->
+        val stateLoaded = completed != null && snapshotLoaded
+        val requiredPermissionsOk = PermissionChecklistPolicy.missingRequiredCount(
+            PermissionChecklistPolicy.evaluate(keepAlive.toPermissionSnapshot())
+        ) == 0
+        val hasLocal = sched.playableAlbumIds.isNotEmpty() || sched.visibleFolderIds.isNotEmpty()
+        val hasCloud = mounts.any { !it.disabled }
+        val hasPlans = sched.plans.isNotEmpty()
+        val hasEffectiveSlot = sched.slots.any { slot ->
+            sched.stepsBySlot[slot.id].orEmpty().isNotEmpty()
+        }
+        com.xunting.domain.onboarding.HomeOnboardingGuidePolicy.evaluate(
+            com.xunting.domain.onboarding.HomeOnboardingInput(
+                stateLoaded = stateLoaded,
+                onboardingCompleted = completed == true,
+                requiredPermissionsAllGranted = requiredPermissionsOk,
+                hasLocalAudioResources = hasLocal,
+                hasCloudMounts = hasCloud,
+                hasExistingPlans = hasPlans,
+                hasEffectiveScheduleSlotWithSteps = hasEffectiveSlot
+            )
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        com.xunting.domain.onboarding.HomeOnboardingDecision(
+            step = com.xunting.domain.onboarding.HomeOnboardingStep.NONE,
+            banner = null,
+            shouldMarkCompleted = false,
+            suppressPermissionAlertBanner = false
+        )
+    )
+
     // 冷启动恢复会话门禁（与 XuntingPlaybackService.isRestoringSession 联动，防止初始空态误覆盖）
     private val _isRestoringSession = MutableStateFlow(false)
     val isRestoringSession: StateFlow<Boolean> = _isRestoringSession.asStateFlow()
@@ -451,6 +493,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         refreshDeviceHealth()
         maybeShowPermissionWizardOnFirstRun()
+        // 首页 3 步上手引导：读取持久化完成标记、观察结果并在完成/老用户豁免时自动落库
+        viewModelScope.launch(Dispatchers.IO) {
+            app.preferences.homeOnboardingCompletedFlow.collect { done ->
+                _homeOnboardingCompleted.value = done
+            }
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            homeOnboardingDecision
+                .map { it.shouldMarkCompleted }
+                .distinctUntilChanged()
+                .collect { shouldMark ->
+                    if (shouldMark) {
+                        runCatching { app.preferences.setHomeOnboardingCompleted(true) }
+                    }
+                }
+        }
+        // OpenList 首次就绪后静默刷新一次挂载快照，确保已绑定网盘的用户不会误停在「上手 2/3」
+        viewModelScope.launch {
+            var queriedOnce = false
+            openListState
+                .map { it.alive }
+                .distinctUntilChanged()
+                .collect { alive ->
+                    if (alive && !queriedOnce) {
+                        queriedOnce = true
+                        refreshCloudMounts(silent = true)
+                    }
+                }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             app.slotScheduler.scheduleNext()
         }
@@ -537,7 +608,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     visibleFolderIds = visibleLocalFolderIds(folders, localIds),
                     customModeName = snapshot.customModeName
                 )
-            }.collect { _scheduleUi.value = it }
+            }.collect {
+                _scheduleUi.value = it
+                _scheduleSnapshotLoaded.value = true
+            }
         }
         // 轻量订阅 strategy_states 变化，仅更新 App 端计划卡片的「第 X/Y 遍」展示，不触发远端心跳广播
         viewModelScope.launch {

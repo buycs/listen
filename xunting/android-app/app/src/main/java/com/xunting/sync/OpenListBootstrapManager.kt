@@ -114,6 +114,15 @@ class OpenListBootstrapManager(
         return authenticate()
     }
 
+    /** 仅查询本机 OpenList 当前存储挂载数量（用于区分根目录 500 是否为「未挂载任何网盘」）；失败返回 null */
+    suspend fun queryLocalStorageCount(): Int? {
+        if (isRateLimitCircuitOpen() || !isLocalOpenListServiceReady()) return null
+        return runCatching {
+            val auth = getOrAuthenticateToken().getOrNull() ?: return@runCatching null
+            apiClient.listStorages(auth.token).getOrNull()?.size
+        }.getOrNull()
+    }
+
     private suspend fun authenticateLocked(): Result<OpenListBootstrapAuth> {
         if (isRateLimitCircuitOpen()) {
             return Result.failure(IllegalStateException(OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE))
