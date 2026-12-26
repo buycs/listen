@@ -53,6 +53,8 @@ assert.ok(!stepHtml.includes('stepEditPlanHint'), '1. 选择计划药丸下方�
 assert.ok(!stepHtml.includes('一起听时按设备实际时长'), '听众角色药丸下方不应渲染冗余说明文案');
 assert.ok(stepHtml.includes('step-add-plan-chip') && stepHtml.includes('新建计划'), '新增态计划药丸末尾应带轻量 + 新建计划药丸');
 assert.ok(stepHtml.includes('class="kv-row"') && stepHtml.includes('步骤倍速覆盖'), '应使用无框白底直排 .kv-row 与「步骤倍速覆盖」');
+assert.ok(stepHtml.includes('<span>逗号分隔</span>') && !stepHtml.includes('逗号分隔，如 0.85, 1.0'), '阶梯变速左侧二级说明应精简为「逗号分隔」');
+assert.ok(stepHtml.includes('placeholder="如 0.85, 1.0, 1.1"'), '阶梯变速输入框应保留 placeholder「如 0.85, 1.0, 1.1」');
 assert.ok(stepHtml.includes('>取消<') && stepHtml.includes("'保存步骤'") && stepHtml.includes("'添加步骤'"), '底栏应为 Demo 等宽双按钮');
 assert.ok(stepHtml.includes('stepStepGapSec(-0.5)') && stepHtml.includes('stepStepGapSec(0.5)'), '跟读停顿应为 0.5 秒步进');
 assert.ok(stepHtml.includes('stepStepSpeed(-0.05)') && stepHtml.includes('stepStepSpeed(0.05)'), '倍速应为 0.05 步进');
@@ -70,6 +72,8 @@ assert.ok(/\.step-editor-sheet\s+\.chips\s*\{[^}]*gap:\s*7px;/.test(scopedCss), 
 assert.ok(/\.step-editor-sheet\s+\.chip\s*\{[^}]*padding:\s*0 11px;/.test(scopedCss), '.step-editor-sheet .chip 左右内边距应收至 11px');
 assert.ok(/\.step-editor-sheet\s+\.chip\s*\{[^}]*font-size:\s*13px;/.test(scopedCss), '.step-editor-sheet .chip 字号应调为 13px');
 assert.ok(/\.step-editor-sheet\s+\.chip\s*\{[^}]*white-space:\s*nowrap;/.test(scopedCss), '.step-editor-sheet .chip 应保持 white-space: nowrap');
+assert.ok(/\.step-editor-sheet\s+\.step-speeds-row\s*\{[^}]*flex-direction:\s*row;/.test(scopedCss) && !/\.step-editor-sheet\s+\.step-speeds-row\s*\{[^}]*flex-direction:\s*column;/.test(scopedCss), '阶梯变速行应改为单行左右排布');
+assert.ok(/\.step-editor-sheet\s+\.step-text-in\s*\{[^}]*width:\s*160px;/.test(scopedCss) && /\.step-editor-sheet\s+\.step-text-in\s*\{[^}]*height:\s*36px;/.test(scopedCss), '阶梯变速输入框应宽 160px、高 36px 与步进器对齐');
 const selectors = [...scopedCss.matchAll(/([^{}]+)\{/g)]
   .map((m) => m[1].replace(/\/\*[\s\S]*?\*\//g, '').trim())
   .filter(Boolean);

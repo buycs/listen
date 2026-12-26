@@ -517,28 +517,30 @@ internal fun StepParamsSheet(
                         onOpenWheel = { showGapWheel = true },
                         modifier = Modifier.padding(top = 14.dp)
                     )
-                    Column(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(top = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "阶梯变速",
                                 fontSize = 15.sp,
                                 lineHeight = 20.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurface
+                                color = colors.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "逗号分隔",
                                 fontSize = 12.sp,
-                                color = extended.ink3
+                                lineHeight = 16.sp,
+                                color = extended.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         StepSoftTextInput(
@@ -548,7 +550,8 @@ internal fun StepParamsSheet(
                                     it.isDigit() || it == '.' || it == ',' || it == '，'
                                 }
                             },
-                            placeholder = "如 0.85, 1.0, 1.1"
+                            placeholder = "如 0.85, 1.0, 1.1",
+                            modifier = Modifier.width(160.dp)
                         )
                     }
                 }
@@ -898,8 +901,7 @@ private fun StepSoftTextInput(
     val shape = RoundedCornerShape(11.dp)
     Box(
         modifier = modifier
-            .fillMaxWidth()
-            .height(40.dp)
+            .height(36.dp)
             .clip(shape)
             .background(colors.background)
             .border(
