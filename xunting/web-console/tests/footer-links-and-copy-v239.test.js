@@ -16,14 +16,14 @@ const appJs = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const transportJs = fs.readFileSync(path.join(root, 'js/transport.js'), 'utf8');
 
 // 1. 版本号同步递增至 v239
-assert.ok(html.includes('css/style.css?v=239'), 'index.html style.css 应为 v239');
-assert.ok(html.includes('js/crypto.js?v=239'), 'index.html crypto.js 应为 v239');
-assert.ok(html.includes('js/transport.js?v=239'), 'index.html transport.js 应为 v239');
-assert.ok(html.includes('js/qr-decoder.js?v=239'), 'index.html qr-decoder.js 应为 v239');
-assert.ok(html.includes('js/app.js?v=239'), 'index.html app.js 应为 v239');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v239';"), 'sw.js CACHE_NAME 应为 xunting-shell-v239');
-assert.ok(sw.includes('./js/transport.js?v=239') && sw.includes('./js/app.js?v=239'), 'sw.js SHELL_ASSETS 应为 v239');
-assert.ok(appJs.includes("webShellVersion: 'v239'"), 'app.js webShellVersion 应为 v239');
+assert.ok(html.includes('css/style.css?v=240'), 'index.html style.css 应为 v239');
+assert.ok(html.includes('js/crypto.js?v=240'), 'index.html crypto.js 应为 v239');
+assert.ok(html.includes('js/transport.js?v=240'), 'index.html transport.js 应为 v239');
+assert.ok(html.includes('js/qr-decoder.js?v=240'), 'index.html qr-decoder.js 应为 v239');
+assert.ok(html.includes('js/app.js?v=240'), 'index.html app.js 应为 v239');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v240';"), 'sw.js CACHE_NAME 应为 xunting-shell-v240');
+assert.ok(sw.includes('./js/transport.js?v=240') && sw.includes('./js/app.js?v=240'), 'sw.js SHELL_ASSETS 应为 v239');
+assert.ok(appJs.includes("webShellVersion: 'v240'"), 'app.js webShellVersion 应为 v239');
 
 // 2. 与 Android assets/web 逐文件完全一致
 ['index.html', 'sw.js', 'js/app.js', 'js/transport.js'].forEach((rel) => {

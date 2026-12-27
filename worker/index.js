@@ -17,10 +17,8 @@ export const DOWNLOAD_TARGETS = Object.freeze({
   github: GITHUB_RELEASES_LATEST,
   quark: 'https://pan.quark.cn/s/d2fce36fee85?pwd=DvDL',
   baidu: 'https://pan.baidu.com/s/1JhIE6y8q4pE-OkvVwWfwaw?pwd=5m5x',
-  // TODO: 替换为 arm64-v8a APK 直链（如 GitHub Releases 固定地址或 R2）
-  'direct-arm64': GITHUB_RELEASES_LATEST,
-  // TODO: 替换为 armeabi-v7a APK 直链
-  'direct-v7a': GITHUB_RELEASES_LATEST
+  'direct-arm64': 'https://github.com/buycs/listen/releases/download/v1.0.10/ShijiBanting-v1.0.10-arm64-v8a.apk',
+  'direct-v7a': 'https://github.com/buycs/listen/releases/download/v1.0.10/ShijiBanting-v1.0.10-armeabi-v7a.apk'
 });
 
 const STATS_DL_TOTAL_KEY = 'stats:dl:total';

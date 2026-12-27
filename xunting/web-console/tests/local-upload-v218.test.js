@@ -18,7 +18,7 @@ const html = fs.readFileSync(path.join(webDir, 'index.html'), 'utf8');
 const sw = fs.readFileSync(path.join(webDir, 'sw.js'), 'utf8');
 const css = fs.readFileSync(path.join(webDir, 'css/style.css'), 'utf8');
 
-assert.ok(html.includes('?v=239') && sw.includes('xunting-shell-v239') && appSource.includes("webShellVersion: 'v239'"), 'Web 壳版本应为 v234');
+assert.ok(html.includes('?v=240') && sw.includes('xunting-shell-v240') && appSource.includes("webShellVersion: 'v240'"), 'Web 壳版本应为 v234');
 assert.ok(html.includes('openLocalMkdirDialog()') && html.includes('openLocalUploadDialog()'), '设备本地缺少新建目录/上传入口');
 assert.ok(html.includes('webkitdirectory') && html.includes('同名跳过') && html.includes('同名覆盖'), '上传弹窗缺少文件夹/同名策略控件');
 assert.ok(css.includes('.upload-progress-track'), '上传进度样式缺失');
@@ -109,7 +109,7 @@ app.loadLocalDir = async function (id) {
 };
 
 (async () => {
-  assert.equal(app.webShellVersion, 'v239');
+  assert.equal(app.webShellVersion, 'v240');
   assert.equal(app.currentLocalRelativeDir(), '英语启蒙');
   assert.equal(app.localUploadTargetPathLabel(), '设备本地 / 英语启蒙');
 

@@ -85,6 +85,17 @@ test('GET /dl/:channel redirects valid channels and records KV stats asynchronou
   const ctx = createMockCtx();
   const env = { ASSETS: createMockAssets(), XUNTING_STATS: kv };
 
+  assert.equal(DOWNLOAD_TARGETS.quark, 'https://pan.quark.cn/s/d2fce36fee85?pwd=DvDL');
+  assert.equal(DOWNLOAD_TARGETS.baidu, 'https://pan.baidu.com/s/1JhIE6y8q4pE-OkvVwWfwaw?pwd=5m5x');
+  assert.equal(
+    DOWNLOAD_TARGETS['direct-arm64'],
+    'https://github.com/buycs/listen/releases/download/v1.0.10/ShijiBanting-v1.0.10-arm64-v8a.apk'
+  );
+  assert.equal(
+    DOWNLOAD_TARGETS['direct-v7a'],
+    'https://github.com/buycs/listen/releases/download/v1.0.10/ShijiBanting-v1.0.10-armeabi-v7a.apk'
+  );
+
   for (const channel of ['github', 'quark', 'baidu', 'direct-arm64', 'direct-v7a', 'github']) {
     const res = await worker.fetch(new Request(`https://listen.xtbox.top/dl/${channel}`), env, ctx);
     assert.equal(res.status, 302);

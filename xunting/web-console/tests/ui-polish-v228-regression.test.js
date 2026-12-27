@@ -24,9 +24,9 @@ const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 
 // 0. 版本号三处同步 v234
-assert.ok(html.includes('css/style.css?v=239') && html.includes('js/app.js?v=239'));
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v239'"));
-assert.ok(appSource.includes("webShellVersion: 'v239'"));
+assert.ok(html.includes('css/style.css?v=240') && html.includes('js/app.js?v=240'));
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v240'"));
+assert.ok(appSource.includes("webShellVersion: 'v240'"));
 
 // 1. 计划 Hero 音量胶囊补齐耳机图标与文字
 assert.ok(html.includes('<symbol id="i-headphones" viewBox="0 0 24 24">'), '缺少 #i-headphones SVG 图标');

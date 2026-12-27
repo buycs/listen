@@ -15,10 +15,10 @@ const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 
 // 1. 壳版本一致性校验
-assert.ok(html.includes('css/style.css?v=239') && html.includes('js/app.js?v=239'), 'index.html 版本号应为 v237');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v239';"), 'sw.js CACHE_NAME 应为 xunting-shell-v239');
-assert.ok(sw.includes('./js/app.js?v=239'), 'sw.js SHELL_ASSETS 应为 v237');
-assert.ok(js.includes("webShellVersion: 'v239'"), 'app.js webShellVersion 应为 v237');
+assert.ok(html.includes('css/style.css?v=240') && html.includes('js/app.js?v=240'), 'index.html 版本号应为 v237');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v240';"), 'sw.js CACHE_NAME 应为 xunting-shell-v240');
+assert.ok(sw.includes('./js/app.js?v=240'), 'sw.js SHELL_ASSETS 应为 v237');
+assert.ok(js.includes("webShellVersion: 'v240'"), 'app.js webShellVersion 应为 v237');
 
 // 2. 构建带焦点输入框的 VM 环境
 const fakeInput = {
