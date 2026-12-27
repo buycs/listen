@@ -15,10 +15,8 @@ const GITHUB_RELEASES_LATEST = 'https://github.com/buycs/listen/releases/latest'
  */
 export const DOWNLOAD_TARGETS = Object.freeze({
   github: GITHUB_RELEASES_LATEST,
-  // TODO: 替换为夸克网盘分享文件夹链接
-  quark: GITHUB_RELEASES_LATEST,
-  // TODO: 替换为百度网盘分享文件夹链接
-  baidu: GITHUB_RELEASES_LATEST,
+  quark: 'https://pan.quark.cn/s/d2fce36fee85?pwd=DvDL',
+  baidu: 'https://pan.baidu.com/s/1JhIE6y8q4pE-OkvVwWfwaw?pwd=5m5x',
   // TODO: 替换为 arm64-v8a APK 直链（如 GitHub Releases 固定地址或 R2）
   'direct-arm64': GITHUB_RELEASES_LATEST,
   // TODO: 替换为 armeabi-v7a APK 直链
