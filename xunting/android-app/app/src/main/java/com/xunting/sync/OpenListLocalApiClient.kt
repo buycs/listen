@@ -1,5 +1,6 @@
 package com.xunting.sync
 
+import com.xunting.AppBrandConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
@@ -345,7 +346,7 @@ class OpenListLocalApiClient(
                 driver = DRIVER_QUARK,
                 cacheExpiration = existing?.cacheExpiration ?: 30,
                 webdavPolicy = POLICY_NATIVE_PROXY,
-                remark = existing?.remark?.ifBlank { "熏听机一键挂载夸克网盘" } ?: "熏听机一键挂载夸克网盘",
+                remark = existing?.remark?.ifBlank { "${AppBrandConfig.APP_DISPLAY_NAME}一键挂载夸克网盘" } ?: "${AppBrandConfig.APP_DISPLAY_NAME}一键挂载夸克网盘",
                 addition = additionJson
             )
             val isUpdate = existing != null && existing.id > 0L
@@ -392,7 +393,7 @@ class OpenListLocalApiClient(
                 driver = DRIVER_BAIDU,
                 cacheExpiration = existing?.cacheExpiration ?: 30,
                 webdavPolicy = POLICY_NATIVE_PROXY,
-                remark = existing?.remark?.ifBlank { "熏听机一键挂载百度网盘" } ?: "熏听机一键挂载百度网盘",
+                remark = existing?.remark?.ifBlank { "${AppBrandConfig.APP_DISPLAY_NAME}一键挂载百度网盘" } ?: "${AppBrandConfig.APP_DISPLAY_NAME}一键挂载百度网盘",
                 addition = additionJson
             )
             val isUpdate = existing != null && existing.id > 0L

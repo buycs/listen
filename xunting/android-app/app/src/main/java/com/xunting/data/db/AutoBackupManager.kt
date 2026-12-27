@@ -3,6 +3,7 @@ package com.xunting.data.db
 import android.util.Log
 import com.xunting.data.prefs.XuntingPreferences
 import com.xunting.diagnostics.DiagnosticsSanitizer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -245,17 +246,44 @@ class AutoBackupManager(
     /** 执行外置自动备份恢复（跨自增 ID 精准回填所有本地+网盘进度、计划、账本与 DataStore 状态） */
     suspend fun restoreLatestBackup(): Result<PendingRestoreSummary> = withContext(Dispatchers.IO) {
         ioMutex.withLock {
-            runCatching {
+            try {
                 val file = latestBackupFile()
                 require(file.exists() && file.isFile) { "未找到外置备份文件：${file.absolutePath}" }
                 val raw = file.readText(Charsets.UTF_8)
-                val parsed = backupManager.parseAndValidatePayload(raw)
-                backupManager.importJson(raw)
+                val parsed = backupManager.parseAndValidate(raw, strict = false)
+                backupManager.importPayload(parsed)
                 pendingRestoreLock = false
                 prefs.setAutoBackupRestoreResolved(true)
-                lastWrittenFingerprint = AutoBackupGuard.contentFingerprint(backupManager.exportPayload())
+                val sanitizedCurrent = PortableBackupSanitizer.sanitize(
+                    backupManager.exportPayload(),
+                    BackupExportProfile.LOCAL_AUTO
+                )
+                lastWrittenFingerprint = AutoBackupGuard.contentFingerprint(sanitizedCurrent)
                 Log.i(TAG, "已从外置共享备份成功恢复进度: ${file.absolutePath}")
-                AutoBackupGuard.summarize(parsed, file.absolutePath)
+                Result.success(AutoBackupGuard.summarize(parsed, file.absolutePath))
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Result.failure(t)
+            }
+        }
+    }
+
+    /** 取消正在防抖等待的自动备份任务，防止手动覆盖恢复期间竞态写盘 */
+    fun cancelPendingAutoBackup() {
+        debounceJob?.cancel()
+    }
+
+    /** 外部手动恢复完成后同步自动备份状态锁与内容指纹，避免被旧数据或待恢复锁误触发 */
+    suspend fun onExternalRestoreCompleted() = withContext(Dispatchers.IO) {
+        ioMutex.withLock {
+            debounceJob?.cancel()
+            pendingRestoreLock = false
+            runCatching { prefs.setAutoBackupRestoreResolved(true) }
+            val current = runCatching { backupManager.exportPayload() }.getOrNull()
+            if (current != null) {
+                val sanitized = PortableBackupSanitizer.sanitize(current, BackupExportProfile.LOCAL_AUTO)
+                lastWrittenFingerprint = AutoBackupGuard.contentFingerprint(sanitized)
             }
         }
     }
@@ -289,20 +317,21 @@ class AutoBackupManager(
                 return@withLock null
             }
 
-            val fingerprint = AutoBackupGuard.contentFingerprint(currentPayload)
+            val sanitizedPayload = PortableBackupSanitizer.sanitize(currentPayload, BackupExportProfile.LOCAL_AUTO)
+            val fingerprint = AutoBackupGuard.contentFingerprint(sanitizedPayload)
             if (!force && fingerprint == lastWrittenFingerprint && file.exists()) {
                 return@withLock file
             }
 
             val dir = file.parentFile ?: return@withLock null
-            // 先探一次目录可用性，外置存储未就绪时省去一次整库导出；真正的目录创建与异常收敛在写入器内完成
+            // 先探一次目录可用性，外置存储未就绪时省去一次编码；真正的目录创建与异常收敛在写入器内完成
             if (!runCatching { dir.exists() || dir.mkdirs() }.getOrDefault(false)) {
                 Log.w(TAG, "跳过自动备份($reason)：无法创建外置备份目录（可能尚未授予存储权限）: " +
                     DiagnosticsSanitizer.maskFilePaths(dir.absolutePath))
                 return@withLock null
             }
 
-            val rawJson = backupManager.exportJson()
+            val rawJson = backupManager.encodePayload(currentPayload, BackupExportProfile.LOCAL_AUTO)
             if (rawJson.length < 32) {
                 Log.w(TAG, "拒绝写入异常空备份内容")
                 return@withLock null

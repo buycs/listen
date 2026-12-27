@@ -6,7 +6,18 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 
 /**
- * 手动导出备份的脱敏策略：载荷结构与自动备份完全一致（旧导入逻辑零改动兼容），仅剔除凭据与本机网络标识。
+ * 备份导出配置：
+ * - [PORTABLE]：手动另存 / 分享导出；
+ * - [LOCAL_AUTO]：本机外置共享目录 `/sdcard/Xunting/_backup/auto_backup_latest.json` 自动备份。
+ * 两者保持单一口径：均清空网盘源账密与居家网络指纹，确保外置共享目录零隐私、零明文凭据。
+ */
+enum class BackupExportProfile {
+    PORTABLE,
+    LOCAL_AUTO
+}
+
+/**
+ * 备份导出脱敏策略：载荷结构与旧导入逻辑完全一致（v2/v3 零改动兼容），仅剔除凭据与本机网络标识。
  * - 网盘源只保留 id / type / name / baseUrl / enabled，用户名与密码一律置空；
  * - 居家网络指纹（Wi-Fi 名、BSSID、网关 IP、子网前缀）一律清空，恢复时保留本机现值；
  * - PIN、MQTT 账密、OpenList 管理员口令、AES 密钥、设备 ID 从不进入备份载荷，结构上即不存在。
@@ -15,15 +26,21 @@ object PortableBackupSanitizer {
     /** 过短的值不参与文本兜底自检：4 位 PIN、短用户名等极易与数字类字段撞车造成误报 */
     private const val MIN_CHECKED_LENGTH = 8
 
-    fun sanitize(payload: XuntingBackupPayload): XuntingBackupPayload = payload.copy(
-        cloudSources = payload.cloudSources.map { it.copy(username = null, password = null) },
-        preferences = payload.preferences?.copy(
-            homeWifiSsid = "",
-            homeWifiBssid = "",
-            homeGatewayIp = "",
-            homeSubnetPrefix = ""
+    fun sanitize(
+        payload: XuntingBackupPayload,
+        profile: BackupExportProfile = BackupExportProfile.PORTABLE
+    ): XuntingBackupPayload = when (profile) {
+        BackupExportProfile.PORTABLE,
+        BackupExportProfile.LOCAL_AUTO -> payload.copy(
+            cloudSources = payload.cloudSources.map { it.copy(username = null, password = null) },
+            preferences = payload.preferences?.copy(
+                homeWifiSsid = "",
+                homeWifiBssid = "",
+                homeGatewayIp = "",
+                homeSubnetPrefix = ""
+            )
         )
-    )
+    }
 
     /** 导出文本的兜底自检：返回仍出现在文本中的敏感值名称（空列表表示未发现泄露）。 */
     fun findCredentialLeaks(jsonText: String, sensitiveValues: Map<String, String>): List<String> {

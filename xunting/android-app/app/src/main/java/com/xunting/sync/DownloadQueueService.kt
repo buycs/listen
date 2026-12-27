@@ -10,6 +10,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.xunting.AppBrandConfig
 import com.xunting.MainActivity
 import com.xunting.R
 import com.xunting.XuntingApplication
@@ -120,7 +121,7 @@ class DownloadQueueService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher)
-            .setContentTitle("家庭熏听机 · 离线缓存")
+            .setContentTitle("${AppBrandConfig.APP_DISPLAY_NAME} · 离线缓存")
             .setContentText(text)
             .setContentIntent(pi)
             .setOngoing(true)

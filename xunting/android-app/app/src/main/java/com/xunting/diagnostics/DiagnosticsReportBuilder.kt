@@ -1,5 +1,7 @@
 package com.xunting.diagnostics
 
+import com.xunting.AppBrandConfig
+
 /**
  * 诊断报告构建输入（纯数据，便于单元测试与 ViewModel 组装）。
  * 所有自由文本字段在构建时都会再次经过脱敏处理。
@@ -57,7 +59,7 @@ object DiagnosticsReportBuilder {
         }
 
         return buildString {
-            appendLine("===== 寻听诊断报告 =====")
+            appendLine("===== ${AppBrandConfig.APP_DISPLAY_NAME}诊断报告 =====")
             appendLine("生成时间：${sanitizeText(input.generatedAtText).ifBlank { "未知" }}")
             appendLine("脱敏声明：$SANITIZE_NOTICE")
             appendLine()

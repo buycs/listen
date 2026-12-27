@@ -1,5 +1,6 @@
 package com.xunting.remote
 
+import com.xunting.AppBrandConfig
 import com.xunting.sync.CloudCachePlanner
 import java.io.File
 import java.io.FileOutputStream
@@ -26,7 +27,7 @@ class LocalLanFileStore(
 ) {
     companion object {
         const val STREAM_BUFFER_BYTES = 64 * 1024
-        private const val PERMISSION_ERROR = "未授予本地文件访问权限，请先在熏听机 App 开启「所有文件访问权限」"
+        private const val PERMISSION_ERROR = "未授予本地文件访问权限，请先在${AppBrandConfig.APP_DISPLAY_NAME} App 开启「所有文件访问权限」"
     }
 
     private suspend fun resolveRoot(): File {

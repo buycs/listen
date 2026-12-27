@@ -61,6 +61,7 @@ import com.xunting.sync.OpenListProcessState
 import com.xunting.sync.OpenListStorageItem
 import com.xunting.ui.theme.LocalHearthColors
 import com.xunting.ui.theme.XuntingDimens
+import com.xunting.update.UpdateCheckResult
 import java.util.Locale
 
 private enum class SettingsRoute(
@@ -115,6 +116,7 @@ fun SettingsScreen(
     val cloudMountBusy by viewModel.cloudMountBusy.collectAsState()
     val cacheStats by viewModel.cacheStats.collectAsState()
     val cacheEvicting by viewModel.cacheEvicting.collectAsState()
+    val availableUpdate by viewModel.availableUpdate.collectAsState()
 
     var currentRoute by rememberSaveable { mutableStateOf<SettingsRoute?>(null) }
     // 提升设置首页滚动状态到路由分支之外，确保从二/三级子页返回（含系统侧滑返回）保留原位置
@@ -202,6 +204,7 @@ fun SettingsScreen(
                     openListState = openListState,
                     cloudMounts = cloudMounts,
                     cacheStats = cacheStats,
+                    availableUpdate = availableUpdate,
                     onRefreshHealth = {
                         viewModel.refreshDeviceHealth()
                         viewModel.refreshKeepAliveStatus()
@@ -384,6 +387,7 @@ private fun SettingsOverviewPage(
     openListState: OpenListProcessState,
     cloudMounts: List<OpenListStorageItem>,
     cacheStats: CacheStatsSnapshot,
+    availableUpdate: UpdateCheckResult.UpdateAvailable?,
     onRefreshHealth: () -> Unit,
     onOpenLedger: () -> Unit,
     onOpen: (SettingsRoute) -> Unit
@@ -503,6 +507,9 @@ private fun SettingsOverviewPage(
                 iconTone = SettingsBadgeTone.Neutral,
                 title = SettingsRoute.ABOUT.title,
                 desc = "v${BuildConfig.VERSION_NAME} · ${AppBrandConfig.APP_LICENSE_NAME}",
+                value = availableUpdate?.let { "有新版 v${it.latestVersionName}" },
+                valueColor = if (availableUpdate != null) MaterialTheme.colorScheme.tertiary else null,
+                valueDotColor = if (availableUpdate != null) MaterialTheme.colorScheme.error else null,
                 onClick = { onOpen(SettingsRoute.ABOUT) }
             )
         }

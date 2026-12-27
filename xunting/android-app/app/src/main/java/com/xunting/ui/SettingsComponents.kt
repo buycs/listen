@@ -158,6 +158,7 @@ fun SettingsListRow(
     modifier: Modifier = Modifier,
     value: String? = null,
     valueColor: Color? = null,
+    valueDotColor: Color? = null,
     desc: String? = null,
     icon: ImageVector? = null,
     iconTone: SettingsBadgeTone = SettingsBadgeTone.Accent,
@@ -223,19 +224,28 @@ fun SettingsListRow(
         }
         if (!value.isNullOrBlank()) {
             Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = value,
-                modifier = Modifier.widthIn(max = 150.dp),
-                fontSize = 13.5.sp,
-                lineHeight = 18.sp,
-                fontWeight = FontWeight.Normal,
-                color = valueColor ?: colors.onSurfaceVariant,
-                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.End
-            )
+            Row(
+                modifier = Modifier.widthIn(max = 160.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.End
+            ) {
+                if (valueDotColor != null) {
+                    SettingsStatusDot(color = valueDotColor, size = 6.dp)
+                    Spacer(modifier = Modifier.width(5.dp))
+                }
+                Text(
+                    text = value,
+                    fontSize = 13.5.sp,
+                    lineHeight = 18.sp,
+                    fontWeight = FontWeight.Normal,
+                    color = valueColor ?: colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.End
+                )
+            }
         }
         if (showChevron && onClick != null) {
             Spacer(modifier = Modifier.width(4.dp))

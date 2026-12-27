@@ -133,6 +133,8 @@ class DiagnosticsSanitizerTest {
 
         val report = DiagnosticsReportBuilder.build(input)
 
+        assertTrue(report.contains("===== 拾级伴听诊断报告 ====="))
+        assertFalse(report.contains("寻听"))
         assertTrue(report.contains("已自动脱敏：不含密码、PIN、密钥、Wi-Fi 名称、IP 与真实曲名"))
         assertTrue(report.contains("1.2.3"))
         assertTrue(report.contains("TestBrand"))

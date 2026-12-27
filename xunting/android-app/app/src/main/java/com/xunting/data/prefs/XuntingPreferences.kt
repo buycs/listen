@@ -328,6 +328,8 @@ class XuntingPreferences private constructor(
         val HOME_ONBOARDING_COMPLETED = booleanPreferencesKey("home_onboarding_completed")
         // v1.0.8→后续版本来源隔离升级后，是否已完成一次本地物理目录补扫（把旧网盘缓存同步为 LOCAL 可见）
         val SOURCE_SPLIT_LOCAL_SCAN_DONE = booleanPreferencesKey("source_split_local_scan_done")
+        // 上次成功检查更新时间戳（仅存本机，不进备份载荷）
+        val LAST_UPDATE_CHECK_AT_MS = longPreferencesKey("last_update_check_at_ms")
     }
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -861,6 +863,13 @@ class XuntingPreferences private constructor(
 
     suspend fun markSourceSplitLocalScanDone() {
         dataStore.edit { it[Keys.SOURCE_SPLIT_LOCAL_SCAN_DONE] = true }
+    }
+
+    suspend fun getLastUpdateCheckAtMs(): Long =
+        dataStore.data.first()[Keys.LAST_UPDATE_CHECK_AT_MS] ?: 0L
+
+    suspend fun setLastUpdateCheckAtMs(epochMs: Long) {
+        dataStore.edit { it[Keys.LAST_UPDATE_CHECK_AT_MS] = epochMs.coerceAtLeast(0L) }
     }
 
     /** 导出 DataStore 中需要随备份保留的用户配置与实时播放状态 */

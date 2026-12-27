@@ -359,4 +359,53 @@ class PortableBackupPolicyTest {
             ).isEmpty()
         )
     }
+
+    @Test
+    fun `local auto profile shares identical sanitization boundary with portable profile`() {
+        val raw = fullPayload()
+        val portable = PortableBackupSanitizer.sanitize(raw, BackupExportProfile.PORTABLE)
+        val localAuto = PortableBackupSanitizer.sanitize(raw, BackupExportProfile.LOCAL_AUTO)
+
+        assertEquals(portable, localAuto)
+        val encoded = json.encodeToString(localAuto)
+        assertTrue(PortableBackupSanitizer.findCredentialLeaks(encoded, sentinels).isEmpty())
+        val source = localAuto.cloudSources.single()
+        assertNull(source.username)
+        assertNull(source.password)
+        assertEquals("", localAuto.preferences?.homeWifiSsid)
+        assertEquals("", localAuto.preferences?.homeWifiBssid)
+        assertEquals("", localAuto.preferences?.homeGatewayIp)
+        assertEquals("", localAuto.preferences?.homeSubnetPrefix)
+    }
+
+    @Test
+    fun `restoring sanitized backup preserves existing local cloud source credentials`() {
+        val existingSource = CloudSourceEntity(
+            id = 1L,
+            type = "WEBDAV",
+            name = "本机 OpenList",
+            baseUrl = "http://127.0.0.1:5244/dav",
+            username = "admin",
+            password = "existing-local-password",
+            enabled = 1
+        )
+        val sanitizedBackup = PortableBackupSanitizer.sanitize(fullPayload(), BackupExportProfile.LOCAL_AUTO)
+        val merged = BackupMergePlanner.planMerge(
+            backup = sanitizedBackup,
+            existing = ExistingLibraryState(cloudSources = listOf(existingSource)),
+            localFileExists = { false }
+        )
+        val mergedSource = merged.cloudSources.single()
+        assertEquals("admin", mergedSource.username)
+        assertEquals("existing-local-password", mergedSource.password)
+    }
+
+    @Test
+    fun `unredacted legacy v2 and v3 backups remain restorable`() {
+        val legacyUnredactedV3 = json.encodeToString(fullPayload())
+        val parsedV3 = BackupPayloadCodec.parseAndValidatePayload(legacyUnredactedV3)
+        assertEquals("nas-user-sentinel", parsedV3.cloudSources.single().username)
+        assertEquals("nas-password-sentinel", parsedV3.cloudSources.single().password)
+        assertEquals("home-ssid-sentinel", parsedV3.preferences?.homeWifiSsid)
+    }
 }

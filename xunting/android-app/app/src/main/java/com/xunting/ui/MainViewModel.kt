@@ -19,6 +19,7 @@ import com.xunting.BuildConfig
 import com.xunting.XuntingApplication
 import com.xunting.permissions.PermissionChecklistPolicy
 import com.xunting.update.AppUpdateChecker
+import com.xunting.update.UpdateCheckResult
 import com.xunting.update.UpdateCheckUiState
 import com.xunting.data.db.BackupPayloadCodec
 import com.xunting.data.db.BackupRestorePreview
@@ -100,6 +101,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 设置页展示的蓝牙音频设备条目（合并系统已配对与历史连接过的蓝牙音频设备）
@@ -335,9 +337,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _permissionWizardVisible = MutableStateFlow(false)
     val permissionWizardVisible: StateFlow<Boolean> = _permissionWizardVisible.asStateFlow()
 
-    // 「关于 → 检查更新」状态：仅手动点击触发，网络失败/离线只给出友好提示
+    // 「关于 → 检查更新」状态：手动点击或每 24h 静默拉取 version.json；静默失败绝不打扰用户
     private val _updateCheckState = MutableStateFlow<UpdateCheckUiState>(UpdateCheckUiState.Idle)
     val updateCheckState: StateFlow<UpdateCheckUiState> = _updateCheckState.asStateFlow()
+
+    /** 仅当检测到可用新版时非空，供「设置 → 关于」行展示轻量红点与提示 */
+    val availableUpdate: StateFlow<UpdateCheckResult.UpdateAvailable?> = _updateCheckState
+        .map { (it as? UpdateCheckUiState.Done)?.result as? UpdateCheckResult.UpdateAvailable }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+
+    private val silentUpdateCheckRunning = AtomicBoolean(false)
+
+    @Volatile
+    private var lastSilentUpdateFailAtMs: Long = 0L
 
     private val _bondedBtDevices = MutableStateFlow<List<TrackedBluetoothDevice>>(emptyList())
     val bluetoothAudioDevices: StateFlow<List<BluetoothAudioDeviceUiItem>> = combine(
@@ -834,7 +846,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         onAppForegrounded()
     }
 
-    /** 手动检查更新：拉取 version.json 对比 versionCode；网络异常 / 清单异常只返回友好失败结果，绝不崩溃 */
+    /** 手动检查更新：拉取 version.json?v=<versionName> 对比 versionCode；成功时同步刷新 24h 静默检查时间戳 */
     fun checkAppUpdate() {
         if (_updateCheckState.value is UpdateCheckUiState.Checking) return
         _updateCheckState.value = UpdateCheckUiState.Checking
@@ -842,7 +854,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val result = AppUpdateChecker.checkWithFetch(BuildConfig.VERSION_CODE) {
                 fetchVersionManifestJson()
             }
+            if (result is UpdateCheckResult.UpToDate || result is UpdateCheckResult.UpdateAvailable) {
+                runCatching { app.preferences.setLastUpdateCheckAtMs(System.currentTimeMillis()) }
+            }
             _updateCheckState.value = UpdateCheckUiState.Done(result)
+        }
+    }
+
+    /**
+     * 24 小时静默检查更新（对接 Worker 零隐私统计）：
+     * - 仅在距上次成功检查满 24h 时后台拉取 `version.json?v=<versionName>`；
+     * - 绝不阻塞主线程/播放/闹钟，不弹 Toast/Dialog；
+     * - 失败仅记录 1 小时进程内冷却，不污染关于页错误提示。
+     */
+    fun maybeCheckAppUpdateSilently() {
+        if (_updateCheckState.value is UpdateCheckUiState.Checking) return
+        if (!silentUpdateCheckRunning.compareAndSet(false, true)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val nowMs = System.currentTimeMillis()
+                val lastFailMs = lastSilentUpdateFailAtMs
+                if (lastFailMs > 0L && nowMs - lastFailMs in 0L until 3_600_000L) {
+                    return@launch
+                }
+                val lastCheckedAtMs = runCatching { app.preferences.getLastUpdateCheckAtMs() }.getOrDefault(0L)
+                if (!AppUpdateChecker.shouldRunSilentCheck(lastCheckedAtMs, nowMs)) {
+                    return@launch
+                }
+                val result = AppUpdateChecker.checkWithFetch(BuildConfig.VERSION_CODE) {
+                    fetchVersionManifestJson()
+                }
+                when (result) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        runCatching { app.preferences.setLastUpdateCheckAtMs(nowMs) }
+                        if (_updateCheckState.value !is UpdateCheckUiState.Checking) {
+                            _updateCheckState.value = UpdateCheckUiState.Done(result)
+                        }
+                    }
+                    is UpdateCheckResult.UpToDate -> {
+                        runCatching { app.preferences.setLastUpdateCheckAtMs(nowMs) }
+                        val currentDone = (_updateCheckState.value as? UpdateCheckUiState.Done)?.result
+                        if (currentDone is UpdateCheckResult.UpdateAvailable) {
+                            _updateCheckState.value = UpdateCheckUiState.Idle
+                        }
+                    }
+                    is UpdateCheckResult.Failed -> {
+                        lastSilentUpdateFailAtMs = nowMs
+                    }
+                }
+            } finally {
+                silentUpdateCheckRunning.set(false)
+            }
         }
     }
 
@@ -852,8 +914,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             .readTimeout(4, java.util.concurrent.TimeUnit.SECONDS)
             .callTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
             .build()
+        val manifestUrl = AppUpdateChecker.buildManifestUrl(
+            AppBrandConfig.VERSION_MANIFEST_URL,
+            BuildConfig.VERSION_NAME
+        )
         val request = okhttp3.Request.Builder()
-            .url(AppBrandConfig.VERSION_MANIFEST_URL)
+            .url(manifestUrl)
             .header("Cache-Control", "no-cache")
             .build()
         client.newCall(request).execute().use { resp ->
@@ -978,8 +1044,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshKeepAliveStatus()
         refreshDeviceHealth()
         app.localFallbackServer.refreshLanUrl()
-        // 前台恢复时旁路触发一次低频网盘凭证巡检（受 30 分钟冷却与 OpenList 就绪保护）
+        // 前台恢复时旁路触发低频网盘凭证巡检（受 30 分钟冷却与 OpenList 就绪保护）
         app.triggerCloudAuthActiveInspectAsync()
+        // 前台恢复时旁路触发 24 小时静默检查更新（仅传版本号，零设备标识，绝不弹窗）
+        maybeCheckAppUpdateSilently()
         val hasAccess = KeepAliveHelper.hasAllFilesAccess(app)
         val previous = lastLocalFileAccessGranted
         lastLocalFileAccessGranted = hasAccess
@@ -1034,6 +1102,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /** 自动恢复与手动恢复共用的恢复后置同步链路 */
+    private suspend fun onBackupRestoredSuccess(syncAutoBackupState: Boolean) {
+        if (syncAutoBackupState) {
+            app.autoBackupManager.onExternalRestoreCompleted()
+        }
+        app.slotScheduler.scheduleNext()
+        // 若备份包含实时播放现场快照，空闲时立刻装载到播放器与首页 UI（暂停态）
+        PlaybackHub.activeService?.reloadPersistedSessionIfIdle()
+        app.notifyRemoteChannels(pushSchedules = true)
+    }
+
     fun confirmRestoreFromAutoBackup() {
         if (_restoreBusy.value) return
         _restoreBusy.value = true
@@ -1042,10 +1121,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 app.autoBackupManager.restoreLatestBackup()
                     .onSuccess { summary ->
                         _pendingRestoreDialog.value = null
-                        app.slotScheduler.scheduleNext()
-                        // 若外置备份包含实时播放现场快照，空闲时立刻装载到播放器与首页 UI（暂停态）
-                        PlaybackHub.activeService?.reloadPersistedSessionIfIdle()
-                        app.notifyRemoteChannels(pushSchedules = true)
+                        onBackupRestoredSuccess(syncAutoBackupState = false)
                         _toastMessage.value = "已恢复 ${summary.planCount} 个计划、${summary.playLogCount} 条熏听记录与全部播放进度"
                     }
                     .onFailure { err ->
@@ -1809,6 +1885,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 app.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { it.write(text) }
                     ?: error("无法写入所选位置")
                 _toastMessage.value = "备份已保存"
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _toastMessage.value = "导出失败：${e.message ?: "未知错误"}"
             } finally {
@@ -1847,6 +1925,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val preview = BackupRestorePreview.from(app.backupManager.parseAndValidateForManualRestore(raw))
                 pendingBackupRestoreRaw = raw
                 _pendingBackupRestore.value = preview
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: IllegalArgumentException) {
                 _toastMessage.value = "无法导入：${e.message}"
             } catch (e: Exception) {
@@ -1857,27 +1937,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 二次确认后执行：事务覆盖恢复 → 重排单链闹钟 → 刷新快照并向 Web 端广播 */
+    /** 二次确认后执行：事务覆盖恢复 → 同步自动备份状态 → 重排单链闹钟 → 刷新快照并向 Web 端广播 */
     fun confirmBackupRestore() {
         val raw = pendingBackupRestoreRaw ?: return
         if (_backupBusy.value) return
         _backupBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                app.autoBackupManager.cancelPendingAutoBackup()
                 val preview = ManualBackupRestore(
                     validate = { app.backupManager.parseAndValidateForManualRestore(it) },
                     apply = { app.backupManager.importPayload(it) },
                     onRestored = {
-                        // 与外置自动备份恢复共用同一套后续同步链路
-                        app.preferences.setAutoBackupRestoreResolved(true)
-                        app.slotScheduler.scheduleNext()
-                        // 若备份含实时播放现场快照，空闲时立刻装载到播放器与首页 UI（暂停态）
-                        PlaybackHub.activeService?.reloadPersistedSessionIfIdle()
-                        app.notifyRemoteChannels(pushSchedules = true)
+                        onBackupRestoredSuccess(syncAutoBackupState = true)
                     }
                 ).restore(raw)
                 dismissPendingBackupRestore()
                 _toastMessage.value = "已恢复 ${preview.planCount} 个计划、${preview.playLogCount} 条熏听记录与全部播放进度"
+            } catch (ce: CancellationException) {
+                throw ce
             } catch (e: Exception) {
                 _toastMessage.value = "恢复失败：${e.message ?: "未知错误"}"
             } finally {

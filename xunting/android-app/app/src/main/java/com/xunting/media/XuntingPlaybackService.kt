@@ -56,6 +56,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.MediaStyleNotificationHelper
+import com.xunting.AppBrandConfig
 import com.xunting.MainActivity
 import com.xunting.R
 import com.xunting.XuntingApplication
@@ -4363,7 +4364,7 @@ class XuntingPlaybackService : MediaSessionService() {
             "暂无待播课表"
         }
 
-        val title = activeTrack?.title?.takeIf { it.isNotBlank() } ?: "家庭熏听机 · 待机守护中"
+        val title = activeTrack?.title?.takeIf { it.isNotBlank() } ?: "${AppBrandConfig.APP_DISPLAY_NAME} · 待机守护中"
 
         val tempResumeAtMs = pb.tempPauseResumeAtMs
         val subtitle = when {
@@ -5041,7 +5042,7 @@ class XuntingPlaybackService : MediaSessionService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val pb = PlaybackHub.state.value
-        val title = pb.activeTrack?.title?.takeIf { it.isNotBlank() } ?: "家庭熏听机"
+        val title = pb.activeTrack?.title?.takeIf { it.isNotBlank() } ?: AppBrandConfig.APP_DISPLAY_NAME
         val tempResumeAt = pb.tempPauseResumeAtMs?.takeIf { it > 0L }
         val subtitle = when {
             tempResumeAt != null -> {

@@ -117,4 +117,51 @@ class AppUpdateCheckerTest {
         assertTrue(result is UpdateCheckResult.UpdateAvailable)
         assertFalse((result as UpdateCheckResult.UpdateAvailable).releaseNotes.isEmpty())
     }
+
+    @Test
+    fun `buildManifestUrl appends only version query parameter without device identifiers`() {
+        assertEquals(
+            "https://listen.xtbox.top/version.json?v=1.0.9",
+            AppUpdateChecker.buildManifestUrl("https://listen.xtbox.top/version.json", "1.0.9")
+        )
+        assertEquals(
+            "https://listen.xtbox.top/version.json?v=1.0.10-beta.1",
+            AppUpdateChecker.buildManifestUrl(" https://listen.xtbox.top/version.json ", " 1.0.10-beta.1 ")
+        )
+        assertEquals(
+            "https://listen.xtbox.top/version.json?foo=1&v=1.0.9",
+            AppUpdateChecker.buildManifestUrl("https://listen.xtbox.top/version.json?foo=1", "1.0.9")
+        )
+        assertEquals(
+            "https://listen.xtbox.top/version.json",
+            AppUpdateChecker.buildManifestUrl("https://listen.xtbox.top/version.json", "   ")
+        )
+        assertEquals(
+            "",
+            AppUpdateChecker.buildManifestUrl("   ", "1.0.9")
+        )
+    }
+
+    @Test
+    fun `shouldRunSilentCheck enforces 24 hour interval and handles clock rollback safely`() {
+        val dayMs = AppUpdateChecker.SILENT_CHECK_INTERVAL_MS
+        assertEquals(24L * 60L * 60L * 1000L, dayMs)
+
+        // 首次检查（无记录或异常非正数）
+        assertTrue(AppUpdateChecker.shouldRunSilentCheck(lastCheckedAtMs = 0L, nowMs = 1_000_000L))
+        assertTrue(AppUpdateChecker.shouldRunSilentCheck(lastCheckedAtMs = -10L, nowMs = 1_000_000L))
+
+        val base = 1_765_900_000_000L
+        // 23h59m59s：跳过
+        assertFalse(AppUpdateChecker.shouldRunSilentCheck(base, base + dayMs - 1L))
+        // 正好 24h：执行
+        assertTrue(AppUpdateChecker.shouldRunSilentCheck(base, base + dayMs))
+        // 超过 24h：执行
+        assertTrue(AppUpdateChecker.shouldRunSilentCheck(base, base + dayMs + 5_000L))
+
+        // 系统时钟小幅回拨：不频繁请求
+        assertFalse(AppUpdateChecker.shouldRunSilentCheck(base, base - 60_000L))
+        // 系统时钟大幅回拨（>= 24h）：允许重检防永久锁死
+        assertTrue(AppUpdateChecker.shouldRunSilentCheck(base, base - dayMs))
+    }
 }

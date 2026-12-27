@@ -617,29 +617,42 @@ class BackupManager(
         )
     }
 
-    suspend fun exportJson(): String = json.encodeToString(exportPayload())
-
-    fun parseAndValidatePayload(rawJson: String): XuntingBackupPayload =
-        BackupPayloadCodec.parseAndValidatePayload(rawJson)
-
     /**
-     * 手动导出：在自动备份载荷结构上剔除凭据与本机网络标识，序列化后再做一次凭据泄露兜底自检；
-     * 未通过则抛出异常，绝不把含凭据的内容交给调用方。
+     * 统一导出编码入口：按指定 [profile] 脱敏后序列化，再做一次凭据泄露兜底自检；
+     * 未通过则抛出异常，绝不把含凭据的内容写入外置共享目录或交给调用方。
      */
-    suspend fun exportPortableJson(): String {
-        val payload = exportPayload()
-        val text = json.encodeToString(PortableBackupSanitizer.sanitize(payload))
+    suspend fun encodePayload(
+        payload: XuntingBackupPayload,
+        profile: BackupExportProfile = BackupExportProfile.PORTABLE
+    ): String {
+        val text = json.encodeToString(PortableBackupSanitizer.sanitize(payload, profile))
         val leaks = PortableBackupSanitizer.findCredentialLeaks(text, collectCredentialValues(payload))
         check(leaks.isEmpty()) { "备份内容校验未通过（${leaks.joinToString("、")}），已取消导出" }
         return text
     }
 
-    /** 手动导入专用：在通用解析之上追加本应用签名与空备份校验，失败时数据库零触碰 */
-    fun parseAndValidateForManualRestore(rawJson: String): XuntingBackupPayload {
+    /** 默认按 [BackupExportProfile.LOCAL_AUTO] 脱敏口径导出，防止任何调用方误落盘明文凭据 */
+    suspend fun exportJson(profile: BackupExportProfile = BackupExportProfile.LOCAL_AUTO): String =
+        encodePayload(exportPayload(), profile)
+
+    /** 统一导入校验入口：底层共用 [BackupPayloadCodec.parse]，兼容 v2/v3 及老版本未脱敏备份 */
+    fun parseAndValidate(rawJson: String, strict: Boolean): XuntingBackupPayload {
         val (root, payload) = BackupPayloadCodec.parse(rawJson)
-        BackupRestoreValidator.validate(payload, root)
+        if (strict) {
+            BackupRestoreValidator.validate(payload, root)
+        }
         return payload
     }
+
+    fun parseAndValidatePayload(rawJson: String): XuntingBackupPayload =
+        parseAndValidate(rawJson, strict = false)
+
+    /** 手动导出：委托统一编码入口（[BackupExportProfile.PORTABLE]） */
+    suspend fun exportPortableJson(): String = exportJson(BackupExportProfile.PORTABLE)
+
+    /** 手动导入专用：在通用解析之上追加本应用签名与空备份校验，失败时数据库零触碰 */
+    fun parseAndValidateForManualRestore(rawJson: String): XuntingBackupPayload =
+        parseAndValidate(rawJson, strict = true)
 
     private suspend fun collectCredentialValues(payload: XuntingBackupPayload): Map<String, String> {
         val settings = prefs?.getSettings()
