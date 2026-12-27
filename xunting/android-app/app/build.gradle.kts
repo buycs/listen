@@ -83,6 +83,19 @@ android {
         }
     }
 
+    // Release 产物自定义命名：ShijiBanting-v<versionName>-<abi>.apk（如 ShijiBanting-v1.0.10-arm64-v8a.apk）
+    applicationVariants.all {
+        val variant = this
+        if (variant.buildType.name == "release") {
+            variant.outputs.all {
+                val outputImpl = this as com.android.build.gradle.internal.api.BaseVariantOutputImpl
+                val abi = outputImpl.filters.firstOrNull { it.filterType == "ABI" }?.identifier
+                val abiSuffix = if (!abi.isNullOrBlank()) "-$abi" else ""
+                outputImpl.outputFileName = "ShijiBanting-v${variant.versionName}${abiSuffix}.apk"
+            }
+        }
+    }
+
     buildTypes {
         debug {
             // 若本机存在 keystore/keystore.properties，则使用固定签名，确保开发期与正式版可免卸载覆盖安装
