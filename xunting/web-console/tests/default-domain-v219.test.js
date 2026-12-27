@@ -30,7 +30,7 @@ const storage = new MemoryStorage();
 global.localStorage = storage;
 const transport = require(path.join(webDir, 'js/transport.js'));
 
-assert.ok(html.includes('?v=238') && sw.includes('xunting-shell-v238') && js.includes("webShellVersion: 'v238'"), 'Web 壳版本应为 v234');
+assert.ok(html.includes('?v=239') && sw.includes('xunting-shell-v239') && js.includes("webShellVersion: 'v239'"), 'Web 壳版本应为 v234');
 assert.ok(html.includes('placeholder="https://listen.xtbox.top"'), 'Web 配对表单占位应同步新默认域名');
 assert.ok(!html.includes(LEGACY_DEFAULT), 'Web 页面占位不得残留旧默认 workers.dev 地址');
 assert.equal(transport.DEFAULT_REMOTE_URL, NEW_DEFAULT);

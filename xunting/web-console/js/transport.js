@@ -1712,7 +1712,7 @@
 
         const timer = setTimeout(() => {
           this.pending.delete(reqId);
-          reject(new Error('设备响应超时，请确认熏听机在线'));
+          reject(new Error('设备响应超时，请确认播放端在线'));
         }, 12000);
 
         this.pending.set(reqId, { resolve, reject, timer });

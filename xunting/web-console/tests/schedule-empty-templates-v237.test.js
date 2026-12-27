@@ -16,9 +16,9 @@ const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 
 // 1. 保持 v238 版本不变
-assert.ok(html.includes('css/style.css?v=238') && html.includes('js/app.js?v=238'), 'index.html 应保持 v238');
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v238'"), 'sw.js 应保持 v238');
-assert.ok(js.includes("webShellVersion: 'v238'"), 'app.js 应保持 v238');
+assert.ok(html.includes('css/style.css?v=239') && html.includes('js/app.js?v=239'), 'index.html 应保持 v238');
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v239'"), 'sw.js 应保持 v238');
+assert.ok(js.includes("webShellVersion: 'v239'"), 'app.js 应保持 v238');
 
 // 2. HTML 与 CSS 契约
 assert.ok(html.includes('x-show="showEmptyScheduleTemplates()"'), '排期页应挂载全空态样板区块');

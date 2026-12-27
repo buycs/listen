@@ -14,14 +14,14 @@ const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 const manifest = JSON.parse(fs.readFileSync(path.join(webRoot, 'manifest.json'), 'utf8'));
 
 // 1. 三处版本号同步为 v234 + 品牌更名为「拾级远控」（保留手机端「拾级伴听」）
-assert.ok(html.includes('css/style.css?v=238'), 'index.html style.css 版本应为 v234');
-assert.ok(html.includes('js/crypto.js?v=238'), 'index.html crypto.js 版本应为 v234');
-assert.ok(html.includes('js/transport.js?v=238'), 'index.html transport.js 版本应为 v234');
-assert.ok(html.includes('js/qr-decoder.js?v=238'), 'index.html qr-decoder.js 版本应为 v234');
-assert.ok(html.includes('js/app.js?v=238'), 'index.html app.js 版本应为 v234');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v238';"), 'sw.js CACHE_NAME 应为 xunting-shell-v238');
-assert.ok(sw.includes('./js/app.js?v=238'), 'sw.js SHELL_ASSETS 应为 v234');
-assert.ok(appSource.includes("webShellVersion: 'v238'"), 'app.js webShellVersion 应为 v234');
+assert.ok(html.includes('css/style.css?v=239'), 'index.html style.css 版本应为 v234');
+assert.ok(html.includes('js/crypto.js?v=239'), 'index.html crypto.js 版本应为 v234');
+assert.ok(html.includes('js/transport.js?v=239'), 'index.html transport.js 版本应为 v234');
+assert.ok(html.includes('js/qr-decoder.js?v=239'), 'index.html qr-decoder.js 版本应为 v234');
+assert.ok(html.includes('js/app.js?v=239'), 'index.html app.js 版本应为 v234');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v239';"), 'sw.js CACHE_NAME 应为 xunting-shell-v239');
+assert.ok(sw.includes('./js/app.js?v=239'), 'sw.js SHELL_ASSETS 应为 v234');
+assert.ok(appSource.includes("webShellVersion: 'v239'"), 'app.js webShellVersion 应为 v234');
 assert.ok(html.includes('<meta name="apple-mobile-web-app-title" content="拾级远控" />'), 'apple-mobile-web-app-title 应为拾级远控');
 assert.ok(html.includes('<title>拾级远控</title>'), '<title> 应为拾级远控');
 assert.ok(html.includes('<b>拾级远控</b>'), '顶栏标题应为拾级远控');
@@ -86,7 +86,7 @@ function createApp(opts) {
   // 3. 正常发送 CLEAR_QUEUE 并同步为空闲态
   {
     const app = createApp();
-    assert.equal(app.webShellVersion, 'v238');
+    assert.equal(app.webShellVersion, 'v239');
     const sent = [];
     const toasts = [];
     app.toast = (msg) => toasts.push(msg);
