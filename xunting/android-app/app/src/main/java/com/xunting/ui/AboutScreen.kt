@@ -63,12 +63,14 @@ import kotlinx.coroutines.delay
 /** 关于页可打开的底部弹层 */
 private enum class AboutSheet {
     Feedback,
-    Notices
+    Notices,
+    Update
 }
 
-/** 声明弹层总高上限（占屏幕高度比例）与拖手 + 标题栏 + 底部安全区的估算高度 */
+/** 底部长内容弹层（声明 / 更新日志）总高上限（占屏幕高度比例）与固定头部/底栏估算高度 */
 private const val NOTICES_SHEET_MAX_FRACTION = 0.8f
 private val NOTICES_SHEET_CHROME_HEIGHT = 96.dp
+private val UPDATE_SHEET_CHROME_HEIGHT = 176.dp
 
 /**
  * 底部弹层内的轻提示（2.4s 自清）：弹层为独立窗口，Activity 级 Snackbar 会被遮挡，故在弹层内就地提示。
@@ -129,7 +131,20 @@ internal fun AboutSection(viewModel: MainViewModel) {
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
     val updateState by viewModel.updateCheckState.collectAsState()
+    val availableUpdate = (updateState as? UpdateCheckUiState.Done)?.result as? UpdateCheckResult.UpdateAvailable
     var sheet by remember { mutableStateOf<AboutSheet?>(null) }
+    var manualCheckPending by remember { mutableStateOf(false) }
+
+    // 仅当用户手动点击「检查更新」且结果变为有新版本时，才自动拉起更新弹窗；静默检查进入页绝不自动弹窗
+    LaunchedEffect(updateState, manualCheckPending) {
+        if (!manualCheckPending) return@LaunchedEffect
+        if (updateState is UpdateCheckUiState.Done) {
+            if (AboutPagePolicy.shouldAutoOpenUpdateSheet(manualTriggerPending = true, state = updateState)) {
+                sheet = AboutSheet.Update
+            }
+            manualCheckPending = false
+        }
+    }
 
     fun tryOpenUrl(url: String): Boolean = runCatching { uriHandler.openUri(url) }.isSuccess
 
@@ -145,7 +160,10 @@ internal fun AboutSection(viewModel: MainViewModel) {
         }
     }
 
-    AboutBrandHeader()
+    AboutBrandHeader(
+        availableUpdate = availableUpdate,
+        onOpenUpdateSheet = { sheet = AboutSheet.Update }
+    )
 
     SettingsGroupCard {
         AboutMenuRow(
@@ -175,14 +193,14 @@ internal fun AboutSection(viewModel: MainViewModel) {
 
     AboutActionButtons(
         updateState = updateState,
-        onCheckUpdate = { viewModel.checkAppUpdate() },
+        onCheckUpdate = {
+            manualCheckPending = true
+            viewModel.checkAppUpdate()
+        },
         onOpenSponsor = { openExternal(AboutPagePolicy.SPONSOR_URL) }
     )
 
-    AboutUpdateResult(
-        updateState = updateState,
-        onDownload = { url -> openExternal(url) }
-    )
+    AboutUpdateFailureBanner(updateState = updateState)
 
     AboutPageFooter()
 
@@ -197,13 +215,26 @@ internal fun AboutSection(viewModel: MainViewModel) {
             tryOpenUrl = ::tryOpenUrl,
             copyText = ::copyText
         )
+        AboutSheet.Update -> availableUpdate?.let { update ->
+            AboutUpdateSheet(
+                update = update,
+                onDismiss = { sheet = null },
+                onDownload = {
+                    sheet = null
+                    openExternal(update.downloadUrl)
+                }
+            )
+        }
         null -> Unit
     }
 }
 
-/** 顶部无框居中品牌区：应用图标 + 标题 + 单行副标（口号 · 版本 · 协议，同一行内两档字色） */
+/** 顶部无框居中品牌区：应用图标 + 标题 + 单行副标（口号 · 版本 · 协议）；有新版时紧邻版本信息显示轻巧提示条 */
 @Composable
-private fun AboutBrandHeader() {
+private fun AboutBrandHeader(
+    availableUpdate: UpdateCheckResult.UpdateAvailable?,
+    onOpenUpdateSheet: () -> Unit
+) {
     val colors = MaterialTheme.colorScheme
     val extended = LocalHearthColors.current
     val subtitle = remember(BuildConfig.VERSION_NAME) {
@@ -237,6 +268,39 @@ private fun AboutBrandHeader() {
             fontSize = 12.5.sp,
             lineHeight = 17.sp,
             color = colors.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (availableUpdate != null) {
+            AboutUpdateAvailableChip(
+                versionName = availableUpdate.latestVersionName,
+                onClick = onOpenUpdateSheet
+            )
+        }
+    }
+}
+
+/** 静默检查发现新版本时的轻巧可点击提示条：单行紧凑不撑高页面，点击拉起同一个底部更新弹窗 */
+@Composable
+private fun AboutUpdateAvailableChip(versionName: String, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    Box(
+        modifier = Modifier
+            .padding(top = 2.dp)
+            .clip(CircleShape)
+            .background(colors.primaryContainer)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = AboutPagePolicy.updateBannerText(versionName),
+            fontSize = 11.5.sp,
+            lineHeight = 15.sp,
+            fontWeight = FontWeight.Medium,
+            color = colors.onPrimaryContainer,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis
@@ -386,60 +450,110 @@ private fun AboutSponsorButton(modifier: Modifier = Modifier, onClick: () -> Uni
     }
 }
 
-/** 检查更新结果：失败给提示条；有新版本给下载卡片；已是最新由按钮文案反馈 */
+/** 检查更新失败提示：仅在失败时展示轻量错误条；有新版本改由版本信息旁轻提示与底部弹窗承接，避免挤压布局 */
 @Composable
-private fun AboutUpdateResult(updateState: UpdateCheckUiState, onDownload: (String) -> Unit) {
-    val done = updateState as? UpdateCheckUiState.Done
-    if (done != null) {
-        when (val result = done.result) {
-            is UpdateCheckResult.UpToDate -> Unit
-            is UpdateCheckResult.Failed -> HearthNoticeBanner(
-                text = result.reason,
-                tone = HearthChipTone.DangerSoft
-            )
-            is UpdateCheckResult.UpdateAvailable -> AboutUpdateAvailableCard(
-                result = result,
-                onDownload = onDownload
-            )
-        }
+private fun AboutUpdateFailureBanner(updateState: UpdateCheckUiState) {
+    val failed = (updateState as? UpdateCheckUiState.Done)?.result as? UpdateCheckResult.Failed
+    if (failed != null) {
+        HearthNoticeBanner(
+            text = failed.reason,
+            tone = HearthChipTone.DangerSoft
+        )
     }
 }
 
+/** 发现新版本 Hearth v3 底部弹窗：顶部版本号与更新日期、中间限高可滚动更新日志、底部「稍后再说 / 前往下载」双按钮 */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun AboutUpdateAvailableCard(result: UpdateCheckResult.UpdateAvailable, onDownload: (String) -> Unit) {
+private fun AboutUpdateSheet(
+    update: UpdateCheckResult.UpdateAvailable,
+    onDismiss: () -> Unit,
+    onDownload: () -> Unit
+) {
     val colors = MaterialTheme.colorScheme
-    SettingsGroupCard {
+    val extended = LocalHearthColors.current
+    val screenHeightDp = LocalConfiguration.current.screenHeightDp.coerceAtLeast(0)
+    val maxContentHeight = (screenHeightDp.dp * NOTICES_SHEET_MAX_FRACTION - UPDATE_SHEET_CHROME_HEIGHT)
+        .coerceAtLeast(180.dp)
+    val notes = remember(update.releaseNotes) {
+        update.releaseNotes.ifEmpty { listOf(AboutPagePolicy.UPDATE_EMPTY_NOTES_TEXT) }
+    }
+
+    HearthBottomSheet(
+        title = AboutPagePolicy.UPDATE_SHEET_TITLE,
+        subtitle = AboutPagePolicy.updateSheetSubtitle(update.latestVersionName, update.releaseDate),
+        onDismissRequest = onDismiss,
+        footer = {
+            HearthPillButton(
+                text = AboutPagePolicy.UPDATE_LATER_LABEL,
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f),
+                variant = HearthButtonVariant.Secondary,
+                shape = RoundedCornerShape(14.dp),
+                height = 46.dp,
+                fontSize = 14f
+            )
+            HearthPillButton(
+                text = AboutPagePolicy.UPDATE_DOWNLOAD_LABEL,
+                icon = HearthIcons.Download,
+                onClick = onDownload,
+                modifier = Modifier.weight(1f),
+                variant = HearthButtonVariant.Primary,
+                shape = RoundedCornerShape(14.dp),
+                height = 46.dp,
+                fontSize = 14f
+            )
+        }
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 15.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .heightIn(max = maxContentHeight)
+                .verticalScroll(rememberScrollState())
+                .padding(top = 4.dp, bottom = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(
-                text = "发现新版本 ${result.latestVersionName}（${result.latestVersionCode}）",
-                fontSize = 14.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = colors.onSurface,
-                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
-            )
-            result.releaseNotes.forEach { note ->
-                Text(
-                    text = "• $note",
-                    fontSize = 12.5.sp,
-                    lineHeight = 18.sp,
-                    color = colors.onSurfaceVariant
-                )
+            HearthSurfaceCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 16.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "更新内容",
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = extended.ink3
+                    )
+                    notes.forEach { note ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Text(
+                                text = "•",
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.primary
+                            )
+                            Text(
+                                text = note,
+                                modifier = Modifier.weight(1f),
+                                fontSize = 13.sp,
+                                lineHeight = 19.sp,
+                                color = colors.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
-            HearthPillButton(
-                text = "前往下载",
-                icon = HearthIcons.Download,
-                onClick = { onDownload(result.downloadUrl) },
-                variant = HearthButtonVariant.Primary,
-                height = 40.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp)
-            )
         }
     }
 }

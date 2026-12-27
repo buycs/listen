@@ -12,6 +12,7 @@ import java.net.URLEncoder
 data class VersionManifest(
     val latestVersionCode: Int = 0,
     val latestVersionName: String = "",
+    val releaseDate: String = "",
     val releaseNotes: List<String> = emptyList(),
     val downloadUrl: String = ""
 )
@@ -21,7 +22,8 @@ sealed class UpdateCheckResult {
         val latestVersionCode: Int,
         val latestVersionName: String,
         val releaseNotes: List<String>,
-        val downloadUrl: String
+        val downloadUrl: String,
+        val releaseDate: String = ""
     ) : UpdateCheckResult()
 
     data class UpToDate(
@@ -104,7 +106,8 @@ object AppUpdateChecker {
                 latestVersionCode = manifest.latestVersionCode,
                 latestVersionName = name,
                 releaseNotes = manifest.releaseNotes.map { it.trim() }.filter { it.isNotEmpty() },
-                downloadUrl = manifest.downloadUrl.trim()
+                downloadUrl = manifest.downloadUrl.trim(),
+                releaseDate = manifest.releaseDate.trim()
             )
         } else {
             UpdateCheckResult.UpToDate(

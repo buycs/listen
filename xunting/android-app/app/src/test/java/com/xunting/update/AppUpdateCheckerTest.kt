@@ -164,4 +164,23 @@ class AppUpdateCheckerTest {
         // 系统时钟大幅回拨（>= 24h）：允许重检防永久锁死
         assertTrue(AppUpdateChecker.shouldRunSilentCheck(base, base - dayMs))
     }
+
+    @Test
+    fun `releaseDate is parsed and trimmed when present and defaults to empty for legacy manifests`() {
+        val withDate = """
+            {
+              "latestVersionCode": 14,
+              "latestVersionName": "1.0.10",
+              "releaseDate": "  2026-12-27  ",
+              "releaseNotes": ["更新弹窗"],
+              "downloadUrl": "https://docs.xtbox.top/listen/download"
+            }
+        """.trimIndent()
+        val updated = AppUpdateChecker.check(13, withDate) as UpdateCheckResult.UpdateAvailable
+        assertEquals("2026-12-27", updated.releaseDate)
+        assertEquals("https://docs.xtbox.top/listen/download", updated.downloadUrl)
+
+        val legacy = AppUpdateChecker.check(9, validManifest) as UpdateCheckResult.UpdateAvailable
+        assertEquals("", legacy.releaseDate)
+    }
 }

@@ -128,4 +128,39 @@ class AboutPagePolicyTest {
         assertFalse(AboutPagePolicy.hasRawMarkdown("v4.2.10 · 网盘挂载服务"))
         assertFalse(AboutPagePolicy.hasRawMarkdown("完整依赖清单见源码仓库 THIRD_PARTY_NOTICES"))
     }
+
+    @Test
+    fun `update banner and sheet subtitle format version and optional date cleanly`() {
+        assertEquals("发现新版本 v1.0.10 · 查看更新 ›", AboutPagePolicy.updateBannerText("1.0.10"))
+        assertEquals("发现新版本 v1.0.10 · 查看更新 ›", AboutPagePolicy.updateBannerText("v1.0.10"))
+        assertEquals("v1.0.10 · 更新日期 2026-12-27", AboutPagePolicy.updateSheetSubtitle("1.0.10", "2026-12-27"))
+        assertEquals("v1.0.10 · 更新日期 2026-12-27", AboutPagePolicy.updateSheetSubtitle("V1.0.10", " 2026-12-27 "))
+        assertEquals("v1.0.10", AboutPagePolicy.updateSheetSubtitle("1.0.10", ""))
+        assertEquals("v1.0.10", AboutPagePolicy.updateSheetSubtitle("v1.0.10"))
+    }
+
+    @Test
+    fun `update sheet auto-opens only for manual check yielding update available`() {
+        val updateAvailable = UpdateCheckUiState.Done(
+            UpdateCheckResult.UpdateAvailable(
+                latestVersionCode = 14,
+                latestVersionName = "1.0.10",
+                releaseNotes = listOf("优化弹窗体验"),
+                downloadUrl = "https://docs.xtbox.top/listen/download",
+                releaseDate = "2026-12-27"
+            )
+        )
+        val upToDate = UpdateCheckUiState.Done(UpdateCheckResult.UpToDate(14, "1.0.10"))
+        val failed = UpdateCheckUiState.Done(UpdateCheckResult.Failed("网络异常"))
+
+        // 手动触发 + 有新版本 → 自动弹出
+        assertTrue(AboutPagePolicy.shouldAutoOpenUpdateSheet(manualTriggerPending = true, state = updateAvailable))
+        // 静默检查进入页面 → 绝不自动弹出
+        assertFalse(AboutPagePolicy.shouldAutoOpenUpdateSheet(manualTriggerPending = false, state = updateAvailable))
+        // 手动触发但无新版/失败/检查中/空闲 → 不弹出
+        assertFalse(AboutPagePolicy.shouldAutoOpenUpdateSheet(manualTriggerPending = true, state = upToDate))
+        assertFalse(AboutPagePolicy.shouldAutoOpenUpdateSheet(manualTriggerPending = true, state = failed))
+        assertFalse(AboutPagePolicy.shouldAutoOpenUpdateSheet(manualTriggerPending = true, state = UpdateCheckUiState.Checking))
+        assertFalse(AboutPagePolicy.shouldAutoOpenUpdateSheet(manualTriggerPending = true, state = UpdateCheckUiState.Idle))
+    }
 }

@@ -42,6 +42,11 @@ object AboutPagePolicy {
     const val UPDATE_CHECKING_LABEL: String = "正在检查…"
     const val UPDATE_UP_TO_DATE_LABEL: String = "已是最新"
 
+    const val UPDATE_SHEET_TITLE: String = "发现新版本"
+    const val UPDATE_DOWNLOAD_LABEL: String = "前往下载"
+    const val UPDATE_LATER_LABEL: String = "稍后再说"
+    const val UPDATE_EMPTY_NOTES_TEXT: String = "包含若干体验优化与问题修复"
+
     const val NOTICES_INTRO: String = "拾级伴听基于 AGPL-3.0 协议开源。以下内置第三方组件均为未修改的上游构建，点击可查看对应源码。"
     const val FRAMEWORK_SECTION_TITLE: String = "主要开源框架 · Apache-2.0"
     const val NOTICES_FILE_LINK_TEXT: String = "完整依赖清单见源码仓库 THIRD_PARTY_NOTICES"
@@ -93,6 +98,30 @@ object AboutPagePolicy {
             is UpdateCheckResult.UpToDate -> UPDATE_UP_TO_DATE_LABEL
             else -> UPDATE_IDLE_LABEL
         }
+    }
+
+    /** 规范化展示版本号：去除多余空白与重复前导 v/V，避免拼接出 "vv1.0.10" */
+    private fun normalizeVersionLabel(versionName: String): String =
+        versionName.trim().removePrefix("v").removePrefix("V").trim()
+
+    /** 静默发现新版本时，关于页版本信息下方的轻巧单行提示文案 */
+    fun updateBannerText(versionName: String): String {
+        val label = normalizeVersionLabel(versionName)
+        return "发现新版本 v$label · 查看更新 ›"
+    }
+
+    /** 更新弹窗副标题：展示版本号与可选更新日期（旧清单无日期字段时仅展示版本号） */
+    fun updateSheetSubtitle(versionName: String, releaseDate: String = ""): String {
+        val label = normalizeVersionLabel(versionName)
+        val date = releaseDate.trim()
+        return if (date.isNotEmpty()) "v$label · 更新日期 $date" else "v$label"
+    }
+
+    /** 仅当用户本次手动点击「检查更新」且检测到新版本时自动拉起更新弹窗；静默检查绝不自动弹窗 */
+    fun shouldAutoOpenUpdateSheet(manualTriggerPending: Boolean, state: UpdateCheckUiState): Boolean {
+        if (!manualTriggerPending) return false
+        val done = state as? UpdateCheckUiState.Done ?: return false
+        return done.result is UpdateCheckResult.UpdateAvailable
     }
 
     /** 反馈邮件 mailTo 链接（RFC 6068 subject 参数预填主题） */
