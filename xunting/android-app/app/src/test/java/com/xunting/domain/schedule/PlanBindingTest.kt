@@ -105,13 +105,78 @@ class PlanBindingTest {
     }
 
     @Test
-    fun `changing sliding window structure resets position while keeping cursor and stamp`() {
-        val old = plan(playMode = PlaybackMode.SLIDING_WINDOW)
+    fun `changing sliding window structure resets position days and stamp`() {
+        val old = plan(playMode = PlaybackMode.SLIDING_WINDOW).copy(windowPlayedDays = 2)
         val edited = old.copy(windowSize = 5, stepSize = 2, oldTrackRepeat = 2, newTrackRepeat = 3)
         val saved = PlanBinding.applyPlanEdit(old, edited)
         assertEquals(4, saved.cursorIndex)
         assertEquals(0L, saved.positionMs)
+        assertEquals(0, saved.windowPlayedDays)
+        assertNull(saved.lastPlayedDate)
+    }
+
+    @Test
+    fun `applyPlanEdit ignores client windowPlayedDays when structure unchanged`() {
+        val old = plan(
+            playMode = PlaybackMode.SLIDING_WINDOW,
+            lastPlayed = "2026-12-10"
+        ).copy(windowPlayedDays = 2, advanceEveryNDays = 3)
+        val saved = PlanBinding.applyPlanEdit(old, old.copy(windowPlayedDays = 99))
+        assertEquals(2, saved.windowPlayedDays)
         assertEquals("2026-12-10", saved.lastPlayedDate)
+    }
+
+    @Test
+    fun `switching windowAdvance clears both days and lastPlayedDate so new window is not skipped`() {
+        val perTrigger = plan(
+            playMode = PlaybackMode.SLIDING_WINDOW,
+            cursor = 4,
+            lastPlayed = "2026-12-10"
+        ).copy(windowAdvance = WindowAdvance.PER_TRIGGER, windowPlayedDays = 3, advanceEveryNDays = 2)
+
+        // 按场 → 按天
+        val toDaily = PlanBinding.applyPlanEdit(perTrigger, perTrigger.copy(windowAdvance = WindowAdvance.DAILY))
+        assertEquals(0, toDaily.windowPlayedDays)
+        assertNull(toDaily.lastPlayedDate)
+        val firstDay = SlidingWindowCalculator.advanceOnPlayDay(
+            totalTracks = 20, windowSize = toDaily.windowSize, stepSize = toDaily.stepSize,
+            cursorIndex = toDaily.cursorIndex, lastPlayedDate = toDaily.lastPlayedDate,
+            today = "2026-12-11", windowPlayedDays = toDaily.windowPlayedDays,
+            advanceEveryNDays = toDaily.advanceEveryNDays
+        )
+        assertEquals(4, firstDay.cursorIndex)
+        assertEquals(1, firstDay.windowPlayedDays)
+
+        // 按天 → 按场 → 按天
+        val backToPerTrigger = PlanBinding.applyPlanEdit(
+            toDaily.copy(windowPlayedDays = 1, lastPlayedDate = "2026-12-11"),
+            toDaily.copy(windowAdvance = WindowAdvance.PER_TRIGGER)
+        )
+        assertEquals(0, backToPerTrigger.windowPlayedDays)
+        assertNull(backToPerTrigger.lastPlayedDate)
+        val backToDaily = PlanBinding.applyPlanEdit(
+            backToPerTrigger.copy(lastPlayedDate = "2026-12-12"),
+            backToPerTrigger.copy(windowAdvance = WindowAdvance.DAILY)
+        )
+        assertEquals(0, backToDaily.windowPlayedDays)
+        assertNull(backToDaily.lastPlayedDate)
+        val firstDayAgain = SlidingWindowCalculator.advanceOnPlayDay(
+            totalTracks = 20, windowSize = backToDaily.windowSize, stepSize = backToDaily.stepSize,
+            cursorIndex = backToDaily.cursorIndex, lastPlayedDate = backToDaily.lastPlayedDate,
+            today = "2026-12-13", windowPlayedDays = backToDaily.windowPlayedDays,
+            advanceEveryNDays = backToDaily.advanceEveryNDays
+        )
+        assertEquals(4, firstDayAgain.cursorIndex)
+        assertEquals(1, firstDayAgain.windowPlayedDays)
+    }
+
+    @Test
+    fun `clampCursorIndex respects lower upper and empty track bounds`() {
+        assertEquals(0, PlanBinding.clampCursorIndex(-3, 10))
+        assertEquals(0, PlanBinding.clampCursorIndex(0, 10))
+        assertEquals(9, PlanBinding.clampCursorIndex(15, 10))
+        assertEquals(0, PlanBinding.clampCursorIndex(5, 0))
+        assertEquals(0, PlanBinding.clampCursorIndex(-1, 0))
     }
 
     @Test

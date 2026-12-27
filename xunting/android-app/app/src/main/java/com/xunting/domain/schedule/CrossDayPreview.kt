@@ -27,6 +27,10 @@ object CrossDayPreview {
         return candidates.maxOrNull()?.toString()
     }
 
+    /**
+     * 跨日虚拟预览：真正换窗时同步把预览 positionMs 归零（与 SlotSessionCompiler 实际编译一致）；
+     * 触底原地停留时 pending=false，保留断点继续同窗续播。
+     */
     fun sliding(
         plan: ListeningPlanEntity,
         totalTracks: Int,
@@ -47,7 +51,7 @@ object CrossDayPreview {
             advanceEveryNDays = plan.advanceEveryNDays
         )
         return CrossDayPlanPreview(
-            plan = if (pending) plan.copy(cursorIndex = cursor) else plan,
+            plan = if (pending) plan.copy(cursorIndex = cursor, positionMs = 0L) else plan,
             pending = pending
         )
     }
@@ -69,11 +73,28 @@ object CrossDayPreview {
         )
     }
 
-    /** 计划卡片轻量判断：不加载曲目，只决定是否显示「跨日待推进」 */
-    fun pendingForPlan(plan: ListeningPlanEntity, lastAdvanceDate: String?, today: String): Boolean =
+    /**
+     * 计划卡片轻量判断：不加载曲目，只决定是否显示「跨日待推进」。
+     * 滑窗传入 totalTracks 时套用引擎触底规则（start + window >= total 原地停留 → 不显示待推进）；
+     * 曲目数未知（0）时退化为仅看日期与天数。
+     */
+    fun pendingForPlan(
+        plan: ListeningPlanEntity,
+        lastAdvanceDate: String?,
+        today: String,
+        totalTracks: Int = 0
+    ): Boolean =
         when (plan.playMode) {
             PlaybackMode.SLIDING_WINDOW -> {
+                val atTail = totalTracks > 0 &&
+                    SlidingWindowCalculator.calculateWindow(
+                        totalTracks = totalTracks,
+                        windowSize = plan.windowSize,
+                        stepSize = plan.stepSize,
+                        cursorIndex = plan.cursorIndex
+                    )?.isAtEnd == true
                 plan.windowAdvance == WindowAdvance.DAILY &&
+                    !atTail &&
                     !plan.lastPlayedDate.isNullOrBlank() &&
                     plan.lastPlayedDate < today &&
                     plan.windowPlayedDays.coerceAtLeast(1) >= plan.advanceEveryNDays.coerceAtLeast(1)

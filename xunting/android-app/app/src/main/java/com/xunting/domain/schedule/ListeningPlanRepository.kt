@@ -172,44 +172,51 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
             null to null
         }
         val applied = PlanBinding.applyPlanEdit(old, edited, oldTrackIds, newTrackIds)
-        db.listeningPlanDao().update(applied)
-        val sourceChanged = old.sourceUri.trim('/') != applied.sourceUri.trim('/') ||
+        // 游标按当前可播曲目总数钳制（编辑器 / 远控回传可能超出总集数）；目录不可解析时不改写
+        val playableTotal = playableTrackCount(applied)
+        val clamped = if (playableTotal > 0) {
+            applied.copy(cursorIndex = PlanBinding.clampCursorIndex(applied.cursorIndex, playableTotal))
+        } else {
+            applied
+        }
+        db.listeningPlanDao().update(clamped)
+        val sourceChanged = old.sourceUri.trim('/') != clamped.sourceUri.trim('/') ||
             com.xunting.data.model.LibrarySource.normalize(old.source) !=
-            com.xunting.data.model.LibrarySource.normalize(applied.source)
-        val contentChanged = old.playMode != applied.playMode ||
-            old.cursorIndex != applied.cursorIndex ||
+            com.xunting.data.model.LibrarySource.normalize(clamped.source)
+        val contentChanged = old.playMode != clamped.playMode ||
+            old.cursorIndex != clamped.cursorIndex ||
             sourceChanged ||
-            PlanBinding.isSelectionChanged(old, applied)
+            PlanBinding.isSelectionChanged(old, clamped)
         val involvesSlidingWindow = old.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW ||
-            applied.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW
+            clamped.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW
         val slidingStateResetNeeded = contentChanged ||
             (involvesSlidingWindow && (
-                old.windowAdvance != applied.windowAdvance ||
-                    old.windowSize != applied.windowSize ||
-                    old.stepSize != applied.stepSize ||
-                    old.oldTrackRepeat != applied.oldTrackRepeat ||
-                    old.newTrackRepeat != applied.newTrackRepeat
+                old.windowAdvance != clamped.windowAdvance ||
+                    old.windowSize != clamped.windowSize ||
+                    old.stepSize != clamped.stepSize ||
+                    old.oldTrackRepeat != clamped.oldTrackRepeat ||
+                    old.newTrackRepeat != clamped.newTrackRepeat
                 ))
         // 已下线 continueDaily 快照，内容变更或模式变更时顺手清理旧表残留
-        if (contentChanged || !applied.continueDaily) {
-            db.continueDailySnapshotDao().deleteByPlan(applied.id)
+        if (contentChanged || !clamped.continueDaily) {
+            db.continueDailySnapshotDao().deleteByPlan(clamped.id)
         }
         // 修改学习日、内容范围、模式/游标或滑窗结构时，清空策略运行态（仅改 loopAtEnd / resumeRewindSec / targetRounds 保留进度）
         val slidingResumeTurnedOff = old.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW &&
-            applied.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW &&
+            clamped.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW &&
             com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(old.modeParamsJson) &&
-            !com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(applied.modeParamsJson)
-        if (old.ebbinghausDayIndex != applied.ebbinghausDayIndex || slidingStateResetNeeded) {
-            db.strategyStateDao().deleteByItemId(applied.id)
-            db.continueDailySnapshotDao().deleteByPlan(applied.id)
+            !com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(clamped.modeParamsJson)
+        if (old.ebbinghausDayIndex != clamped.ebbinghausDayIndex || slidingStateResetNeeded) {
+            db.strategyStateDao().deleteByItemId(clamped.id)
+            db.continueDailySnapshotDao().deleteByPlan(clamped.id)
         } else if (slidingResumeTurnedOff) {
             // 滑窗断点续播从开切关：保留 BY_ROUNDS 的 currentRound，仅将窗内曲目游标归零
-            val existingState = db.strategyStateDao().getByItemId(applied.id)
+            val existingState = db.strategyStateDao().getByItemId(clamped.id)
             val existingRuntime = SlidingRoundsCodec.decode(existingState?.dailyQueueSnapshotJson)
-            val safeCursor = applied.cursorIndex.coerceAtLeast(0)
+            val safeCursor = clamped.cursorIndex.coerceAtLeast(0)
             db.strategyStateDao().upsert(
                 com.xunting.data.db.StrategyStateEntity(
-                    scheduleItemId = applied.id,
+                    scheduleItemId = clamped.id,
                     cursorIndex = safeCursor,
                     lastAdvanceDate = existingState?.lastAdvanceDate,
                     ebbinghausHistoryJson = existingState?.ebbinghausHistoryJson,
@@ -224,7 +231,17 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
                 )
             )
         }
-        applied
+        clamped
+    }
+
+    /** 计划在当前目录下的可播曲目总数（与 SlotSessionCompiler.compile 同口径）；目录不可解析返回 0 */
+    internal suspend fun playableTrackCount(plan: ListeningPlanEntity): Int {
+        val planSource = com.xunting.data.model.LibrarySource.normalize(plan.source)
+        val folder = db.folderDao().getBySourceAndRelativePath(planSource, plan.sourceUri.trim('/')) ?: return 0
+        return com.xunting.domain.compiler.PlanTrackSelection.apply(
+            plan,
+            db.trackDao().getByFolderAndSource(folder.id, planSource)
+        ).size
     }
 
     /** 重置艾宾浩斯学习进度：清零学习日、游标、断点与策略历史 */
@@ -258,16 +275,28 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
             )
         }
 
-    /** 手动推进/修改起始集数后清空打卡日期与策略运行态，防止下一场被跨日逻辑多推一步或残留旧窗口遍数 */
-    suspend fun markManualProgressChange(planId: Long, newCursorIndex: Int, newPositionMs: Long = 0L) =
-        db.withTransaction {
-            val plan = db.listeningPlanDao().getById(planId) ?: return@withTransaction
-            db.listeningPlanDao().update(
-                PlanBinding.afterManualProgress(plan, newCursorIndex, newPositionMs)
-            )
-            db.strategyStateDao().deleteByItemId(planId)
-            db.continueDailySnapshotDao().deleteByPlan(planId)
+    /**
+     * 手动推进/修改起始集数后清空打卡日期与策略运行态，防止下一场被跨日逻辑多推一步或残留旧窗口遍数。
+     * 游标按当前可播曲目总数钳制到 [0, total-1]（目录不可解析时仅保底 0），返回落库后的计划。
+     */
+    suspend fun markManualProgressChange(
+        planId: Long,
+        newCursorIndex: Int,
+        newPositionMs: Long = 0L
+    ): ListeningPlanEntity? = db.withTransaction {
+        val plan = db.listeningPlanDao().getById(planId) ?: return@withTransaction null
+        val playableTotal = playableTrackCount(plan)
+        val clampedCursor = if (playableTotal > 0) {
+            PlanBinding.clampCursorIndex(newCursorIndex, playableTotal)
+        } else {
+            newCursorIndex.coerceAtLeast(0)
         }
+        val updated = PlanBinding.afterManualProgress(plan, clampedCursor, newPositionMs)
+        db.listeningPlanDao().update(updated)
+        db.strategyStateDao().deleteByItemId(planId)
+        db.continueDailySnapshotDao().deleteByPlan(planId)
+        updated
+    }
 }
 
 /** Room 适配器：复用现有 DAO 操作，事务由 ListeningPlanRepository 外层 withTransaction 统一持有 */

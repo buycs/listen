@@ -35,7 +35,11 @@ data class CompiledSlotSession(
     val steps: List<CompiledSlotStep>
 )
 
-/** 滑窗 DAILY 延迟推进载荷：等播放器真正进入该步骤时再幂等落库（避免第 2 步未播先推） */
+/**
+ * 滑窗 DAILY 延迟推进载荷：自动到点在切入该步骤时幂等落盘（避免第 2 步未播先推）；
+ * 手动试播同一载荷改在达到有效收听门槛后、与断点写入同一事务内落盘。
+ * base* 为编译期基准（乐观锁）：库内游标 / 打卡日期 / 已播天数任一漂移即放弃写回。
+ */
 data class PendingDailyAdvance(
     val planId: Long,
     val targetCursorIndex: Int,
@@ -43,7 +47,13 @@ data class PendingDailyAdvance(
     val targetLastPlayedDate: String,
     val windowChanged: Boolean,
     val sourceUri: String = "",
-    val source: String = ""
+    val source: String = "",
+    /** 编译期库内游标（推进前）；手调起始集数后不再相等 */
+    val baseCursorIndex: Int,
+    /** 编译期打卡日期；手调会被置 null */
+    val baseLastPlayedDate: String?,
+    /** 编译期本窗已播天数；结构变更会归零 */
+    val baseWindowPlayedDays: Int
 )
 
 /** 艾宾浩斯延迟推进载荷：编译期只读预演，达标后（累计 >= 35s 或整步自然播完）在事务内幂等落盘 */
@@ -213,7 +223,13 @@ data class CompiledSlotStep(
     /** 编译时的源目录相对路径（trim('/')），用于写回进度前校验防旧会话反写 */
     val sourceUri: String = "",
     /** 编译时的来源（LOCAL / NETDISK），用于写回进度前校验防旧会话反写 */
-    val source: String = ""
+    val source: String = "",
+    /** 编译期库内窗口游标（乐观锁）：库内 cursor_index 漂移即放弃本会话一切写回 */
+    val baseCursorIndex: Int = 0,
+    /** 编译期窗口大小（乐观锁）：结构变更后放弃旧会话写回 */
+    val windowSize: Int = 0,
+    /** 编译期每次步进（乐观锁）：结构变更后放弃旧会话写回 */
+    val stepSize: Int = 0
 )
 
 /**
@@ -221,7 +237,8 @@ data class CompiledSlotStep(
  * - 空目录/断网导致曲目为空时跳过该步且绝不修改进度
  * - 艾宾浩斯：纯只读编译并挂载 pendingEbbinghausAdvance（零编译期写库），完整接入全部 5 种停止条件
  * - 滑动窗口全部 4 种推进方式（DAILY / PER_TRIGGER / BY_ROUNDS / MANUAL）统一使用 SlidingRoundsRuntime v2 跨槽续播
- * - SLIDING_WINDOW + DAILY 改为延迟落盘（挂载 pendingDailyAdvance，真正切入步骤时再写库）
+ * - SLIDING_WINDOW + DAILY 编译期只预演不写库（挂载 pendingDailyAdvance）：自动到点切入步骤即落盘，手动试播达到有效门槛后与断点同事务落盘
+ *   （两者均直接播放今日新窗口，口径一致；编译期零写库，日期基准取编译时刻）
  * - SEQ_RESUME 支持全部 5 种停止条件与 loopAtEnd 折返循环，并挂接回退断点、高水位与真实下标 resumeTrackIndex
  */
 class SlotSessionCompiler(
@@ -238,8 +255,7 @@ class SlotSessionCompiler(
         today: String = LocalDate.now().toString(),
         dryRun: Boolean = false,
         seed: Long = System.currentTimeMillis(),
-        onlyStepId: Long? = null,
-        deferDailyAdvance: Boolean = false
+        onlyStepId: Long? = null
     ): CompiledSlotSession? = withContext(Dispatchers.IO) {
         val slot = db.scheduleSlotDao().getById(slotId) ?: return@withContext null
         val steps = db.scheduleStepDao().getBySlot(slotId)
@@ -266,11 +282,12 @@ class SlotSessionCompiler(
             // 铁律：拉不到有效曲目时跳过本步，不改动任何进度字段
             if (tracks.isEmpty()) continue
 
-            // 计算本次生效的计划与滑窗 DAILY 待落盘推进（deferDailyAdvance 时绝不预演推进到新一天窗口）
+            // 计算本次生效的计划与滑窗 DAILY 待落盘推进。
+            // 自动到点与手动试播统一预演今日窗口（口径一致）；载荷何时落库由播放服务按
+            // 自动=切入步骤即提交 / 手动=达到有效收听门槛后与断点同事务提交 决定。
             var pendingDailyAdvance: PendingDailyAdvance? = null
             val effectivePlan = when {
                 dryRun -> previewAdvancedPlan(plan, step, tracks, today)
-                deferDailyAdvance -> plan
                 plan.playMode == PlaybackMode.SLIDING_WINDOW && plan.windowAdvance == WindowAdvance.DAILY -> {
                     if (plan.lastPlayedDate == today) {
                         plan
@@ -293,7 +310,10 @@ class SlotSessionCompiler(
                             targetLastPlayedDate = advanced.lastPlayedDate ?: today,
                             windowChanged = windowChanged,
                             sourceUri = plan.sourceUri.trim('/'),
-                            source = planSource
+                            source = planSource,
+                            baseCursorIndex = plan.cursorIndex,
+                            baseLastPlayedDate = plan.lastPlayedDate,
+                            baseWindowPlayedDays = plan.windowPlayedDays
                         )
                         plan.copy(
                             cursorIndex = advanced.cursorIndex,
@@ -386,7 +406,8 @@ class SlotSessionCompiler(
                     initialHighWaterPositionMs = roundsComp.originPositionMs,
                     slidingRoundMarks = roundsComp.marks,
                     pendingDailyAdvance = pendingDailyAdvance,
-                    slidingResumeEnabled = PlanModeParams.isSlidingResumeEnabled(effectivePlan.modeParamsJson)
+                    slidingResumeEnabled = PlanModeParams.isSlidingResumeEnabled(effectivePlan.modeParamsJson),
+                    baseCursorIndex = plan.cursorIndex
                 )
                 continue
             }
@@ -719,7 +740,8 @@ class SlotSessionCompiler(
         slidingRoundMarks: List<SlidingRoundUnitMark> = emptyList(),
         pendingDailyAdvance: PendingDailyAdvance? = null,
         pendingEbbinghausAdvance: PendingEbbinghausAdvance? = null,
-        slidingResumeEnabled: Boolean = true
+        slidingResumeEnabled: Boolean = true,
+        baseCursorIndex: Int = plan.cursorIndex
     ) = CompiledSlotStep(
         stepId = step.id,
         planId = plan.id,
@@ -738,6 +760,9 @@ class SlotSessionCompiler(
         pendingEbbinghausAdvance = pendingEbbinghausAdvance,
         slidingResumeEnabled = slidingResumeEnabled,
         sourceUri = plan.sourceUri.trim('/'),
-        source = com.xunting.data.model.LibrarySource.normalize(plan.source)
+        source = com.xunting.data.model.LibrarySource.normalize(plan.source),
+        baseCursorIndex = baseCursorIndex,
+        windowSize = plan.windowSize,
+        stepSize = plan.stepSize
     )
 }

@@ -979,8 +979,8 @@ class RemoteCommandRouter(
                             windowAdvance = nextWindowAdvance,
                             advanceEveryNDays = (p?.int("advanceEveryNDays") ?: existing.advanceEveryNDays)
                                 .coerceAtLeast(1),
-                            windowPlayedDays = (p?.int("windowPlayedDays") ?: existing.windowPlayedDays)
-                                .coerceIn(0, 99),
+                            // 已播天数为只读进度，不采纳客户端回传（编辑器已改为只读展示），统一由 applyPlanEdit 按库内值与规则归零
+                            windowPlayedDays = existing.windowPlayedDays,
                             continueDaily = effectiveContinueDaily,
                             oldTrackRepeat = PlanModeParams.repeat(p?.int("oldTrackRepeat"), existing.oldTrackRepeat),
                             newTrackRepeat = PlanModeParams.repeat(p?.int("newTrackRepeat"), existing.newTrackRepeat),
@@ -1058,7 +1058,7 @@ class RemoteCommandRouter(
                         val plan = dao.getById(planId) ?: error("计划不存在")
                         ListeningPlanRepository(db).markManualProgressChange(
                             planId,
-                            (plan.cursorIndex + delta).coerceAtLeast(0)
+                            plan.cursorIndex + delta
                         )
                     }
                     onStateMutated(true)

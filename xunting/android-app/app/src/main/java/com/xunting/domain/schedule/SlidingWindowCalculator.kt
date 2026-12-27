@@ -115,7 +115,10 @@ object SlidingWindowCalculator {
     }
 
     /**
-     * 跨日虚拟预览：DAILY 且上次播放日早于今天时，内存中预推进 1 步，不改数据库。
+     * 跨日虚拟预览：DAILY 且上个播放日早于今天、已满 N 天时，内存中预推进 1 步，不改数据库。
+     * 返回 (预览游标, 是否真正换窗)：
+     * - 触底（start + window >= total）时引擎原地停留，游标不变且 pending=false，卡片/预览不得显示"前移"或"跨日待推进"；
+     * - 与 advanceOnPlayDay 共用 calculateWindow.nextCursorIndex，保证预览与实际编译同口径。
      */
     fun previewNextStart(
         totalTracks: Int,
@@ -134,6 +137,7 @@ object SlidingWindowCalculator {
         val playedDays = windowPlayedDays.coerceAtLeast(1)
         if (playedDays < advanceEveryNDays.coerceAtLeast(1)) return cursorIndex to false
         val slice = calculateWindow(totalTracks, windowSize, stepSize, cursorIndex) ?: return cursorIndex to false
-        return slice.nextCursorIndex to true
+        val nextCursor = slice.nextCursorIndex
+        return nextCursor to (nextCursor != slice.startIndex)
     }
 }

@@ -57,7 +57,7 @@ function xuntingApp() {
 
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v237',
+    webShellVersion: 'v238',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');
@@ -3637,6 +3637,12 @@ function xuntingApp() {
       return d.getFullYear() + '-' + m + '-' + day;
     },
 
+    slidingRuntimeMatchesWindow(p) {
+      if (!p) return false;
+      if (p.windowCursorIndex === null || p.windowCursorIndex === undefined) return true;
+      return Number(p.windowCursorIndex) === Math.max(0, Number(p.cursorIndex) || 0);
+    },
+
     planCrossDay(p) {
       const today = this.todayIso();
       const last = p.lastPlayedDate || '';
@@ -3644,10 +3650,20 @@ function xuntingApp() {
         const played = Math.max(1, Number(p.windowPlayedDays) || 0);
         const everyN = Math.max(1, Number(p.advanceEveryNDays) || 1);
         if (played >= everyN) {
-          const total = Math.max(1, Number(p.totalTrackCount) || Number(p.trackCount) || 1);
+          const total = Math.max(0, Number(p.trackCount) || Number(p.totalTrackCount) || 0);
+          const win = Math.max(1, Number(p.windowSize) || 1);
           const step = Math.max(1, Number(p.stepSize) || 1);
-          const cursor = Math.min(total - 1, Math.max(0, Number(p.cursorIndex) || 0) + step);
-          return { pending: true, cursor: cursor, day: 0 };
+          const rawCursor = Math.max(0, Number(p.cursorIndex) || 0);
+          if (total > 0) {
+            const start = Math.min(rawCursor, total - 1);
+            // 触底（start + window >= total）时引擎原地停留，不得显示跨日待推进或前移假象
+            if (start + win >= total) {
+              return { pending: false, cursor: start, day: 0 };
+            }
+            const nextCursor = Math.min(start + step, total - 1);
+            return { pending: nextCursor !== start, cursor: nextCursor, day: 0 };
+          }
+          return { pending: true, cursor: rawCursor + step, day: 0 };
         }
       }
       if (p.playMode === 'EBBINGHAUS') {
@@ -3665,7 +3681,7 @@ function xuntingApp() {
     },
 
     slidingWindowPreview(p) {
-      const total = Number(p.totalTrackCount) || 0;
+      const total = Number(p.trackCount) || Number(p.totalTrackCount) || 0;
       if (!total) return '';
       const w = Math.max(1, Number(p.windowSize) || 1);
       const s = Math.max(1, Number(p.stepSize) || 1);
@@ -3706,10 +3722,11 @@ function xuntingApp() {
         const atEnd = total > 0 && start + w - 1 >= total;
         const next = atEnd ? ('停留在第 ' + start + '~' + end + ' 集（已到末尾）')
           : ('下次推进：第 ' + Math.min(start + step, total || start + step) + ' 集起');
+        const runtimeOk = this.slidingRuntimeMatchesWindow(p);
         const roundSuffix = p.windowAdvance === 'BY_ROUNDS'
-          ? ('｜第 ' + Math.min(Math.max(1, Number(p.targetRounds) || 1), (Number(p.currentRound) || 0) + 1) + '/' + Math.max(1, Number(p.targetRounds) || 1) + ' 遍')
+          ? ('｜第 ' + Math.min(Math.max(1, Number(p.targetRounds) || 1), (runtimeOk ? (Number(p.currentRound) || 0) : 0) + 1) + '/' + Math.max(1, Number(p.targetRounds) || 1) + ' 遍')
           : '';
-        const winIdx = Number(p.trackIndexInWindow) || 0;
+        const winIdx = runtimeOk ? (Number(p.trackIndexInWindow) || 0) : 0;
         const slidingResume = this.isSlidingResumeEnabled(p);
         const winSuffix = (slidingResume && !cross.pending && winIdx > 0) ? ('｜窗内第 ' + (winIdx + 1) + ' 首') : '';
         return '共 ' + total + ' 集｜本次第 ' + start + '~' + end + ' 集' + roundSuffix + winSuffix + '｜' + next +
@@ -3734,8 +3751,9 @@ function xuntingApp() {
     },
 
     planStepperValue(p) {
-      const cur = (Number(p && p.cursorIndex) || 0) + 1;
+      const rawCur = (Number(p && p.cursorIndex) || 0) + 1;
       const total = this.planTotalCount(p);
+      const cur = total > 0 ? Math.min(total, Math.max(1, rawCur)) : Math.max(1, rawCur);
       return total > 0 ? (cur + '/' + total) : ('第' + cur + '集');
     },
 
@@ -3758,14 +3776,15 @@ function xuntingApp() {
       }
       if (p.playMode === 'SLIDING_WINDOW') {
         const slidingResume = this.isSlidingResumeEnabled(p);
-        const winIdx = Number(p.trackIndexInWindow) || 0;
+        const runtimeOk = this.slidingRuntimeMatchesWindow(p);
+        const winIdx = runtimeOk ? (Number(p.trackIndexInWindow) || 0) : 0;
         const winText = (slidingResume && winIdx > 0) ? (' · 窗内第 ' + (winIdx + 1) + ' 首') : '';
         const posMs = Number(p.positionMs) || 0;
         const posText = (slidingResume && posMs > 0) ? (' · ' + this.formatMs(posMs)) : '';
         if (p.windowAdvance === 'BY_ROUNDS') {
           const mp = this.planModeParams(p);
           const target = Math.max(1, Number(p.targetRounds) || mp.targetRounds || 1);
-          const cur = Math.min(target, (Number(p.currentRound) || 0) + 1);
+          const cur = Math.min(target, (runtimeOk ? (Number(p.currentRound) || 0) : 0) + 1);
           return '起始第 ' + ((Number(p.cursorIndex) || 0) + 1) + ' 集 · 第 ' + cur + '/' + target + ' 遍' + winText + posText;
         }
         return '起始第 ' + ((Number(p.cursorIndex) || 0) + 1) + ' 集' + winText + posText;
@@ -3822,19 +3841,25 @@ function xuntingApp() {
         resumeEnabled: resumeEnabled,
         slidingResumeEnabled: slidingResumeEnabled,
         windowSize: Math.max(1, Number(p.windowSize) || 3),
+        originalWindowSize: Math.max(1, Number(p.windowSize) || 3),
         stepSize: Math.max(1, Number(p.stepSize) || 1),
+        originalStepSize: Math.max(1, Number(p.stepSize) || 1),
         cursorInput: (Number(p.cursorIndex) || 0) + 1,
+        originalCursorInput: (Number(p.cursorIndex) || 0) + 1,
         dayInput: Math.max(0, Number(p.ebbinghausDayIndex) || 0) + 1,
         windowAdvance: savedAdvance,
         originalWindowAdvance: savedAdvance,
         advanceEveryNDays: Math.min(99, Math.max(1, Number(p.advanceEveryNDays) || 1)),
         targetRounds: savedAdvance === 'BY_ROUNDS' ? savedTargetRounds : (savedTargetRounds > 1 ? savedTargetRounds : 3),
-        currentRound: Number(p.currentRound) || 0,
-        trackIndexInWindow: Number(p.trackIndexInWindow) || 0,
+        currentRound: this.slidingRuntimeMatchesWindow(p) ? (Number(p.currentRound) || 0) : 0,
+        trackIndexInWindow: this.slidingRuntimeMatchesWindow(p) ? (Number(p.trackIndexInWindow) || 0) : 0,
+        windowCursorIndex: p.windowCursorIndex == null ? null : Number(p.windowCursorIndex),
         resumeRewindSec: savedRewindSec,
         rawModeParamsJson: p.modeParamsJson || '',
         oldTrackRepeat: Math.min(10, Math.max(1, Number(p.oldTrackRepeat) || 1)),
+        originalOldTrackRepeat: Math.min(10, Math.max(1, Number(p.oldTrackRepeat) || 1)),
         newTrackRepeat: Math.min(10, Math.max(1, Number(p.newTrackRepeat) || 1)),
+        originalNewTrackRepeat: Math.min(10, Math.max(1, Number(p.newTrackRepeat) || 1)),
         continueDaily: false,
         ebDailyNewInput: Math.min(99, Math.max(1, Number(mp.dailyNew) || 1)),
         ebIntervalsInput: (mp.intervals || []).join(', '),
@@ -3864,6 +3889,50 @@ function xuntingApp() {
         : uiMode;
       this.planSlidingAdvOpen = false;
       this.planEbAdvOpen = false;
+    },
+
+    planEditorMaxCursor() {
+      const d = this.planEditDraft;
+      if (!d) return 9999;
+      let total = 0;
+      if (d.targetType === 'SPECIFIC_TRACKS') {
+        total = Array.isArray(d.trackIds) ? d.trackIds.length : (Number(d.selectedCount) || 0);
+      } else if (d.targetType === 'TRACK_RANGE') {
+        const s = Math.max(1, Number(d.rangeStart) || 1);
+        const e = Math.max(s, Number(d.rangeEnd) || Number(d.totalTrackCount) || s);
+        const cap = Number(d.totalTrackCount) || 0;
+        total = cap > 0 ? Math.max(0, Math.min(e, cap) - s + 1) : (e - s + 1);
+      } else {
+        total = Number(d.trackCount) || Number(d.totalTrackCount) || 0;
+      }
+      return total > 0 ? total : 9999;
+    },
+
+    planEditorWindowWillResetDays() {
+      const d = this.planEditDraft;
+      if (!d || d.uiMode !== 'SLIDING_WINDOW') return false;
+      if (d.originalWindowAdvance !== 'DAILY' && d.windowAdvance !== 'DAILY') return false;
+      const win = Math.min(99, Math.max(1, Number(d.windowSize) || 1));
+      const step = Math.min(99, Math.max(1, Number(d.stepSize) || 1));
+      const oldRep = Math.min(10, Math.max(1, Number(d.oldTrackRepeat) || 1));
+      const newRep = Math.min(10, Math.max(1, Number(d.newTrackRepeat) || 1));
+      const cur = Math.min(this.planEditorMaxCursor(), Math.max(1, Number(d.cursorInput) || 1));
+      return d.windowAdvance !== d.originalWindowAdvance ||
+        win !== Number(d.originalWindowSize) ||
+        step !== Number(d.originalStepSize) ||
+        oldRep !== Number(d.originalOldTrackRepeat) ||
+        newRep !== Number(d.originalNewTrackRepeat) ||
+        cur !== Number(d.originalCursorInput);
+    },
+
+    planEditorPlayedDaysText() {
+      const d = this.planEditDraft;
+      if (!d) return '';
+      const everyN = Math.max(1, Number(d.advanceEveryNDays) || 1);
+      if (this.planEditorWindowWillResetDays()) {
+        return '保存后 0 / ' + everyN + ' 天';
+      }
+      return '本窗已播 ' + Math.min(99, Math.max(0, Number(d.windowPlayedDays) || 0)) + ' / ' + everyN + ' 天';
     },
 
     selectPlanWindowAdvance(adv) {
@@ -3977,16 +4046,16 @@ function xuntingApp() {
         payload.targetType = 'FOLDER';
       }
       if (effectivePlayMode === 'SLIDING_WINDOW') {
-        payload.cursorIndex = Math.max(0, (Number(d.cursorInput) || 1) - 1);
+        const rawCur = Math.max(0, (Number(d.cursorInput) || 1) - 1);
+        const maxCur = this.planEditorMaxCursor();
+        payload.cursorIndex = maxCur < 9999 ? Math.min(maxCur - 1, rawCur) : rawCur;
       }
       if (effectivePlayMode === 'SLIDING_WINDOW') {
         payload.windowSize = Math.min(99, Math.max(1, Number(d.windowSize) || 1));
         payload.stepSize = Math.min(99, Math.max(1, Number(d.stepSize) || 1));
         payload.windowAdvance = d.windowAdvance || 'DAILY';
         payload.advanceEveryNDays = Math.min(99, Math.max(1, Number(d.advanceEveryNDays) || 1));
-        if (payload.windowAdvance === 'DAILY') {
-          payload.windowPlayedDays = Math.min(99, Math.max(0, Number(d.windowPlayedDays) || 0));
-        }
+        // 已播天数为只读进度，编辑器不再回传覆盖库内值
         payload.oldTrackRepeat = Math.min(10, Math.max(1, Number(d.oldTrackRepeat) || 1));
         payload.newTrackRepeat = Math.min(10, Math.max(1, Number(d.newTrackRepeat) || 1));
         if (payload.windowAdvance === 'BY_ROUNDS') {
@@ -5401,7 +5470,11 @@ function xuntingApp() {
         advanceEveryNDays: Math.max(1, Number(p.advanceEveryNDays) || 1),
         oldTrackRepeat: Math.min(10, Math.max(1, Number(p.oldTrackRepeat) || 1)),
         newTrackRepeat: Math.min(10, Math.max(1, Number(p.newTrackRepeat) || 1)),
-        cursorIndex: Math.max(0, (Number(p.cursorInput) || 1) - 1),
+        cursorIndex: (() => {
+          const raw = Math.max(0, (Number(p.cursorInput) || 1) - 1);
+          const total = this.planTotalCount(p);
+          return total > 0 ? Math.min(total - 1, raw) : raw;
+        })(),
         ebbinghausDayIndex: Math.max(0, (Number(p.dayInput) || 1) - 1)
       });
       if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
@@ -5509,6 +5582,11 @@ function xuntingApp() {
     },
 
     async advancePlan(p, delta) {
+      const total = this.planTotalCount(p);
+      const cur = Math.max(0, Number(p && p.cursorIndex) || 0);
+      if (total > 0 && ((delta > 0 && cur >= total - 1) || (delta < 0 && cur <= 0))) {
+        return;
+      }
       const key = 'advancePlan_' + p.id;
       if (this.pending[key]) return;
       this.pending[key] = true;

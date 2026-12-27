@@ -10,6 +10,8 @@ import com.xunting.data.db.XuntingBackupPayload
 import com.xunting.domain.compiler.ModeParams
 import com.xunting.domain.compiler.PlanModeParams
 import com.xunting.domain.compiler.PlanTrackComposer
+import com.xunting.domain.compiler.SlidingBreakpointWrite
+import com.xunting.domain.compiler.SlidingProgressCommitter
 import com.xunting.media.TempPauseController
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -155,32 +157,32 @@ class ResumeAndSlidingRoundsTest {
         assertEquals(0, m1.nextRound)
         assertEquals(1, m1.nextTrackIndexInWindow)
 
-        // 验证 10 秒手动试听（effective = false）不推进遍数也不覆写断点
-        assertNull(
-            ManualReplayProgressPolicy.settleSlidingByRounds(
-                activeSlotId = 1L,
-                isManualSession = true,
-                effective = false,
-                mark = m0,
-                positionMs = 10_000L,
-                durationMs = 180_000L,
-                completedUnit = false
-            )
+        // 验证播完当前单元后经统一 SlidingProgressCommitter 准确落盘推进到新窗口 (1, 0, 0)
+        val basePlan = ListeningPlanEntity(
+            id = 5L,
+            name = "满遍推进",
+            sourceUri = "rounds",
+            playMode = PlaybackMode.SLIDING_WINDOW,
+            windowSize = 2,
+            stepSize = 1,
+            windowAdvance = WindowAdvance.BY_ROUNDS,
+            cursorIndex = 0,
+            positionMs = 0L
         )
-        // 达到有效门槛（effective = true）且播完当前单元 -> 准确落盘推进到新窗口 (1, 0, 0)
-        val settled = ManualReplayProgressPolicy.settleSlidingByRounds(
-            activeSlotId = 1L,
-            isManualSession = true,
-            effective = true,
-            mark = m0,
-            positionMs = 180_000L,
-            durationMs = 180_000L,
-            completedUnit = true
+        val settled = SlidingProgressCommitter.shouldWrite(
+            dbPlan = basePlan,
+            pending = null,
+            breakpoint = SlidingBreakpointWrite(
+                mark = m0,
+                positionMs = 180_000L,
+                durationMs = 180_000L,
+                completedUnit = true
+            )
         )!!
         assertEquals(1, settled.cursorIndex)
         assertEquals(0L, settled.positionMs)
-        assertEquals(0, settled.runtime.currentRound)
-        assertEquals(0, settled.runtime.trackIndexInWindow)
+        assertEquals(0, settled.runtime!!.currentRound)
+        assertEquals(0, settled.runtime!!.trackIndexInWindow)
     }
 
     @Test
@@ -335,49 +337,25 @@ class ResumeAndSlidingRoundsTest {
         assertEquals(1, comp.marks[0].currentRound)
         assertEquals(0, comp.marks[0].trackIndexInWindow)
 
-        // 中途停在半遍（第 0 首播完但未满整遍） -> 不结算、不记断点
+        // 中途停在半遍（第 0 首播完但未满整遍） -> 不满足 isFullRoundCompletion，不触发推进/不记断点
         assertEquals(false, SlidingRoundsEngine.isFullRoundCompletion(comp.marks[0]))
-        assertNull(
-            ManualReplayProgressPolicy.settleSlidingByRounds(
-                activeSlotId = 1L,
-                isManualSession = true,
-                effective = true,
-                mark = comp.marks[0],
-                positionMs = 45_000L,
-                durationMs = 180_000L,
-                completedUnit = false,
-                resumeEnabled = false
-            )
-        )
-        assertNull(
-            ManualReplayProgressPolicy.settleSlidingByRounds(
-                activeSlotId = 1L,
-                isManualSession = true,
-                effective = true,
-                mark = comp.marks[0],
+
+        // 完整播完第 2 遍末曲（t1） -> 满足 isFullRoundCompletion，经统一 SlidingProgressCommitter 推进到下一窗口 cursor=1 并归零窗内进度
+        assertTrue(SlidingRoundsEngine.isFullRoundCompletion(comp.marks[1]))
+        val settled = SlidingProgressCommitter.shouldWrite(
+            dbPlan = plan,
+            pending = null,
+            breakpoint = SlidingBreakpointWrite(
+                mark = comp.marks[1],
                 positionMs = 180_000L,
                 durationMs = 180_000L,
-                completedUnit = true,
-                resumeEnabled = false
+                completedUnit = true
             )
-        )
-
-        // 完整播完第 2 遍末曲（t1） -> 满足 isFullRoundCompletion，推进到下一窗口 cursor=1 并归零窗内进度
-        assertTrue(SlidingRoundsEngine.isFullRoundCompletion(comp.marks[1]))
-        val settled = ManualReplayProgressPolicy.settleSlidingByRounds(
-            activeSlotId = 1L,
-            isManualSession = true,
-            effective = true,
-            mark = comp.marks[1],
-            positionMs = 180_000L,
-            durationMs = 180_000L,
-            completedUnit = true,
-            resumeEnabled = false
         )!!
         assertEquals(1, settled.cursorIndex)
         assertEquals(0L, settled.positionMs)
-        assertEquals(0, settled.runtime.currentRound)
-        assertEquals(0, settled.runtime.trackIndexInWindow)
-        assertEquals(1, settled.runtime.windowCursorIndex)
+        assertEquals(0, settled.runtime!!.currentRound)
+        assertEquals(0, settled.runtime!!.trackIndexInWindow)
+        assertEquals(1, settled.runtime!!.windowCursorIndex)
     }
 }

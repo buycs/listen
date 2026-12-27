@@ -3218,11 +3218,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun advancePlanCursor(planId: Long, delta: Int) {
         viewModelScope.launch(Dispatchers.IO) {
             val plan = app.database.listeningPlanDao().getById(planId) ?: return@launch
-            val next = (plan.cursorIndex + delta).coerceAtLeast(0)
-            planRepository.markManualProgressChange(planId, next)
+            val next = plan.cursorIndex + delta
+            // 仓库层按可播曲目总数钳制；播放中的旧会话继续放完，下次到点按新窗口生效（写回乐观锁保证不反写）
+            val saved = planRepository.markManualProgressChange(planId, next) ?: return@launch
             app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
-            _toastMessage.value = "起始集数已调整为第 ${next + 1} 集"
+            _toastMessage.value = "起始集数已调整为第 ${saved.cursorIndex + 1} 集"
         }
     }
 

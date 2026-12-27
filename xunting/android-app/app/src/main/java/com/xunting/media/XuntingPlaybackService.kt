@@ -73,6 +73,9 @@ import com.xunting.domain.compiler.CompiledSlotStep
 import com.xunting.domain.compiler.ContinueDailyPolicy
 import com.xunting.domain.compiler.ContinueDailyStore
 import com.xunting.domain.compiler.SlotSessionCompiler
+import com.xunting.domain.compiler.SlidingBreakpointWrite
+import com.xunting.domain.compiler.SlidingProgressCommitter
+import com.xunting.domain.compiler.SlidingProgressWriteRequest
 import com.xunting.domain.schedule.ManualReplayProgressPolicy
 import com.xunting.domain.schedule.ResumeHighWaterTracker
 import com.xunting.domain.schedule.SeqResumeFlushReason
@@ -1691,8 +1694,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 headsetSafetyCap = settings.headsetMaxVolPercent
             ).compile(
                 slotId = slotId,
-                onlyStepId = stepId,
-                deferDailyAdvance = manual
+                onlyStepId = stepId
             )
         }
         if (session == null || session.plan.units.isEmpty()) {
@@ -1754,9 +1756,10 @@ class XuntingPlaybackService : MediaSessionService() {
         val planId: Long,
         val cursorIndex: Int,
         val positionMs: Long,
-        val slidingRoundsRuntime: SlidingRoundsRuntime? = null,
         val sourceUri: String = "",
-        val source: String = ""
+        val source: String = "",
+        /** 滑窗：销毁/划走时的统一写回请求（含推进载荷与断点，经乐观锁单事务落盘） */
+        val slidingWriteRequest: SlidingProgressWriteRequest? = null
     )
 
     /** 校验库内最新计划与当前运行态/快照源标识一致；不一致时打日志并拒绝反写 */
@@ -1823,7 +1826,7 @@ class XuntingPlaybackService : MediaSessionService() {
         val binding = activeSlotSteps[unit.sourceStepId] ?: return null
         return binding.takeIf {
             it.playMode == PlaybackMode.SEQ_RESUME ||
-                (isSlidingByRounds(it) && it.slidingResumeEnabled)
+                (isSlidingByRounds(it) && (it.slidingResumeEnabled || it.pendingDailyAdvance != null))
         }
     }
 
@@ -1913,10 +1916,13 @@ class XuntingPlaybackService : MediaSessionService() {
     }
 
     /**
-     * 滑动窗口统一进度落盘（覆盖 DAILY / PER_TRIGGER / BY_ROUNDS / MANUAL，心跳/暂停/停播/单曲播完共用）：
-     * - 毫秒断点写 listening_plans.position_ms（受 contentKey 隔离，零心跳广播风暴）
-     * - (currentRound, trackIndexInWindow, windowCursorIndex) 写 strategy_states（零点不清零，窗口切换自动校验归零）
-     * - 当 slidingResumeEnabled == false 时，不保存未完结的窗内断点；仅在 BY_ROUNDS 完整播完一整遍时才递增 currentRound / 推进窗口
+     * 滑动窗口统一进度落盘（覆盖 DAILY / PER_TRIGGER / BY_ROUNDS / MANUAL，心跳/切歌/暂停/停播/单曲播完/手动试播结算共用）：
+     * - 统一经 SlidingProgressCommitter 单事务落库：DAILY 跨日推进载荷（若有）与断点顺序写入，不会互相回滚；
+     * - 乐观锁：库内 cursor_index / 打卡日期 / 已播天数与编译期基准不符（手调、编辑、其它会话已写）即静默放弃；
+     * - 毫秒断点写 listening_plans.position_ms（受 contentKey 隔离，零心跳广播风暴）；
+     * - (currentRound, trackIndexInWindow, windowCursorIndex) 写 strategy_states（零点不清零，窗口切换自动校验归零）；
+     * - 当 slidingResumeEnabled == false 时，不保存未完结的窗内断点；仅在 BY_ROUNDS 完整播完一整遍时才递增 currentRound / 推进窗口；
+     * - 手动试播：仅本步骤达到有效收听门槛后才写（manualEffectiveStepIds），跨日推进随之一起提交。
      */
     private suspend fun persistSlidingByRoundsProgress(
         index: Int,
@@ -1928,82 +1934,59 @@ class XuntingPlaybackService : MediaSessionService() {
         if (activeSlotManual && unit.sourceStepId !in manualEffectiveStepIds) return
         val binding = activeSlotSteps[unit.sourceStepId] ?: return
         if (!isSlidingByRounds(binding)) return
-        val mark = resolveSlidingMark(unit, index, binding) ?: return
-        if (!binding.slidingResumeEnabled) {
-            if (binding.windowAdvance == WindowAdvance.BY_ROUNDS &&
-                completedUnit &&
-                com.xunting.domain.schedule.SlidingRoundsEngine.isFullRoundCompletion(mark)
-            ) {
-                val targetCursor = mark.nextCursorIndex
-                val targetRuntime = SlidingRoundsRuntime(
-                    v = 2,
-                    currentRound = mark.nextRound,
-                    trackIndexInWindow = 0,
-                    windowCursorIndex = targetCursor
-                )
-                withContext(Dispatchers.IO) {
-                    val dao = app.database.listeningPlanDao()
-                    val plan = dao.getById(binding.planId) ?: return@withContext
-                    if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "sliding_rounds")) {
-                        return@withContext
-                    }
-                    dao.update(
-                        plan.copy(
-                            cursorIndex = targetCursor,
-                            positionMs = 0L,
-                            updatedAt = System.currentTimeMillis()
-                        )
-                    )
-                    SlidingRoundsStore(app.database).save(binding.planId, targetCursor, targetRuntime)
-                }
-            }
-            return
-        }
+        val request = buildSlidingProgressWriteRequest(binding, unit, index, positionMs, durationMs, completedUnit) ?: return
+        SlidingProgressCommitter.commit(app.database, request, scene = "sliding_progress")
+    }
+
+    /**
+     * 由单元锚点构造统一写回请求（推进载荷取自编译期 binding，断点按高水位与末尾 3 秒容错解析）。
+     * resumeEnabled == false 时仅 BY_ROUNDS 满遍完播才携带断点（非末遍连播不写）。
+     */
+    private fun buildSlidingProgressWriteRequest(
+        binding: CompiledSlotStep,
+        unit: CompiledPlayUnit,
+        index: Int,
+        positionMs: Long,
+        durationMs: Long,
+        completedUnit: Boolean
+    ): SlidingProgressWriteRequest? {
+        val mark = resolveSlidingMark(unit, index, binding) ?: return null
         val safeDurationMs = durationMs.takeIf { it > 0L } ?: unit.durationMs.coerceAtLeast(0L)
-        val effectivePosMs = if (completedUnit) {
-            safeDurationMs
-        } else {
-            resumeHighWaterTracker.resolvePositionToSave(highWaterKey(unit.sourceStepId, index), positionMs)
-        }
-        val nearEnd = completedUnit ||
-            (safeDurationMs > 0L && (safeDurationMs - effectivePosMs) <= SeqResumeState.TAIL_TOLERANCE_MS)
-        val targetCursor = if (nearEnd) mark.nextCursorIndex else mark.cursorIndex
-        val targetPos = if (nearEnd) 0L else effectivePosMs
-        val targetRuntime = if (nearEnd) {
-            SlidingRoundsRuntime(
-                v = 2,
-                currentRound = mark.nextRound,
-                trackIndexInWindow = mark.nextTrackIndexInWindow,
-                windowCursorIndex = targetCursor
-            )
-        } else {
-            SlidingRoundsRuntime(
-                v = 2,
-                currentRound = mark.currentRound,
-                trackIndexInWindow = mark.trackIndexInWindow,
-                windowCursorIndex = targetCursor
-            )
-        }
-        withContext(Dispatchers.IO) {
-            val dao = app.database.listeningPlanDao()
-            val plan = dao.getById(binding.planId) ?: return@withContext
-            if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "sliding_rounds")) {
-                return@withContext
+        val breakpoint = if (!binding.slidingResumeEnabled) {
+            val fullRoundDone = binding.windowAdvance == WindowAdvance.BY_ROUNDS &&
+                com.xunting.domain.schedule.SlidingRoundsEngine.isFullRoundCompletion(mark)
+            if (completedUnit && fullRoundDone) {
+                SlidingBreakpointWrite(mark = mark, positionMs = safeDurationMs, durationMs = safeDurationMs, completedUnit = true)
+            } else {
+                null
             }
-            dao.update(
-                plan.copy(
-                    cursorIndex = targetCursor,
-                    positionMs = targetPos,
-                    updatedAt = System.currentTimeMillis()
-                )
-            )
-            SlidingRoundsStore(app.database).save(binding.planId, targetCursor, targetRuntime)
+        } else {
+            val effectivePosMs = if (completedUnit) {
+                safeDurationMs
+            } else {
+                resumeHighWaterTracker.resolvePositionToSave(highWaterKey(unit.sourceStepId, index), positionMs)
+            }
+            SlidingBreakpointWrite(mark = mark, positionMs = effectivePosMs, durationMs = safeDurationMs, completedUnit = completedUnit)
         }
+        if (binding.pendingDailyAdvance == null && breakpoint == null) return null
+        return SlidingProgressWriteRequest(
+            planId = binding.planId,
+            sourceUri = binding.sourceUri,
+            source = binding.source,
+            pending = binding.pendingDailyAdvance,
+            breakpoint = breakpoint,
+            expectedWindowAdvance = binding.windowAdvance,
+            expectedWindowSize = binding.windowSize,
+            expectedStepSize = binding.stepSize
+        )
     }
 
     private fun captureSeqResumeSnapshot(): SeqResumeSnapshot? {
         val binding = currentProgressTrackedBinding() ?: return null
         val unit = queueUnits.getOrNull(currentIndex) ?: return null
+        if (activeSlotManual && playLogRecorder.hasEffectiveLog()) {
+            manualEffectiveStepIds += unit.sourceStepId
+        }
         if (activeSlotManual && unit.sourceStepId !in manualEffectiveStepIds) return null
         val effectivePosMs = resumeHighWaterTracker.resolvePositionToSave(
             highWaterKey(unit.sourceStepId, currentIndex),
@@ -2028,43 +2011,32 @@ class XuntingPlaybackService : MediaSessionService() {
             )
         }
         if (isSlidingByRounds(binding)) {
-            val mark = resolveSlidingMark(unit, currentIndex, binding) ?: return null
-            val dur = player.duration.takeIf { it > 0L } ?: unit.durationMs.coerceAtLeast(0L)
-            val nearEnd = dur > 0L && (dur - effectivePosMs) <= SeqResumeState.TAIL_TOLERANCE_MS
-            return if (nearEnd) {
-                SeqResumeSnapshot(
-                    planId = binding.planId,
-                    cursorIndex = mark.nextCursorIndex,
-                    positionMs = 0L,
-                    slidingRoundsRuntime = SlidingRoundsRuntime(
-                        v = 2,
-                        currentRound = mark.nextRound,
-                        trackIndexInWindow = mark.nextTrackIndexInWindow,
-                        windowCursorIndex = mark.nextCursorIndex
-                    ),
-                    sourceUri = binding.sourceUri,
-                    source = binding.source
-                )
-            } else {
-                SeqResumeSnapshot(
-                    planId = binding.planId,
-                    cursorIndex = mark.cursorIndex,
-                    positionMs = effectivePosMs,
-                    slidingRoundsRuntime = SlidingRoundsRuntime(
-                        v = 2,
-                        currentRound = mark.currentRound,
-                        trackIndexInWindow = mark.trackIndexInWindow,
-                        windowCursorIndex = mark.cursorIndex
-                    ),
-                    sourceUri = binding.sourceUri,
-                    source = binding.source
-                )
-            }
+            // 滑窗：构造与心跳/完播同款的统一写回请求，销毁/划走时经乐观锁单事务落盘
+            val request = buildSlidingProgressWriteRequest(
+                binding = binding,
+                unit = unit,
+                index = currentIndex,
+                positionMs = player.currentPosition,
+                durationMs = player.duration,
+                completedUnit = false
+            ) ?: return null
+            return SeqResumeSnapshot(
+                planId = binding.planId,
+                cursorIndex = binding.baseCursorIndex,
+                positionMs = effectivePosMs,
+                sourceUri = binding.sourceUri,
+                source = binding.source,
+                slidingWriteRequest = request
+            )
         }
         return null
     }
 
     private suspend fun writeSeqResumeSnapshot(snapshot: SeqResumeSnapshot) {
+        snapshot.slidingWriteRequest?.let { request ->
+            SlidingProgressCommitter.commit(app.database, request, scene = "final_snapshot")
+            return
+        }
         val dao = app.database.listeningPlanDao()
         val plan = dao.getById(snapshot.planId) ?: return
         if (!verifyPlanSourceMatches(plan, snapshot.sourceUri, snapshot.source, "final_snapshot")) {
@@ -2077,9 +2049,6 @@ class XuntingPlaybackService : MediaSessionService() {
                 updatedAt = System.currentTimeMillis()
             )
         )
-        snapshot.slidingRoundsRuntime?.let { rt ->
-            SlidingRoundsStore(app.database).save(snapshot.planId, snapshot.cursorIndex, rt)
-        }
     }
 
     private fun flushFinalState(positionMs: Long, durationMs: Long, seqSnapshot: SeqResumeSnapshot?) {
@@ -2214,25 +2183,8 @@ class XuntingPlaybackService : MediaSessionService() {
                 runCatching { app.preferences.clearPlaybackQueueSnapshot() }
                 return
             }
-            val idx = snapshot.index.coerceIn(0, snapshot.units.lastIndex)
-            val rawUnit = snapshot.units[idx]
-            // 若数据库里有更新后的本地路径或远端路径，优先对齐
-            val dbTrack = runCatching { app.database.trackDao().getById(rawUnit.trackId) }.getOrNull()
-            val resolvedLocalPath = listOfNotNull(dbTrack?.localPath, rawUnit.localPath)
-                .firstOrNull { it.isNotBlank() && File(it).exists() }
-            val resolvedRemotePath = rawUnit.remotePath?.takeIf { it.isNotBlank() }
-                ?: dbTrack?.remotePath?.takeIf { it.isNotBlank() }
-            if (resolvedLocalPath.isNullOrBlank() && resolvedRemotePath.isNullOrBlank()) {
-                // 不在冷启动时武断清空快照（可能是存储权限尚未就绪或外置盘未挂载），仅跳过本次恢复
-                Log.w(TAG, "实时现场快照曲目暂不可访问，保留快照待权限/文件就绪: ${rawUnit.title}")
-                return
-            }
-            val restoredUnits = snapshot.units.mapIndexed { i, u ->
-                if (i == idx) u.copy(localPath = resolvedLocalPath ?: u.localPath, remotePath = resolvedRemotePath ?: u.remotePath)
-                else u
-            }
-            val restoredSlotSteps: Map<Long, CompiledSlotStep> = snapshot.activeSlotId?.let { slotId ->
-                val todayIso = java.time.LocalDate.now().toString()
+            // 按当前库状态重新编译该时间槽：用于校验快照是否过期（滑窗已跨日 / 游标漂移），过期时直接采用新队列
+            val freshSession = snapshot.activeSlotId?.let { slotId ->
                 runCatching {
                     val settings = app.preferences.getSettings()
                     SlotSessionCompiler(
@@ -2240,55 +2192,99 @@ class XuntingPlaybackService : MediaSessionService() {
                         speakerVol = snapshot.speakerDefaultVol ?: settings.speakerDefaultVolPercent,
                         headsetMaxVol = snapshot.headsetMaxVol ?: settings.scheduleHeadsetVolPercent,
                         headsetSafetyCap = settings.headsetMaxVolPercent
-                    ).compile(slotId = slotId, onlyStepId = null, deferDailyAdvance = true)
-                        ?.steps
-                        ?.filter { step ->
-                            val sampleUnit = restoredUnits.firstOrNull { it.sourceStepId == step.stepId }
-                            if (sampleUnit == null) {
-                                false
-                            } else {
-                                val matched = com.xunting.domain.schedule.PlanBinding.isSamePlanSource(
-                                    planSourceUri = step.sourceUri,
-                                    planSource = step.source,
-                                    expectedSourceUri = sampleUnit.folderName,
-                                    expectedSource = sampleUnit.source
+                    ).compile(slotId = slotId, onlyStepId = null)
+                }.getOrNull()
+            }
+            // 快照锚定的滑窗窗口已跨日待推进，或库内 cursor_index 已被手调/其它会话改写：整体作废，
+            // 改用按当前库状态重编的今日队列，禁止沿用旧窗口继续播或借心跳反写旧游标
+            val staleSnapshot = freshSession != null &&
+                PlaybackRestoreStalenessPolicy.isStale(snapshot.units, freshSession.steps, snapshot.index)
+            var idx = snapshot.index.coerceIn(0, snapshot.units.lastIndex)
+            var restoredPosMs = snapshot.positionMs.coerceAtLeast(0L)
+            var restoredManual = snapshot.activeSlotManual
+            val restoredUnits: List<CompiledPlayUnit>
+            val restoredSlotSteps: Map<Long, CompiledSlotStep>
+            if (staleSnapshot && freshSession != null) {
+                if (freshSession.plan.units.isEmpty()) {
+                    Log.i(TAG, "冷启动恢复丢弃过期快照且重编结果为空，清空快照: slot=${snapshot.activeSlotId}")
+                    runCatching { app.preferences.clearPlaybackQueueSnapshot() }
+                    return
+                }
+                Log.i(TAG, "冷启动恢复丢弃过期快照（滑窗已跨日或游标已漂移），按当前库状态重编: slot=${snapshot.activeSlotId}")
+                restoredUnits = freshSession.plan.units
+                idx = 0
+                restoredPosMs = freshSession.plan.units.first().startPositionMs.coerceAtLeast(0L)
+                // 重编队列按手动补听口径：达到有效收听门槛后才提交跨日推进，避免尚未播放就消耗当日播放日
+                restoredManual = true
+                restoredSlotSteps = freshSession.steps.associateBy { it.stepId }
+            } else {
+                val rawUnit = snapshot.units[idx]
+                // 若数据库里有更新后的本地路径或远端路径，优先对齐
+                val dbTrack = runCatching { app.database.trackDao().getById(rawUnit.trackId) }.getOrNull()
+                val resolvedLocalPath = listOfNotNull(dbTrack?.localPath, rawUnit.localPath)
+                    .firstOrNull { it.isNotBlank() && File(it).exists() }
+                val resolvedRemotePath = rawUnit.remotePath?.takeIf { it.isNotBlank() }
+                    ?: dbTrack?.remotePath?.takeIf { it.isNotBlank() }
+                if (resolvedLocalPath.isNullOrBlank() && resolvedRemotePath.isNullOrBlank()) {
+                    // 不在冷启动时武断清空快照（可能是存储权限尚未就绪或外置盘未挂载），仅跳过本次恢复
+                    Log.w(TAG, "实时现场快照曲目暂不可访问，保留快照待权限/文件就绪: ${rawUnit.title}")
+                    return
+                }
+                restoredUnits = snapshot.units.mapIndexed { i, u ->
+                    if (i == idx) u.copy(localPath = resolvedLocalPath ?: u.localPath, remotePath = resolvedRemotePath ?: u.remotePath)
+                    else u
+                }
+                val todayIso = java.time.LocalDate.now().toString()
+                restoredSlotSteps = freshSession
+                    ?.steps
+                    ?.filter { step ->
+                        val sampleUnit = restoredUnits.firstOrNull { it.sourceStepId == step.stepId }
+                        if (sampleUnit == null) {
+                            false
+                        } else {
+                            val matched = com.xunting.domain.schedule.PlanBinding.isSamePlanSource(
+                                planSourceUri = step.sourceUri,
+                                planSource = step.source,
+                                expectedSourceUri = sampleUnit.folderName,
+                                expectedSource = sampleUnit.source
+                            )
+                            if (!matched) {
+                                Log.w(
+                                    TAG,
+                                    "冷启动恢复跳过已换目录步骤: step=${step.stepId} plan=${step.planId} snapshot=[${sampleUnit.source}:${sampleUnit.folderName}] current=[${step.source}:${step.sourceUri}]"
                                 )
-                                if (!matched) {
-                                    Log.w(
-                                        TAG,
-                                        "冷启动恢复跳过已换目录步骤: step=${step.stepId} plan=${step.planId} snapshot=[${sampleUnit.source}:${sampleUnit.folderName}] current=[${step.source}:${step.sourceUri}]"
-                                    )
-                                }
-                                matched
                             }
+                            matched
                         }
-                        ?.map { step ->
-                            if (step.playMode == PlaybackMode.EBBINGHAUS && step.pendingEbbinghausAdvance != null) {
-                                val stepUnits = restoredUnits.filter { it.sourceStepId == step.stepId }
-                                val canAttach = com.xunting.domain.schedule.EbbinghausCommitPolicy.canAttachRestoredPending(
-                                    pending = step.pendingEbbinghausAdvance,
-                                    restoredStepUnits = stepUnits,
-                                    snapshotSavedAtMs = snapshot.savedAt,
-                                    nowTodayIso = todayIso
+                    }
+                    ?.map { step ->
+                        if (step.playMode == PlaybackMode.EBBINGHAUS && step.pendingEbbinghausAdvance != null) {
+                            val stepUnits = restoredUnits.filter { it.sourceStepId == step.stepId }
+                            val canAttach = com.xunting.domain.schedule.EbbinghausCommitPolicy.canAttachRestoredPending(
+                                pending = step.pendingEbbinghausAdvance,
+                                restoredStepUnits = stepUnits,
+                                snapshotSavedAtMs = snapshot.savedAt,
+                                nowTodayIso = todayIso
+                            )
+                            if (!canAttach) {
+                                Log.w(
+                                    TAG,
+                                    "冷启动恢复丢弃跨日或曲目不匹配的艾宾浩斯待提交快照: step=${step.stepId} plan=${step.planId} savedAt=${snapshot.savedAt} today=$todayIso"
                                 )
-                                if (!canAttach) {
-                                    Log.w(
-                                        TAG,
-                                        "冷启动恢复丢弃跨日或曲目不匹配的艾宾浩斯待提交快照: step=${step.stepId} plan=${step.planId} savedAt=${snapshot.savedAt} today=$todayIso"
-                                    )
-                                    step.copy(pendingEbbinghausAdvance = null)
-                                } else {
-                                    step
-                                }
+                                step.copy(pendingEbbinghausAdvance = null)
                             } else {
                                 step
                             }
+                        } else {
+                            step
                         }
-                        ?.associateBy { it.stepId }
-                }.getOrNull()
-            }.orEmpty()
-            val restoredPosMs = snapshot.positionMs.coerceAtLeast(0L)
-            val restoredPlan = if (!snapshot.activeScheduleName.isNullOrBlank() || snapshot.activeSlotId != null) {
+                    }
+                    ?.associateBy { it.stepId }
+                    .orEmpty()
+            }
+            val restoredPlan = if (staleSnapshot && freshSession != null) {
+                freshSession.plan
+            } else if (!snapshot.activeScheduleName.isNullOrBlank() || snapshot.activeSlotId != null) {
                 CompiledPlan(
                     scheduleId = snapshot.activeSlotId ?: 0L,
                     scheduleName = snapshot.activeScheduleName ?: "定时熏听",
@@ -2324,11 +2320,11 @@ class XuntingPlaybackService : MediaSessionService() {
                 lastKnownPositionMs = restoredPosMs
                 manualSpeedOverride = snapshot.speed?.coerceIn(0.5f, 2.0f)
                 activePlan = restoredPlan
-                activePlanStepIds = snapshot.planStepIds
+                activePlanStepIds = if (staleSnapshot) restoredSlotSteps.keys.toList() else snapshot.planStepIds
                 activeSlotId = snapshot.activeSlotId
                 activeSlotSteps = restoredSlotSteps
-                activeSlotManual = snapshot.activeSlotManual
-                activeStepId = if (snapshot.activeStepId > 0L) snapshot.activeStepId else restoredUnits[idx].sourceStepId
+                activeSlotManual = restoredManual
+                activeStepId = if (!staleSnapshot && snapshot.activeStepId > 0L) snapshot.activeStepId else restoredUnits[idx].sourceStepId
                 activeStepStartElapsedMs = SystemClock.elapsedRealtime()
                 softStopWaitingTrackEnd = false
                 consecutiveErrorCount = 0
@@ -2338,18 +2334,23 @@ class XuntingPlaybackService : MediaSessionService() {
                     startPositionMs = restoredPosMs,
                     fadeIn = effectiveAutoPlay,
                     autoPlay = effectiveAutoPlay,
-                    restoredPlayLogState = PlayLogSessionState(
-                        activePlayLogId = snapshot.activePlayLogId,
-                        trackId = snapshot.activePlayLogTrackId,
-                        dateStr = snapshot.activePlayLogDateStr,
-                        accumulatedSec = snapshot.activePlayLogAccumulatedSec,
-                        countedCompleted = snapshot.activePlayLogCountedCompleted,
-                        roleIdsJson = run {
-                            val fromUnit = restoredUnits[idx].roleIdsJson
-                            if (com.xunting.data.model.ChildRolePolicy.normalizeRoleIdsJson(fromUnit) != "[]") fromUnit
-                            else snapshot.activeRoleIdsJson
-                        }
-                    )
+                    // 过期快照重编后曲目已变，旧账本绑定不得续写
+                    restoredPlayLogState = if (staleSnapshot) {
+                        null
+                    } else {
+                        PlayLogSessionState(
+                            activePlayLogId = snapshot.activePlayLogId,
+                            trackId = snapshot.activePlayLogTrackId,
+                            dateStr = snapshot.activePlayLogDateStr,
+                            accumulatedSec = snapshot.activePlayLogAccumulatedSec,
+                            countedCompleted = snapshot.activePlayLogCountedCompleted,
+                            roleIdsJson = run {
+                                val fromUnit = restoredUnits[idx].roleIdsJson
+                                if (com.xunting.data.model.ChildRolePolicy.normalizeRoleIdsJson(fromUnit) != "[]") fromUnit
+                                else snapshot.activeRoleIdsJson
+                            }
+                        )
+                    }
                 )
                 refreshDaemonNotification()
                 PlaybackAppWidgetProvider.requestUpdate(this@XuntingPlaybackService)
@@ -2487,20 +2488,38 @@ class XuntingPlaybackService : MediaSessionService() {
                 when (binding.windowAdvance) {
                     WindowAdvance.PER_TRIGGER -> {
                         if (stepCompleted) {
-                            // 按场推进且本步已完成（自然播完/软停/硬停/防拖堂/maxDurationMin）：推进到下一窗口并清零窗内进度
-                            val nextCursor = binding.nextCursorIndex.coerceAtLeast(0)
-                            planDao.update(
-                                plan.copy(
-                                    cursorIndex = nextCursor,
-                                    positionMs = 0L,
-                                    updatedAt = System.currentTimeMillis()
+                            // 按场推进且本步已完成（自然播完/软停/硬停/防拖堂/maxDurationMin）：事务内二次校验乐观锁后推进并清零窗内进度
+                            val committed = app.database.withTransaction {
+                                val latest = planDao.getById(binding.planId) ?: return@withTransaction false
+                                if (!verifyPlanSourceMatches(latest, binding.sourceUri, binding.source, "save_step_progress")) {
+                                    return@withTransaction false
+                                }
+                                if (latest.playMode != PlaybackMode.SLIDING_WINDOW ||
+                                    latest.windowAdvance != WindowAdvance.PER_TRIGGER ||
+                                    latest.cursorIndex != binding.baseCursorIndex
+                                ) {
+                                    Log.i(
+                                        TAG,
+                                        "按场推进乐观锁跳过: plan=${binding.planId} db=${latest.playMode}/${latest.windowAdvance}/${latest.cursorIndex} base=${binding.baseCursorIndex}"
+                                    )
+                                    return@withTransaction false
+                                }
+                                val nextCursor = binding.nextCursorIndex.coerceAtLeast(0)
+                                planDao.update(
+                                    latest.copy(
+                                        cursorIndex = nextCursor,
+                                        positionMs = 0L,
+                                        updatedAt = System.currentTimeMillis()
+                                    )
                                 )
-                            )
-                            SlidingRoundsStore(app.database).save(
-                                binding.planId,
-                                nextCursor,
-                                SlidingRoundsRuntime(v = 2, currentRound = 0, trackIndexInWindow = 0, windowCursorIndex = nextCursor)
-                            )
+                                SlidingRoundsStore(app.database).save(
+                                    binding.planId,
+                                    nextCursor,
+                                    SlidingRoundsRuntime(v = 2, currentRound = 0, trackIndexInWindow = 0, windowCursorIndex = nextCursor)
+                                )
+                                true
+                            }
+                            if (!committed) return
                         } else {
                             // 中途暂停/打断/抢占：冻结窗口，仅保存当前窗内游标与毫秒断点
                             persistSlidingByRoundsProgress(
@@ -2529,44 +2548,31 @@ class XuntingPlaybackService : MediaSessionService() {
     }
 
     /**
-     * 滑窗 DAILY 延迟推进幂等落盘：仅当真正切入该步骤且非手动补听时写入；
-     * 若跨日引发窗口切换（windowChanged == true），同步清零 positionMs 并重置 SlidingRoundsStore 杜绝旧窗残留。
+     * 滑窗 DAILY 延迟推进落盘（自动到点切入该步骤时）：经 SlidingProgressCommitter 乐观锁单事务写入，
+     * 库内游标 / 打卡日期 / 已播天数与编译期基准不符（播放中手调、编辑结构）即静默放弃，绝不反写旧载荷；
+     * 同日其它场次已推进时幂等跳过。手动试播不走此处，改在达到有效门槛后与断点同事务提交。
      */
     private fun commitPendingDailyAdvanceIfNeeded(binding: CompiledSlotStep?) {
         if (binding == null || activeSlotManual) return
         val pending = binding.pendingDailyAdvance ?: return
         if (!committedDailyAdvanceStepIds.add(binding.stepId)) return
         serviceScope.launch(Dispatchers.IO) {
-            app.database.withTransaction {
-                val dao = app.database.listeningPlanDao()
-                val plan = dao.getById(pending.planId) ?: return@withTransaction
-                if (!verifyPlanSourceMatches(plan, pending.sourceUri, pending.source, "pending_daily_advance")) {
-                    return@withTransaction
-                }
-                if (plan.lastPlayedDate == pending.targetLastPlayedDate) return@withTransaction
-                dao.update(
-                    plan.copy(
-                        cursorIndex = pending.targetCursorIndex,
-                        windowPlayedDays = pending.targetWindowPlayedDays,
-                        lastPlayedDate = pending.targetLastPlayedDate,
-                        positionMs = if (pending.windowChanged) 0L else plan.positionMs,
-                        updatedAt = System.currentTimeMillis()
-                    )
-                )
-                if (pending.windowChanged) {
-                    SlidingRoundsStore(app.database).save(
-                        pending.planId,
-                        pending.targetCursorIndex,
-                        SlidingRoundsRuntime(
-                            v = 2,
-                            currentRound = 0,
-                            trackIndexInWindow = 0,
-                            windowCursorIndex = pending.targetCursorIndex
-                        )
-                    )
-                }
+            val committed = SlidingProgressCommitter.commit(
+                app.database,
+                SlidingProgressWriteRequest(
+                    planId = pending.planId,
+                    sourceUri = pending.sourceUri,
+                    source = pending.source,
+                    pending = pending,
+                    expectedWindowAdvance = binding.windowAdvance,
+                    expectedWindowSize = binding.windowSize,
+                    expectedStepSize = binding.stepSize
+                ),
+                scene = "pending_daily_advance"
+            )
+            if (committed) {
+                Log.i(TAG, "滑窗 DAILY 延迟推进落盘: plan=${pending.planId} cursor=${pending.targetCursorIndex} changed=${pending.windowChanged}")
             }
-            Log.i(TAG, "滑窗 DAILY 延迟推进落盘: plan=${pending.planId} cursor=${pending.targetCursorIndex} changed=${pending.windowChanged}")
         }
     }
 
@@ -2695,115 +2701,50 @@ class XuntingPlaybackService : MediaSessionService() {
                     manualTriggerAdvancedStepIds += stepId
                     val nextCursor = binding.nextCursorIndex.coerceAtLeast(0)
                     serviceScope.launch(Dispatchers.IO) {
-                        val dao = app.database.listeningPlanDao()
-                        val plan = dao.getById(binding.planId) ?: return@launch
-                        if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "manual_settle_per_trigger")) {
-                            return@launch
-                        }
-                        dao.update(
-                            plan.copy(
-                                cursorIndex = nextCursor,
-                                positionMs = 0L,
-                                updatedAt = System.currentTimeMillis()
-                            )
-                        )
-                        SlidingRoundsStore(app.database).save(
-                            binding.planId,
-                            nextCursor,
-                            SlidingRoundsRuntime(v = 2, currentRound = 0, trackIndexInWindow = 0, windowCursorIndex = nextCursor)
-                        )
-                    }
-                }
-                return
-            }
-            val mark = resolveSlidingMark(unit, queueIndex, binding)
-            val settled = ManualReplayProgressPolicy.settleSlidingByRounds(
-                activeSlotId = slotId,
-                isManualSession = true,
-                effective = true,
-                mark = mark,
-                positionMs = safePosMs,
-                durationMs = safeDurationMs,
-                completedUnit = naturalEnd,
-                resumeEnabled = binding.slidingResumeEnabled
-            )
-            if (binding.windowAdvance == WindowAdvance.DAILY) {
-                val today = java.time.LocalDate.now().toString()
-                serviceScope.launch(Dispatchers.IO) {
-                    app.database.withTransaction {
-                        val dao = app.database.listeningPlanDao()
-                        val plan = dao.getById(binding.planId) ?: return@withTransaction
-                        if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "manual_settle_daily")) {
-                            return@withTransaction
-                        }
-                        val dailyUpdated = if (plan.lastPlayedDate != today) {
-                            ManualReplayProgressPolicy.settle(
-                                activeSlotId = slotId,
-                                isManualSession = true,
-                                plan = plan,
-                                playMode = binding.playMode,
-                                windowAdvance = binding.windowAdvance,
-                                totalTracks = binding.trackCount,
-                                nextCursorIndex = binding.nextCursorIndex,
-                                today = today,
-                                currentIndex = resolveSeqAbsoluteIndex(unit, queueIndex, binding),
-                                positionMs = safePosMs,
-                                durationMs = safeDurationMs,
-                                effective = true,
-                                completedUnit = naturalEnd
-                            )
-                        } else {
-                            null
-                        }
-                        val windowChanged = dailyUpdated != null && dailyUpdated.cursorIndex != plan.cursorIndex
-                        val basePlan = dailyUpdated ?: plan
-                        when {
-                            windowChanged -> {
-                                dao.update(basePlan.copy(positionMs = 0L, updatedAt = System.currentTimeMillis()))
-                                SlidingRoundsStore(app.database).save(
-                                    binding.planId,
-                                    basePlan.cursorIndex,
-                                    SlidingRoundsRuntime(
-                                        v = 2,
-                                        currentRound = 0,
-                                        trackIndexInWindow = 0,
-                                        windowCursorIndex = basePlan.cursorIndex
-                                    )
+                        app.database.withTransaction {
+                            val dao = app.database.listeningPlanDao()
+                            val plan = dao.getById(binding.planId) ?: return@withTransaction
+                            if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "manual_settle_per_trigger")) {
+                                return@withTransaction
+                            }
+                            // 乐观锁：模式/推进方式/游标均须与编译期一致才推进，手调或改结构则放弃
+                            if (plan.playMode != PlaybackMode.SLIDING_WINDOW ||
+                                plan.windowAdvance != WindowAdvance.PER_TRIGGER ||
+                                plan.cursorIndex != binding.baseCursorIndex
+                            ) {
+                                Log.i(
+                                    TAG,
+                                    "手动按场推进乐观锁跳过: plan=${binding.planId} db=${plan.playMode}/${plan.windowAdvance}/${plan.cursorIndex} base=${binding.baseCursorIndex}"
                                 )
+                                return@withTransaction
                             }
-                            binding.slidingResumeEnabled && settled != null -> {
-                                dao.update(
-                                    basePlan.copy(
-                                        cursorIndex = settled.cursorIndex,
-                                        positionMs = settled.positionMs,
-                                        updatedAt = System.currentTimeMillis()
-                                    )
+                            dao.update(
+                                plan.copy(
+                                    cursorIndex = nextCursor,
+                                    positionMs = 0L,
+                                    updatedAt = System.currentTimeMillis()
                                 )
-                                SlidingRoundsStore(app.database).save(binding.planId, settled.cursorIndex, settled.runtime)
-                            }
-                            dailyUpdated != null -> {
-                                dao.update(basePlan.copy(updatedAt = System.currentTimeMillis()))
-                            }
+                            )
+                            SlidingRoundsStore(app.database).save(
+                                binding.planId,
+                                nextCursor,
+                                SlidingRoundsRuntime(v = 2, currentRound = 0, trackIndexInWindow = 0, windowCursorIndex = nextCursor)
+                            )
                         }
                     }
                 }
                 return
             }
-            if (settled == null) return
-            serviceScope.launch(Dispatchers.IO) {
-                val dao = app.database.listeningPlanDao()
-                val plan = dao.getById(binding.planId) ?: return@launch
-                if (!verifyPlanSourceMatches(plan, binding.sourceUri, binding.source, "manual_settle_sliding")) {
-                    return@launch
-                }
-                dao.update(
-                    plan.copy(
-                        cursorIndex = settled.cursorIndex,
-                        positionMs = settled.positionMs,
-                        updatedAt = System.currentTimeMillis()
-                    )
+            // DAILY / BY_ROUNDS / MANUAL：与心跳、完播、暂停共用同一条统一写回路径——
+            // 跨日推进载荷与断点在同一事务内顺序落盘，不再有第二条协程竞争写同一行；
+            // 日期基准取编译期载荷（pending.targetLastPlayedDate），跨零点结算不会吃掉次日播放日。
+            serviceScope.launch {
+                persistSlidingByRoundsProgress(
+                    index = queueIndex,
+                    positionMs = positionMs,
+                    durationMs = durationMs,
+                    completedUnit = naturalEnd
                 )
-                SlidingRoundsStore(app.database).save(binding.planId, settled.cursorIndex, settled.runtime)
             }
             return
         }
@@ -3363,7 +3304,7 @@ class XuntingPlaybackService : MediaSessionService() {
             val binding = activeSlotSteps[finishedUnit.sourceStepId]
             if (binding != null && isSlidingByRounds(binding)) {
                 val nextStepId = queueUnits.getOrNull(finishedIdx + 1)?.sourceStepId
-                if (activeSlotManual && nextStepId != finishedUnit.sourceStepId) {
+                if (activeSlotManual && (nextStepId != finishedUnit.sourceStepId || playLogRecorder.hasEffectiveLog())) {
                     manualEffectiveStepIds += finishedUnit.sourceStepId
                 }
                 if (!activeSlotManual || finishedUnit.sourceStepId in manualEffectiveStepIds) {

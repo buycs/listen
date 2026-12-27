@@ -17,7 +17,7 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 版本锁定 v234 与原型骨架红线检查
-assert.ok(html.includes('js/app.js?v=237') && sw.includes('xunting-shell-v237') && js.includes("webShellVersion: 'v237'"));
+assert.ok(html.includes('js/app.js?v=238') && sw.includes('xunting-shell-v238') && js.includes("webShellVersion: 'v238'"));
 
 const stepStart = html.indexOf('<!-- 编辑播放步骤弹窗');
 const stepEnd = html.indexOf('<!-- ', stepStart + 10);

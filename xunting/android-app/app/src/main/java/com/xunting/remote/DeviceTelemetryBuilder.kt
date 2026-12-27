@@ -359,6 +359,7 @@ class DeviceTelemetryBuilder(
                 targetRounds = parsedParams.targetRounds,
                 currentRound = roundsRuntime.currentRound,
                 trackIndexInWindow = roundsRuntime.trackIndexInWindow,
+                windowCursorIndex = roundsRuntime.windowCursorIndex,
                 resumeRewindSec = parsedParams.resumeRewindSec,
                 loopAtEnd = parsedParams.loopAtEnd,
                 resumeEnabled = when (plan.playMode) {

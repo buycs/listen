@@ -252,12 +252,27 @@ object PlanBinding {
             source = normalizedEditedSource,
             cursorIndex = effectiveCursorIndex,
             ebbinghausDayIndex = if (selectionChanged && !seqSelectionPreserved) 0 else edited.ebbinghausDayIndex,
-            windowPlayedDays = if (resetWindowDays) 0 else edited.windowPlayedDays,
-            lastPlayedDate = if ((progressChanged && !seqSelectionPreserved) || (selectionChanged && !seqSelectionPreserved)) null else old.lastPlayedDate,
+            // 已播天数只信库内值：客户端回传一律忽略，仅游标/结构变更时按规则归零
+            windowPlayedDays = if (resetWindowDays) 0 else old.windowPlayedDays,
+            // 滑窗结构变更（推进方式 / 窗口 / 步长 / 新旧曲遍数）与游标变更同样清空打卡日期：
+            // 否则 days=0 + 旧日期会被 advanceOnPlayDay 的 coerceAtLeast(1) 当作已播 1 天，新窗口首次到点即被跳过
+            lastPlayedDate = if (
+                (progressChanged && !seqSelectionPreserved) ||
+                (selectionChanged && !seqSelectionPreserved) ||
+                (involvesSlidingWindow && windowStructureChanged)
+            ) {
+                null
+            } else {
+                old.lastPlayedDate
+            },
             positionMs = if (positionShouldReset || slidingResumeTurnedOff) 0L else old.positionMs,
             updatedAt = System.currentTimeMillis()
         )
     }
+
+    /** 游标按可播曲目总数钳制到 [0, total-1]；曲目数为 0 时取 0 */
+    fun clampCursorIndex(cursorIndex: Int, totalTracks: Int): Int =
+        cursorIndex.coerceIn(0, (totalTracks - 1).coerceAtLeast(0))
 
     /** 槽内追加步骤时的顺序号 */
     fun nextOrderIndex(existing: List<ScheduleStepEntity>): Int =

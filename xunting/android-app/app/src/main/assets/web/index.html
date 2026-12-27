@@ -26,13 +26,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=237" />
+  <link rel="stylesheet" href="css/style.css?v=238" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=237"></script>
-  <script src="js/transport.js?v=237"></script>
-  <script src="js/qr-decoder.js?v=237"></script>
-  <script src="js/app.js?v=237"></script>
+  <script src="js/crypto.js?v=238"></script>
+  <script src="js/transport.js?v=238"></script>
+  <script src="js/qr-decoder.js?v=238"></script>
+  <script src="js/app.js?v=238"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -626,7 +626,7 @@
               <div class="lp-step" x-show="p.playMode === 'SLIDING_WINDOW' || p.playMode === 'SEQ_RESUME'">
                 <button type="button" class="lp-step-btn" :disabled="Number(p.cursorIndex) <= 0 || isPending('advancePlan_' + p.id)" @click="advancePlan(p, -1)" aria-label="上一集"><svg class="i xs" aria-hidden="true"><use href="#i-chev-l"/></svg></button>
                 <div class="ep num"><span class="ep-val" x-text="planStepperValue(p)"></span><span class="ep-unit" x-show="planStepperHasTotal(p)">集</span></div>
-                <button type="button" class="lp-step-btn" :disabled="isPending('advancePlan_' + p.id)" @click="advancePlan(p, 1)" aria-label="下一集"><svg class="i xs" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
+                <button type="button" class="lp-step-btn" :disabled="isPending('advancePlan_' + p.id) || (planTotalCount(p) > 0 && (Number(p.cursorIndex) || 0) + 1 >= planTotalCount(p))" @click="advancePlan(p, 1)" aria-label="下一集"><svg class="i xs" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
               </div>
               <button type="button" class="ibtn faint lp-more-btn" @click.stop="openPlanLibMenu(p)" aria-label="更多计划操作"><svg class="i sm" aria-hidden="true"><use href="#i-more"/></svg></button>
             </div>
@@ -1700,11 +1700,11 @@
                 </div>
                 <div class="pe-inline-summary num" x-show="slidingWindowPreview(planEditDraft)" x-text="slidingWindowPreview(planEditDraft)"></div>
                 <div class="pe-row">
-                  <div class="r-main"><div class="r-t">起始集数</div><div class="r-s">从 1 开始</div></div>
+                  <div class="r-main"><div class="r-t">起始集数</div><div class="r-s num" x-text="planEditorMaxCursor() < 9999 ? ('从 1 开始，共 ' + planEditorMaxCursor() + ' 集') : '从 1 开始'"></div></div>
                   <div class="pe-mini">
-                    <button type="button" :disabled="Number(planEditDraft.cursorInput) <= 1" @click="stepPlanNumber('cursorInput', -1, 1, 9999)" aria-label="减小起始集数"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
-                    <input type="number" inputmode="numeric" min="1" max="9999" class="num" x-model.number="planEditDraft.cursorInput" @blur="clampPlanNumber('cursorInput', 1, 9999, 1)" aria-label="起始集数" />
-                    <button type="button" :disabled="Number(planEditDraft.cursorInput) >= 9999" @click="stepPlanNumber('cursorInput', 1, 1, 9999)" aria-label="增大起始集数"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                    <button type="button" :disabled="Number(planEditDraft.cursorInput) <= 1" @click="stepPlanNumber('cursorInput', -1, 1, planEditorMaxCursor())" aria-label="减小起始集数"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
+                    <input type="number" inputmode="numeric" min="1" :max="planEditorMaxCursor()" class="num" x-model.number="planEditDraft.cursorInput" @blur="clampPlanNumber('cursorInput', 1, planEditorMaxCursor(), 1)" aria-label="起始集数" />
+                    <button type="button" :disabled="Number(planEditDraft.cursorInput) >= planEditorMaxCursor()" @click="stepPlanNumber('cursorInput', 1, 1, planEditorMaxCursor())" aria-label="增大起始集数"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
                   </div>
                 </div>
                 <div class="pe-block">
@@ -1716,6 +1716,7 @@
                     <button type="button" :class="planEditDraft.windowAdvance === 'MANUAL' ? 'on' : ''" @click="selectPlanWindowAdvance('MANUAL')">手动</button>
                   </div>
                 </div>
+                <div class="pe-inline-hint" x-show="planEditorWindowWillResetDays()">调整后当前窗口将重新计天</div>
                 <div class="pe-row" x-show="planEditDraft.windowAdvance === 'DAILY'">
                   <div class="r-main"><div class="r-t">按日推进天数</div><div class="r-s">每 N 天推进一次窗口</div></div>
                   <div class="pe-mini">
@@ -1725,12 +1726,11 @@
                   </div>
                 </div>
                 <div class="pe-row" x-show="planEditDraft.windowAdvance === 'DAILY'">
-                  <div class="r-main"><div class="r-t">已播天数</div><div class="r-s">当前窗口累计天数</div></div>
-                  <div class="pe-mini">
-                    <button type="button" :disabled="Number(planEditDraft.windowPlayedDays) <= 0" @click="stepPlanNumber('windowPlayedDays', -1, 0, 99)" aria-label="减小已播天数"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
-                    <input type="number" inputmode="numeric" min="0" max="99" class="num" x-model.number="planEditDraft.windowPlayedDays" @blur="clampPlanNumber('windowPlayedDays', 0, 99, 0)" aria-label="已播天数" />
-                    <button type="button" :disabled="Number(planEditDraft.windowPlayedDays) >= 99" @click="stepPlanNumber('windowPlayedDays', 1, 0, 99)" aria-label="增大已播天数"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
+                  <div class="r-main">
+                    <div class="r-t">本窗已播天数</div>
+                    <div class="r-s num" x-text="'当前窗口累计的播放日，满 ' + Math.max(1, Number(planEditDraft.advanceEveryNDays) || 1) + ' 天推进一次'"></div>
                   </div>
+                  <div class="pe-ro-val num" x-text="planEditorPlayedDaysText()"></div>
                 </div>
                 <div class="pe-row" x-show="planEditDraft.windowAdvance === 'BY_ROUNDS'">
                   <div class="r-main">

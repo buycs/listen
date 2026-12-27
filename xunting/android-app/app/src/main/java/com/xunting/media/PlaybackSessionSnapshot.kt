@@ -2,6 +2,7 @@ package com.xunting.media
 
 import androidx.media3.common.Player
 import com.xunting.domain.compiler.CompiledPlayUnit
+import com.xunting.domain.compiler.CompiledSlotStep
 import kotlinx.serialization.Serializable
 
 /**
@@ -156,5 +157,54 @@ object PlaybackSessionSnapshotPolicy {
             activePlayLogCountedCompleted = activePlayLogCountedCompleted,
             activeRoleIdsJson = com.xunting.data.model.ChildRolePolicy.normalizeRoleIdsJson(activeRoleIdsJson)
         )
+    }
+}
+
+/**
+ * 冷启动恢复过期判定（纯函数）：
+ * 快照里的滑窗步骤若已跨日（库内挂起 DAILY 待推进）或库内 cursor_index 已漂移（手调 / 其它会话写入），
+ * 则该快照整体作废，改用按当前库状态重新编译的队列，禁止沿用旧窗口继续播或借心跳反写旧游标。
+ */
+object PlaybackRestoreStalenessPolicy {
+
+    fun isStale(
+        snapshotUnits: List<CompiledPlayUnit>,
+        freshBindings: Collection<CompiledSlotStep>,
+        snapshotIndex: Int = 0
+    ): Boolean {
+        val snapshotSlidingStepIds = snapshotUnits
+            .filter { it.slidingRoundMark != null }
+            .map { it.sourceStepId }
+            .toSet()
+        val freshByStepId = freshBindings.associateBy { it.stepId }
+        // 快照中的滑窗步骤已被删除或切出滑窗模式：快照作废
+        if (snapshotSlidingStepIds.any { stepId ->
+                val fresh = freshByStepId[stepId]
+                fresh == null || fresh.playMode != com.xunting.data.db.PlaybackMode.SLIDING_WINDOW
+            }
+        ) {
+            return true
+        }
+        val snapshotStepIds = snapshotUnits.map { it.sourceStepId }.toSet()
+        val slidingBindings = freshBindings.filter {
+            it.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW && it.stepId in snapshotStepIds
+        }
+        if (slidingBindings.isEmpty()) return false
+        // 任一滑窗步骤存在跨日待推进：快照锚定的是上个播放日的窗口
+        if (slidingBindings.any { it.pendingDailyAdvance != null }) return true
+        // 校验每个滑窗步骤在 snapshotIndex 处对应的预期窗口游标是否与当前库内游标一致
+        return slidingBindings.any { binding ->
+            val stepUnits = snapshotUnits.withIndex()
+                .filter { it.value.sourceStepId == binding.stepId && it.value.slidingRoundMark != null }
+            if (stepUnits.isEmpty()) return@any false
+            val expectedCursor = stepUnits.firstOrNull { it.index == snapshotIndex }
+                ?.value?.slidingRoundMark?.cursorIndex
+                ?: if (stepUnits.last().index < snapshotIndex) {
+                    stepUnits.last().value.slidingRoundMark!!.nextCursorIndex
+                } else {
+                    stepUnits.first().value.slidingRoundMark!!.cursorIndex
+                }
+            expectedCursor != binding.baseCursorIndex
+        }
     }
 }

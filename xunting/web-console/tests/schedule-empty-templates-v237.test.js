@@ -1,5 +1,5 @@
 /**
- * Web 空白页排课样板引导回归测试（保持 v237）
+ * Web 空白页排课样板引导回归测试（保持 v238）
  * 1. 全空态展示 3 条样板并隐藏「从其他模式复制排课」入口
  * 2. 点击「套用」仅预填新建时段弹层，绝不提前发 cmd 写库
  * 3. 其他模式已有排期时自动隐藏样板并恢复复制入口；当前模式有排期时两者皆隐藏
@@ -15,10 +15,10 @@ const css = fs.readFileSync(path.join(root, 'css/style.css'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 
-// 1. 保持 v237 版本不变
-assert.ok(html.includes('css/style.css?v=237') && html.includes('js/app.js?v=237'), 'index.html 应保持 v237');
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v237'"), 'sw.js 应保持 v237');
-assert.ok(js.includes("webShellVersion: 'v237'"), 'app.js 应保持 v237');
+// 1. 保持 v238 版本不变
+assert.ok(html.includes('css/style.css?v=238') && html.includes('js/app.js?v=238'), 'index.html 应保持 v238');
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v238'"), 'sw.js 应保持 v238');
+assert.ok(js.includes("webShellVersion: 'v238'"), 'app.js 应保持 v238');
 
 // 2. HTML 与 CSS 契约
 assert.ok(html.includes('x-show="showEmptyScheduleTemplates()"'), '排期页应挂载全空态样板区块');

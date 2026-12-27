@@ -256,18 +256,19 @@ class SchedulePlanEditorHelperTest {
     }
 
     @Test
-    fun `步进器边界夹紧与已播天数透传落库正确`() {
+    fun `步进器边界夹紧与编辑器保留只读已播天数并钳制游标上界`() {
         assertEquals(1, clampStepNumber("0", fallback = 3, min = 1, max = 99))
         assertEquals(99, clampStepNumber("999", fallback = 3, min = 1, max = 99))
         assertEquals(3, clampStepNumber("abc", fallback = 3, min = 1, max = 99))
         assertEquals(0, clampStepNumber("-5", fallback = 2, min = 0, max = 99))
 
         val plan = basePlan(playMode = PlaybackMode.SLIDING_WINDOW, windowAdvance = WindowAdvance.DAILY)
+            .copy(windowPlayedDays = 2, advanceEveryNDays = 3)
         val params = PlanModeParams.parse(plan.modeParamsJson)
         val updated = buildUpdatedPlanFromEditor(
             plan = plan,
             initialPlanParams = params,
-            name = "滑窗已播天数测试",
+            name = "滑窗已播天数只读测试",
             targetType = TargetType.FOLDER,
             rangeStart = "1",
             rangeEnd = "10",
@@ -284,21 +285,24 @@ class SchedulePlanEditorHelperTest {
             newTrackRepeat = "1",
             targetRounds = "3",
             resumeRewindSec = "30",
-            cursor = "3",
+            cursor = "99",
             dayIndex = "1",
             ebbinghausDailyNew = "1",
             ebbinghausIntervals = "1,2,4",
             ebbinghausReviewRepeat = "1",
             ebbinghausNewRepeat = "1",
-            windowPlayedDays = "2"
+            totalTracks = 10
         )
         assertEquals(3, updated.advanceEveryNDays)
+        // 只读字段始终沿用库内值
         assertEquals(2, updated.windowPlayedDays)
+        // 游标按可播总数 10 钳制到下标 9（第 10 集）
+        assertEquals(9, updated.cursorIndex)
 
-        val clamped = buildUpdatedPlanFromEditor(
+        val emptyTracks = buildUpdatedPlanFromEditor(
             plan = updated,
             initialPlanParams = PlanModeParams.parse(updated.modeParamsJson),
-            name = "滑窗边界",
+            name = "空目录钳制",
             targetType = TargetType.FOLDER,
             rangeStart = "1",
             rangeEnd = "10",
@@ -315,15 +319,15 @@ class SchedulePlanEditorHelperTest {
             newTrackRepeat = "1",
             targetRounds = "3",
             resumeRewindSec = "30",
-            cursor = "3",
+            cursor = "5",
             dayIndex = "1",
             ebbinghausDailyNew = "1",
             ebbinghausIntervals = "1,2,4",
             ebbinghausReviewRepeat = "1",
             ebbinghausNewRepeat = "1",
-            windowPlayedDays = "180"
+            totalTracks = 0
         )
-        assertEquals(99, clamped.windowPlayedDays)
+        assertEquals(4, emptyTracks.cursorIndex)
     }
 
     @Test

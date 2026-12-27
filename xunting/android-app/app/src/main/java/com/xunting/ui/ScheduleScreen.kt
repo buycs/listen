@@ -912,6 +912,7 @@ private fun ScheduleOverlayEditors(
         PlanPickerSheet(
             plans = ui.plans,
             planUsage = ui.stepsBySlot.values.flatten().groupingBy { it.planId }.eachCount(),
+            planTrackCounts = ui.planTrackCounts,
             onDismiss = onDismissAddStep,
             onPick = { plan ->
                 onDismissAddStep()
@@ -1599,6 +1600,7 @@ private fun ScheduleTimelineSubpage(
                     slot = slot,
                     steps = ui.stepsBySlot[slot.id].orEmpty().sortedBy { it.orderIndex },
                     plans = ui.plans,
+                    planTrackCounts = ui.planTrackCounts,
                     slidingRoundsByPlan = ui.slidingRoundsByPlan,
                     ebbinghausLastAdvanceDateByPlan = ui.ebbinghausLastAdvanceDateByPlan,
                     roles = settings.childRoles,
@@ -2710,6 +2712,7 @@ private fun HearthTimelineSlotRow(
     slot: ScheduleSlotEntity,
     steps: List<ScheduleStepEntity>,
     plans: List<ListeningPlanEntity>,
+    planTrackCounts: Map<Long, Int> = emptyMap(),
     slidingRoundsByPlan: Map<Long, SlidingRoundsRuntime>,
     ebbinghausLastAdvanceDateByPlan: Map<Long, String>,
     roles: List<ChildRole>,
@@ -2861,6 +2864,7 @@ private fun HearthTimelineSlotRow(
                 TimelineStepsCard(
                     steps = steps,
                     plans = plans,
+                    planTrackCounts = planTrackCounts,
                     slidingRoundsByPlan = slidingRoundsByPlan,
                     ebbinghausLastAdvanceDateByPlan = ebbinghausLastAdvanceDateByPlan,
                     roles = roles,
@@ -2942,6 +2946,7 @@ private fun TimelineAxisNode(
 private fun TimelineStepsCard(
     steps: List<ScheduleStepEntity>,
     plans: List<ListeningPlanEntity>,
+    planTrackCounts: Map<Long, Int> = emptyMap(),
     slidingRoundsByPlan: Map<Long, SlidingRoundsRuntime>,
     ebbinghausLastAdvanceDateByPlan: Map<Long, String>,
     roles: List<ChildRole>,
@@ -3067,7 +3072,13 @@ private fun TimelineStepsCard(
                         )
                         Text(
                             text = plan?.let {
-                                planSummary(it, step, slidingRoundsByPlan[it.id], ebbinghausLastAdvanceDateByPlan[it.id])
+                                planSummary(
+                                    it,
+                                    step,
+                                    slidingRoundsByPlan[it.id],
+                                    ebbinghausLastAdvanceDateByPlan[it.id],
+                                    totalTracks = planTrackCounts[it.id] ?: 0
+                                )
                             } ?: "",
                             fontSize = 11.5.sp,
                             lineHeight = 16.sp,
@@ -3328,6 +3339,7 @@ internal fun WheelColumn(
 private fun PlanPickerSheet(
     plans: List<ListeningPlanEntity>,
     planUsage: Map<Long, Int>,
+    planTrackCounts: Map<Long, Int> = emptyMap(),
     onDismiss: () -> Unit,
     onPick: (ListeningPlanEntity) -> Unit,
     onCreateNew: () -> Unit
@@ -3372,7 +3384,7 @@ private fun PlanPickerSheet(
                         if (idx > 0) HearthSheetDivider(startPadding = 46.dp)
                         HearthSheetActionRow(
                             title = plan.name,
-                            subtitle = "${planSummary(plan, null)} · 被 ${planUsage[plan.id] ?: 0} 处引用",
+                            subtitle = "${planSummary(plan, null, totalTracks = planTrackCounts[plan.id] ?: 0)} · 被 ${planUsage[plan.id] ?: 0} 处引用",
                             icon = HearthIcons.Book,
                             showChevron = true,
                             onClick = { onPick(plan) }
@@ -3612,7 +3624,9 @@ internal fun planSummary(
     plan: ListeningPlanEntity,
     step: ScheduleStepEntity?,
     roundsRuntime: SlidingRoundsRuntime? = null,
-    ebbinghausLastAdvanceDate: String? = null
+    ebbinghausLastAdvanceDate: String? = null,
+    totalTracks: Int = 0,
+    today: String = LocalDate.now().toString()
 ): String {
     val slidingResumeEnabled = plan.playMode == PlaybackMode.SLIDING_WINDOW &&
         PlanModeParams.isSlidingResumeEnabled(plan.modeParamsJson)
@@ -3637,18 +3651,28 @@ internal fun planSummary(
                 val winSuffix = if (slidingResumeEnabled && inWindowIdx > 0) " · 窗内第 ${inWindowIdx + 1} 首" else ""
                 "起始第 ${plan.cursorIndex + 1} 集 · 第 $cur/$target 遍$winSuffix"
             } else {
-                val today = LocalDate.now().toString()
-                val pending = plan.windowAdvance == WindowAdvance.DAILY &&
-                    !plan.lastPlayedDate.isNullOrBlank() &&
-                    plan.lastPlayedDate < today &&
-                    plan.windowPlayedDays.coerceAtLeast(1) >= plan.advanceEveryNDays.coerceAtLeast(1)
-                val start = plan.cursorIndex + if (pending) plan.stepSize.coerceAtLeast(1) else 0
+                val (previewStart, pending) = if (totalTracks > 0) {
+                    SlidingWindowCalculator.previewNextStart(
+                        totalTracks = totalTracks,
+                        windowSize = plan.windowSize,
+                        stepSize = plan.stepSize,
+                        cursorIndex = plan.cursorIndex,
+                        windowAdvance = plan.windowAdvance,
+                        lastPlayedDate = plan.lastPlayedDate,
+                        today = today,
+                        windowPlayedDays = plan.windowPlayedDays,
+                        advanceEveryNDays = plan.advanceEveryNDays
+                    )
+                } else {
+                    val isPending = CrossDayPreview.pendingForPlan(plan, null, today, 0)
+                    val next = plan.cursorIndex + if (isPending) plan.stepSize.coerceAtLeast(1) else 0
+                    next to isPending
+                }
                 val winSuffix = if (slidingResumeEnabled && !pending && inWindowIdx > 0) " · 窗内第 ${inWindowIdx + 1} 首" else ""
-                "起始第 ${start + 1} 集$winSuffix" + if (pending) " · 跨日待推进" else ""
+                "起始第 ${previewStart + 1} 集$winSuffix" + if (pending) " · 跨日待推进" else ""
             }
         }
         PlaybackMode.EBBINGHAUS -> {
-            val today = LocalDate.now().toString()
             val pending = CrossDayPreview.pendingForPlan(
                 plan = plan,
                 lastAdvanceDate = ebbinghausLastAdvanceDate,

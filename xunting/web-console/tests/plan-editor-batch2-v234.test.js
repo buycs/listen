@@ -17,8 +17,8 @@ const css = fs.readFileSync(path.join(root, 'css/style.css'), 'utf8');
 const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
-// 1. 版本锁定 v234
-assert.ok(html.includes('js/app.js?v=237') && sw.includes('xunting-shell-v237') && js.includes("webShellVersion: 'v237'"));
+// 1. 版本锁定 v238
+assert.ok(html.includes('js/app.js?v=238') && sw.includes('xunting-shell-v238') && js.includes("webShellVersion: 'v238'"));
 
 // 2. 全局弹层位置与层级关系
 const slotMenuPos = html.indexOf('<!-- 时段更多操作弹层 -->');
@@ -52,9 +52,9 @@ assert.ok(!planHtml.includes('deletePlan(') && !planHtml.includes('pe-del-wrap')
 assert.ok(planHtml.includes('resetEbbinghausProgressDraft()'), '应保留艾宾浩斯重置按钮');
 assert.ok(planHtml.includes("'保存计划'"), '底栏主按钮应为「保存计划」');
 
-// 统计 .pe-mini 混合可输入步进器数量（顺序模式已移除起始集数，剩余 14 个实例）
+// 统计 .pe-mini 混合可输入步进器数量（顺序模式已移除起始集数，已播天数改为只读展示，剩余 13 个实例）
 const miniCount = (planHtml.match(/class="pe-mini"/g) || []).length;
-assert.equal(miniCount, 14, `混合可输入步进器数量异常: ${miniCount}`);
+assert.equal(miniCount, 13, `混合可输入步进器数量异常: ${miniCount}`);
 const seqStart = planHtml.indexOf("x-if=\"planEditDraft.uiMode === 'SEQUENTIAL'\"");
 const seqEnd = planHtml.indexOf('<!-- 滑窗模式 -->', seqStart);
 const seqHtml = planHtml.slice(seqStart, seqEnd);
@@ -237,18 +237,18 @@ app.loadScheduleState = async () => {};
   assert.equal(app.planEbAdvOpen, false);
   app.selectPlanEditorMode('SLIDING_WINDOW');
 
-  // 混合步进器边界 & windowPlayedDays 透传
-  app.stepPlanNumber('windowPlayedDays', 1, 0, 99);
-  assert.equal(app.planEditDraft.windowPlayedDays, 2);
-  app.planEditDraft.windowPlayedDays = 999;
-  app.clampPlanNumber('windowPlayedDays', 0, 99, 0);
-  assert.equal(app.planEditDraft.windowPlayedDays, 99);
-  app.planEditDraft.windowPlayedDays = 2;
+  // 已播天数改为只读状态：修改结构后提示重新计天，savePlanEditor 不再回传 windowPlayedDays
+  assert.equal(app.planEditorPlayedDaysText(), '本窗已播 1 / 3 天');
+  assert.equal(app.planEditorWindowWillResetDays(), false);
+  app.planEditDraft.windowSize = 5;
+  assert.equal(app.planEditorWindowWillResetDays(), true);
+  assert.equal(app.planEditorPlayedDaysText(), '保存后 0 / 3 天');
+  app.planEditDraft.windowSize = 4;
   app.planEditDraft.resumeRewindSec = 999;
   await app.savePlanEditor();
   assert.equal(sent[0].name, 'UPSERT_PLAN');
   assert.equal(sent[0].payload.cursorIndex, 2, '滑窗模式保存应携带 cursorIndex');
-  assert.equal(sent[0].payload.windowPlayedDays, 2);
+  assert.equal(Object.prototype.hasOwnProperty.call(sent[0].payload, 'windowPlayedDays'), false, '滑窗模式保存不应回传已播天数');
   assert.equal(sent[0].payload.resumeRewindSec, 600);
 
   // 顺序模式保存绝不发送 cursorIndex（避免覆盖真实进度）

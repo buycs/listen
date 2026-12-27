@@ -206,7 +206,7 @@ internal fun buildUpdatedPlanFromEditor(
     ebbinghausIntervals: String,
     ebbinghausReviewRepeat: String,
     ebbinghausNewRepeat: String,
-    windowPlayedDays: String = plan.windowPlayedDays.toString()
+    totalTracks: Int = 0
 ): ListeningPlanEntity {
     val effectivePlayMode = if (mode == PlaybackMode.ALL) {
         if (resumeEnabled) PlaybackMode.SEQ_RESUME else PlaybackMode.ALL
@@ -279,11 +279,13 @@ internal fun buildUpdatedPlanFromEditor(
         windowAdvance = advance,
         continueDaily = false,
         advanceEveryNDays = advanceEveryDays.toIntOrNull()?.coerceIn(1, 99) ?: plan.advanceEveryNDays,
-        windowPlayedDays = windowPlayedDays.toIntOrNull()?.coerceIn(0, 99) ?: plan.windowPlayedDays.coerceIn(0, 99),
+        // 已播天数为只读进度：编辑器不再手填，沿用库内值，由 PlanBinding.applyPlanEdit 按游标/结构变更规则归零
+        windowPlayedDays = plan.windowPlayedDays.coerceIn(0, 99),
         oldTrackRepeat = oldTrackRepeat.toIntOrNull()?.coerceIn(1, 10) ?: 1,
         newTrackRepeat = newTrackRepeat.toIntOrNull()?.coerceIn(1, 10) ?: 1,
         cursorIndex = if (mode == PlaybackMode.SLIDING_WINDOW) {
-            ((cursor.toIntOrNull() ?: (plan.cursorIndex + 1)) - 1).coerceIn(0, 9998)
+            val rawCursor = ((cursor.toIntOrNull() ?: (plan.cursorIndex + 1)) - 1).coerceIn(0, 9998)
+            if (totalTracks > 0) com.xunting.domain.schedule.PlanBinding.clampCursorIndex(rawCursor, totalTracks) else rawCursor
         } else {
             plan.cursorIndex
         },
@@ -371,9 +373,6 @@ internal fun PlanEditorSheet(
     var advanceEveryDays by remember(versionKey) {
         mutableStateOf(plan.advanceEveryNDays.coerceIn(1, 99).toString())
     }
-    var windowPlayedDays by remember(versionKey) {
-        mutableStateOf(plan.windowPlayedDays.coerceIn(0, 99).toString())
-    }
     var oldTrackRepeat by remember(versionKey) {
         mutableStateOf(plan.oldTrackRepeat.coerceIn(1, 10).toString())
     }
@@ -417,6 +416,8 @@ internal fun PlanEditorSheet(
     val stepSizeValue = clampStepNumber(stepSize, 1, 1, 99)
     val oldRepeatValue = clampStepNumber(oldTrackRepeat, 1, 1, 10)
     val newRepeatValue = clampStepNumber(newTrackRepeat, 1, 1, 10)
+    val totalTracks = tracks.size
+    val maxCursorInput = if (totalTracks > 0) totalTracks else 9999
     val windowPreview = remember(
         versionKey, tracks, windowSizeValue, stepSizeValue, cursor, oldRepeatValue, newRepeatValue
     ) {
@@ -485,7 +486,7 @@ internal fun PlanEditorSheet(
                             ebbinghausIntervals = ebbinghausIntervals,
                             ebbinghausReviewRepeat = ebbinghausReviewRepeat,
                             ebbinghausNewRepeat = ebbinghausNewRepeat,
-                            windowPlayedDays = windowPlayedDays
+                            totalTracks = totalTracks
                         )
                     )
                 },
@@ -747,10 +748,10 @@ internal fun PlanEditorSheet(
                     PlanCardDivider()
                     PlanStepperRow(
                         title = "起始集数",
-                        subtitle = "从 1 开始",
+                        subtitle = if (totalTracks > 0) "从 1 开始，共 $totalTracks 集" else "从 1 开始",
                         value = cursor,
                         min = 1,
-                        max = 9999,
+                        max = maxCursorInput,
                         fallback = 1,
                         onValueChange = { cursor = it }
                     )
@@ -791,7 +792,27 @@ internal fun PlanEditorSheet(
                             fontSize = 12.5f
                         )
                     }
+                    // 推进方式 / 窗口 / 步进 / 重复遍数 / 起始集数任一调整都会让当前窗口重新计天（保存后 lastPlayedDate 与已播天数同步归零）
+                    val cursorValue = clampStepNumber(cursor, (plan.cursorIndex + 1).coerceAtLeast(1), 1, maxCursorInput)
+                    val windowStructureEdited = advance != plan.windowAdvance ||
+                        windowSizeValue != plan.windowSize.coerceIn(1, 99) ||
+                        stepSizeValue != plan.stepSize.coerceIn(1, 99) ||
+                        oldRepeatValue != plan.oldTrackRepeat.coerceIn(1, 10) ||
+                        newRepeatValue != plan.newTrackRepeat.coerceIn(1, 10)
+                    val cursorEdited = (cursorValue - 1) != plan.cursorIndex
+                    val willResetWindowDays = windowStructureEdited || cursorEdited
+                    if ((advance == WindowAdvance.DAILY || plan.windowAdvance == WindowAdvance.DAILY) && willResetWindowDays) {
+                        Text(
+                            text = "调整后当前窗口将重新计天",
+                            modifier = Modifier.padding(start = 15.dp, end = 15.dp, bottom = 8.dp),
+                            fontSize = 12.sp,
+                            lineHeight = 17.sp,
+                            color = extended.ink3,
+                            style = MaterialTheme.typography.labelSmall
+                        )
+                    }
                     if (advance == WindowAdvance.DAILY) {
+                        val everyDaysValue = clampStepNumber(advanceEveryDays, 1, 1, 99)
                         PlanCardDivider()
                         PlanStepperRow(
                             title = "按日推进天数",
@@ -803,14 +824,14 @@ internal fun PlanEditorSheet(
                             onValueChange = { advanceEveryDays = it }
                         )
                         PlanCardDivider()
-                        PlanStepperRow(
-                            title = "已播天数",
-                            subtitle = "当前窗口累计天数",
-                            value = windowPlayedDays,
-                            min = 0,
-                            max = 99,
-                            fallback = 0,
-                            onValueChange = { windowPlayedDays = it }
+                        PlanReadonlyRow(
+                            title = "本窗已播天数",
+                            subtitle = "当前窗口累计的播放日，满 $everyDaysValue 天推进一次；进度仅作展示，不可修改",
+                            value = if (willResetWindowDays) {
+                                "保存后 0 / $everyDaysValue 天"
+                            } else {
+                                "${plan.windowPlayedDays.coerceIn(0, 99)} / $everyDaysValue 天"
+                            }
                         )
                     }
                     if (advance == WindowAdvance.BY_ROUNDS) {
@@ -1336,6 +1357,53 @@ private fun PlanStepperRow(
             max = max,
             fallback = fallback,
             onValueChange = onValueChange
+        )
+    }
+}
+
+/** 只读进度行（左主/副标 + 右侧只读数值），用于「本窗已播天数」等不可手填的运行态展示 */
+@Composable
+private fun PlanReadonlyRow(
+    title: String,
+    subtitle: String,
+    value: String
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 54.dp)
+            .padding(horizontal = 15.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 15.sp,
+                lineHeight = 21.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurface
+            )
+            Text(
+                text = subtitle,
+                modifier = Modifier.padding(top = 2.dp),
+                fontSize = 12.sp,
+                lineHeight = 17.sp,
+                color = extended.ink3,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
+            )
+        }
+        Text(
+            text = value,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+            maxLines = 1,
+            softWrap = false
         )
     }
 }

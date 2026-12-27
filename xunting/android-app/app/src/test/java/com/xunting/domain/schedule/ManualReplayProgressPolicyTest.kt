@@ -3,6 +3,9 @@ package com.xunting.domain.schedule
 import com.xunting.data.db.ListeningPlanEntity
 import com.xunting.data.db.PlaybackMode
 import com.xunting.data.db.WindowAdvance
+import com.xunting.domain.compiler.PendingDailyAdvance
+import com.xunting.domain.compiler.SlidingBreakpointWrite
+import com.xunting.domain.compiler.SlidingProgressCommitter
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -33,7 +36,7 @@ class ManualReplayProgressPolicyTest {
     )
 
     @Test
-    fun `manual effective completion advances sliding window and records valid day`() {
+    fun `manual effective completion advances sliding window via committer and records valid day`() {
         val p = plan(
             playMode = PlaybackMode.SLIDING_WINDOW,
             cursorIndex = 3,
@@ -41,25 +44,25 @@ class ManualReplayProgressPolicyTest {
             advanceEveryNDays = 2,
             lastPlayedDate = "2026-12-12"
         )
-
-        val settled = ManualReplayProgressPolicy.settle(
-            activeSlotId = 21,
-            isManualSession = true,
-            plan = p,
-            playMode = PlaybackMode.SLIDING_WINDOW,
-            windowAdvance = WindowAdvance.DAILY,
-            totalTracks = 10,
-            nextCursorIndex = 4,
-            today = today,
-            currentIndex = 0,
-            positionMs = 30_000L,
-            durationMs = 60_000L,
-            effective = true
+        val pending = compilePendingDaily(p, totalTracks = 10, today = today)
+        val mark = SlidingRoundUnitMark(
+            cursorIndex = pending.targetCursorIndex,
+            currentRound = 0,
+            trackIndexInWindow = 0,
+            nextCursorIndex = pending.targetCursorIndex,
+            nextRound = 0,
+            nextTrackIndexInWindow = 1
+        )
+        val decision = SlidingProgressCommitter.shouldWrite(
+            dbPlan = p,
+            pending = pending,
+            breakpoint = SlidingBreakpointWrite(mark = mark, positionMs = 30_000L, durationMs = 60_000L, completedUnit = false)
         )!!
 
-        assertEquals(4, settled.cursorIndex)
-        assertEquals(1, settled.windowPlayedDays)
-        assertEquals(today, settled.lastPlayedDate)
+        assertEquals(4, decision.cursorIndex)
+        assertEquals(1, decision.windowPlayedDays)
+        assertEquals(today, decision.lastPlayedDate)
+        assertEquals(30_000L, decision.positionMs)
     }
 
     @Test
@@ -137,25 +140,27 @@ class ManualReplayProgressPolicyTest {
             advanceEveryNDays = 1,
             lastPlayedDate = today
         )
-
-        val settled = ManualReplayProgressPolicy.settle(
-            activeSlotId = 21,
-            isManualSession = true,
-            plan = p,
-            playMode = PlaybackMode.SLIDING_WINDOW,
-            windowAdvance = WindowAdvance.DAILY,
-            totalTracks = 10,
-            nextCursorIndex = 5,
-            today = today,
-            currentIndex = 0,
-            positionMs = 30_000L,
-            durationMs = 60_000L,
-            effective = true
+        val pendingFromEarlier = PendingDailyAdvance(
+            planId = p.id,
+            targetCursorIndex = 4,
+            targetWindowPlayedDays = 1,
+            targetLastPlayedDate = today,
+            windowChanged = true,
+            baseCursorIndex = 3,
+            baseLastPlayedDate = "2026-12-12",
+            baseWindowPlayedDays = 1
+        )
+        val mark = SlidingRoundUnitMark(4, 0, 0, 4, 0, 1)
+        val decision = SlidingProgressCommitter.shouldWrite(
+            dbPlan = p,
+            pending = pendingFromEarlier,
+            breakpoint = SlidingBreakpointWrite(mark, 30_000L, 60_000L, completedUnit = false)
         )!!
 
-        assertEquals(4, settled.cursorIndex)
-        assertEquals(1, settled.windowPlayedDays)
-        assertEquals(today, settled.lastPlayedDate)
+        assertEquals(4, decision.cursorIndex)
+        assertEquals(1, decision.windowPlayedDays)
+        assertEquals(today, decision.lastPlayedDate)
+        assertEquals(30_000L, decision.positionMs)
     }
 
     @Test
@@ -249,31 +254,27 @@ class ManualReplayProgressPolicyTest {
         assertEquals(0, afterDay1Auto.cursorIndex)
         assertEquals(day1, afterDay1Auto.lastPlayedDate)
 
-        // 第 2 天先只试听 10 秒：只允许内存预演，库内仍停留在第 1 天。
-        val day2Preview = ManualReplayProgressPolicy.previewForManual(
-            plan = afterDay1Auto,
-            playMode = PlaybackMode.SLIDING_WINDOW,
-            totalTracks = 4,
-            today = day2
-        )
-        assertEquals(1, day2Preview.cursorIndex)
+        // 第 2 天先只试听 10 秒：编译期只生成待提交载荷，库内仍停留在第 1 天。
+        val day2Pending = compilePendingDaily(afterDay1Auto, totalTracks = 4, today = day2)
+        assertEquals(1, day2Pending.targetCursorIndex)
         assertEquals(day1, afterDay1Auto.lastPlayedDate)
 
-        // 第 2 天再次补听达到门槛：落库窗口 1。
-        val afterDay2Manual = ManualReplayProgressPolicy.settle(
-            activeSlotId = 21,
-            isManualSession = true,
-            plan = afterDay1Auto,
-            playMode = PlaybackMode.SLIDING_WINDOW,
-            windowAdvance = WindowAdvance.DAILY,
-            totalTracks = 4,
-            nextCursorIndex = day2Preview.cursorIndex,
-            today = day2,
-            currentIndex = 0,
-            positionMs = 35_000L,
-            durationMs = 60_000L,
-            effective = true
+        // 第 2 天再次补听达到门槛：由 SlidingProgressCommitter 单事务落库窗口 1。
+        val day2Decision = SlidingProgressCommitter.shouldWrite(
+            dbPlan = afterDay1Auto,
+            pending = day2Pending,
+            breakpoint = SlidingBreakpointWrite(
+                mark = SlidingRoundUnitMark(1, 0, 0, 1, 0, 0),
+                positionMs = 35_000L,
+                durationMs = 60_000L,
+                completedUnit = false
+            )
         )!!
+        val afterDay2Manual = afterDay1Auto.copy(
+            cursorIndex = day2Decision.cursorIndex,
+            windowPlayedDays = day2Decision.windowPlayedDays,
+            lastPlayedDate = day2Decision.lastPlayedDate
+        )
         assertEquals(1, afterDay2Manual.cursorIndex)
         assertEquals(day2, afterDay2Manual.lastPlayedDate)
 
@@ -298,30 +299,26 @@ class ManualReplayProgressPolicyTest {
         assertEquals(0, afterDay1Auto.cursorIndex)
         assertEquals(1, afterDay1Auto.windowPlayedDays)
 
-        val day2Preview = ManualReplayProgressPolicy.previewForManual(
-            plan = afterDay1Auto,
-            playMode = PlaybackMode.SLIDING_WINDOW,
-            totalTracks = 4,
-            today = day2
-        )
-        assertEquals(0, day2Preview.cursorIndex)
-        assertEquals(2, day2Preview.windowPlayedDays)
+        val day2Pending = compilePendingDaily(afterDay1Auto, totalTracks = 4, today = day2)
+        assertEquals(0, day2Pending.targetCursorIndex)
+        assertEquals(2, day2Pending.targetWindowPlayedDays)
         assertEquals(day1, afterDay1Auto.lastPlayedDate)
 
-        val afterDay2Manual = ManualReplayProgressPolicy.settle(
-            activeSlotId = 21,
-            isManualSession = true,
-            plan = afterDay1Auto,
-            playMode = PlaybackMode.SLIDING_WINDOW,
-            windowAdvance = WindowAdvance.DAILY,
-            totalTracks = 4,
-            nextCursorIndex = day2Preview.cursorIndex,
-            today = day2,
-            currentIndex = 0,
-            positionMs = 35_000L,
-            durationMs = 60_000L,
-            effective = true
+        val day2Decision = SlidingProgressCommitter.shouldWrite(
+            dbPlan = afterDay1Auto,
+            pending = day2Pending,
+            breakpoint = SlidingBreakpointWrite(
+                mark = SlidingRoundUnitMark(0, 0, 0, 0, 0, 0),
+                positionMs = 35_000L,
+                durationMs = 60_000L,
+                completedUnit = false
+            )
         )!!
+        val afterDay2Manual = afterDay1Auto.copy(
+            cursorIndex = day2Decision.cursorIndex,
+            windowPlayedDays = day2Decision.windowPlayedDays,
+            lastPlayedDate = day2Decision.lastPlayedDate
+        )
         assertEquals(0, afterDay2Manual.cursorIndex)
         assertEquals(2, afterDay2Manual.windowPlayedDays)
         assertEquals(day2, afterDay2Manual.lastPlayedDate)
@@ -357,6 +354,33 @@ class ManualReplayProgressPolicyTest {
         )
 
         assertNull(settled)
+    }
+
+    private fun compilePendingDaily(
+        plan: ListeningPlanEntity,
+        totalTracks: Int,
+        today: String
+    ): PendingDailyAdvance {
+        val advanced = SlidingWindowCalculator.advanceOnPlayDay(
+            totalTracks = totalTracks,
+            windowSize = plan.windowSize,
+            stepSize = plan.stepSize,
+            cursorIndex = plan.cursorIndex,
+            lastPlayedDate = plan.lastPlayedDate,
+            today = today,
+            windowPlayedDays = plan.windowPlayedDays,
+            advanceEveryNDays = plan.advanceEveryNDays
+        )
+        return PendingDailyAdvance(
+            planId = plan.id,
+            targetCursorIndex = advanced.cursorIndex,
+            targetWindowPlayedDays = advanced.windowPlayedDays,
+            targetLastPlayedDate = advanced.lastPlayedDate ?: today,
+            windowChanged = advanced.cursorIndex != plan.cursorIndex,
+            baseCursorIndex = plan.cursorIndex,
+            baseLastPlayedDate = plan.lastPlayedDate,
+            baseWindowPlayedDays = plan.windowPlayedDays
+        )
     }
 
     private fun autoAdvance(

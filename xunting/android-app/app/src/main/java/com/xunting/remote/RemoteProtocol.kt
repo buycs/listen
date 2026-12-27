@@ -296,6 +296,8 @@ data class ListeningPlanDto(
     val currentRound: Int = 0,
     /** 滑窗「遍数（BY_ROUNDS）」当前窗口内曲目下标（0 起） */
     val trackIndexInWindow: Int = 0,
+    /** 滑窗运行态归属的窗口游标；与 cursorIndex 不一致时窗内下标不得展示（旧窗口残留），null = 无运行态 */
+    val windowCursorIndex: Int? = null,
     /** 计划级续播衔接回退秒数（3..600，默认 3） */
     val resumeRewindSec: Int = 3,
     /** 顺序播放到尾是否折返循环（默认 true，旧 Web 自动忽略） */
