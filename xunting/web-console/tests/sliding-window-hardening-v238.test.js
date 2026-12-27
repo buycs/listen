@@ -14,9 +14,9 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 三处版本同步递增至 v238 且镜像一致
-assert.ok(html.includes('css/style.css?v=240') && html.includes('js/app.js?v=240'), 'index.html 未递增至 v238');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v240';") && sw.includes('./js/app.js?v=240'), 'sw.js 未递增至 v238');
-assert.ok(js.includes("webShellVersion: 'v240'"), 'app.js webShellVersion 未递增至 v238');
+assert.ok(html.includes('css/style.css?v=241') && html.includes('js/app.js?v=241'), 'index.html 未递增至 v238');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v241';") && sw.includes('./js/app.js?v=241'), 'sw.js 未递增至 v238');
+assert.ok(js.includes("webShellVersion: 'v241'"), 'app.js webShellVersion 未递增至 v238');
 ['index.html', 'sw.js', 'css/style.css', 'js/app.js'].forEach((rel) => {
   assert.equal(
     fs.readFileSync(path.join(assetsRoot, rel), 'utf8'),

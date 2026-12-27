@@ -18,7 +18,7 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 版本锁定 v234 与 HTML 结构核验
-assert.ok(html.includes('js/app.js?v=240') && sw.includes('xunting-shell-v240') && js.includes("webShellVersion: 'v240'"));
+assert.ok(html.includes('js/app.js?v=241') && sw.includes('xunting-shell-v241') && js.includes("webShellVersion: 'v241'"));
 
 const addStart = html.indexOf('<!-- 添加时段弹窗 -->');
 const addEnd = html.indexOf('<!-- 时段更多操作弹层 -->', addStart);

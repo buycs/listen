@@ -13,9 +13,9 @@ const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 
 // 1. 版本号保持 v234
-assert.ok(html.includes('css/style.css?v=240') && html.includes('js/app.js?v=240'), 'index.html 版本号应保持 v234');
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v240'"), 'sw.js 版本号应保持 v234');
-assert.ok(js.includes("webShellVersion: 'v240'"), 'app.js 版本号应保持 v234');
+assert.ok(html.includes('css/style.css?v=241') && html.includes('js/app.js?v=241'), 'index.html 版本号应保持 v234');
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v241'"), 'sw.js 版本号应保持 v234');
+assert.ok(js.includes("webShellVersion: 'v241'"), 'app.js 版本号应保持 v234');
 
 // 2. HTML 与 CSS 契约
 assert.ok(html.includes('class="row health-row" :class="healthOpen ? \'is-open\' : \'\'"'), '体检卡头部应绑定展开态紧凑 class');

@@ -23,7 +23,7 @@ object AboutPagePolicy {
     const val USER_GUIDE_URL: String = "https://docs.xtbox.top/listen"
 
     /** 支持项目（右侧按钮是否渲染由 BuildConfig.ENABLE_SPONSOR_ENTRY 控制） */
-    const val SPONSOR_URL: String = "https://docs.xtbox.top/sponsor"
+    const val SPONSOR_URL: String = "https://xtbox.top/sponsor"
 
     /** 公众号名称 */
     const val OFFICIAL_ACCOUNT_NAME: String = "拾级伴学"

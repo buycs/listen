@@ -12,7 +12,7 @@ class AboutPagePolicyTest {
     @Test
     fun `guide link points to listen docs and sponsor link points to docs site root`() {
         assertEquals("https://docs.xtbox.top/listen", AboutPagePolicy.USER_GUIDE_URL)
-        assertEquals("https://docs.xtbox.top/sponsor", AboutPagePolicy.SPONSOR_URL)
+        assertEquals("https://xtbox.top/sponsor", AboutPagePolicy.SPONSOR_URL)
     }
 
     @Test
@@ -146,7 +146,7 @@ class AboutPagePolicyTest {
                 latestVersionCode = 14,
                 latestVersionName = "1.0.10",
                 releaseNotes = listOf("优化弹窗体验"),
-                downloadUrl = "https://docs.xtbox.top/listen/download",
+                downloadUrl = "https://xtbox.top/download/listen",
                 releaseDate = "2026-12-27"
             )
         )

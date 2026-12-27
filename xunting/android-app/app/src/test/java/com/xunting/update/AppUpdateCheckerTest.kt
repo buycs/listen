@@ -173,12 +173,12 @@ class AppUpdateCheckerTest {
               "latestVersionName": "1.0.10",
               "releaseDate": "  2026-12-27  ",
               "releaseNotes": ["更新弹窗"],
-              "downloadUrl": "https://docs.xtbox.top/listen/download"
+              "downloadUrl": "https://xtbox.top/download/listen"
             }
         """.trimIndent()
         val updated = AppUpdateChecker.check(13, withDate) as UpdateCheckResult.UpdateAvailable
         assertEquals("2026-12-27", updated.releaseDate)
-        assertEquals("https://docs.xtbox.top/listen/download", updated.downloadUrl)
+        assertEquals("https://xtbox.top/download/listen", updated.downloadUrl)
 
         val legacy = AppUpdateChecker.check(9, validManifest) as UpdateCheckResult.UpdateAvailable
         assertEquals("", legacy.releaseDate)

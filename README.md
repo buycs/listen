@@ -6,10 +6,10 @@
 
 | 入口 | 地址 |
 | --- | --- |
-| 统一下载与安装页 | <https://docs.xtbox.top/listen/download> |
+| 统一下载与安装页 | <https://xtbox.top/download/listen> |
 | 使用文档 | <https://docs.xtbox.top/listen/> |
 | 拾级远控（Web 端） | <https://listen.xtbox.top> |
-| 支持项目 | <https://docs.xtbox.top/sponsor> |
+| 支持项目 | <https://xtbox.top/sponsor> |
 | 问题反馈 / 邮箱 | [GitHub Issues](https://github.com/buycs/listen/issues) · `support@xtbox.top` |
 
 > **选包提示（双架构）**：主力 64 位设备请选择 **`arm64-v8a`** 安装包，老旧 32 位设备请选择 **`armeabi-v7a`** 安装包（两包保持相同 `versionCode`，支持同架构内覆盖升级）。
@@ -38,7 +38,7 @@
 ## 快速上手（旧手机部署 + 配对）
 
 1. **准备旧手机**：Android 8.0 及以上。把音频文件放到 `/sdcard/Xunting/` 下（可在「系统设置 → 播放设置」调整根目录），或改用网盘挂载。
-2. **下载安装**：前往 [统一下载与安装页](https://docs.xtbox.top/listen/download) 或 [GitHub Releases](https://github.com/buycs/listen/releases)，按设备架构下载对应 APK（**主力 64 位选 `arm64-v8a`，老旧 32 位选 `armeabi-v7a`**）安装。首次启动若缺少关键权限会自动弹出「权限与保活体检」向导——可一键「跳过，稍后在设置里处理」。
+2. **下载安装**：前往 [统一下载与安装页](https://xtbox.top/download/listen) 或 [GitHub Releases](https://github.com/buycs/listen/releases)，按设备架构下载对应 APK（**主力 64 位选 `arm64-v8a`，老旧 32 位选 `armeabi-v7a`**）安装。首次启动若缺少关键权限会自动弹出「权限与保活体检」向导——可一键「跳过，稍后在设置里处理」。
 3. **开启权限与保活**（系统设置 → 权限与保活体检）：
    - 本地音频存储（Android 11+ 为所有文件访问权限；Android 10 及以下为存储权限）；
    - 通知权限（Android 13+）——保证前台播控常驻通知不被拦截；
@@ -135,7 +135,7 @@
 ## 支持与反馈
 
 - 使用文档：<https://docs.xtbox.top/listen/>
-- 统一下载页：<https://docs.xtbox.top/listen/download>
-- 支持项目：<https://docs.xtbox.top/sponsor>
+- 统一下载页：<https://xtbox.top/download/listen>
+- 支持项目：<https://xtbox.top/sponsor>
 - 邮箱反馈：`support@xtbox.top`
 - 技术问题与建议：<https://github.com/buycs/listen/issues>
