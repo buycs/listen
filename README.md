@@ -48,7 +48,7 @@
 5. **居家直连**：旧手机与手机浏览器处于同一 Wi-Fi 时，直接打开 App 首页显示的局域网地址（`http://<旧手机IP>:8080`），或在 Web 连接弹层切换为「居家模式」；切回「外出模式」自动带上配对参数，无需重新扫码。
 6. **暂停 / 恢复排课**：在「播放计划」页顶部切换「暂停排课」或「长假期」。
 
-> 更多图文步骤见 [使用文档](https://docs.xtbox.top/listen/)；构建源码、固定签名与 OpenList 二进制放置方式见 [`xunting/README.md`](xunting/README.md)。
+> 更多图文步骤见 [使用文档](https://docs.xtbox.top/listen/)；源码构建、固定签名与 OpenList 二进制放置方式见下方「构建与测试」。
 
 ---
 
@@ -64,6 +64,21 @@
 
 ---
 
+## 架构要点与防翻车设计
+
+- **单源双向同步**：`ScheduleSnapshotRepository` 单源聚合 Room 排课表、DataStore 暂停 / 长假期控制状态、单链闹钟与全局音量，通过 `XuntingApplication.notifyRemoteChannels()` 向局域网 Ktor CIO `8080`（`POST /api/cmd` + SSE `/api/events`）与公网 MQTT 双通道同步。
+- **双模远控与加密**：
+  - 默认公共 MQTT 节点池：`broker-cn.emqx.io` → `broker.emqx.io`；同时支持自建私有 EMQX。
+  - 所有业务 Topic（`cmd` / `resp` / `status` / `schedules`）强制使用 **AES-256-GCM**（12B 随机 IV + 16B Tag）密文信封；`online` 遗嘱 Topic 保持极简明文，精确区分「播放端离线」与「配对密钥不匹配」。
+  - `URL Hash #cfg=<base64url>` 配对码自动存入 `localStorage` 并立即 `history.replaceState` 擦除地址栏密钥；双端捕获 MQTT 鉴权失败（CONNACK 4/5）即熔断重连并提示核对账密。
+- **零外部 CDN**：Web 端内置 `alpine.min.js`、`mqtt.min.js`、`jsQR.js`，无外部 CDN 依赖；`syncWebConsoleAssets` 自动将 `xunting/web-console/` 同步至 `app/src/main/assets/web/`（排除静态托管专用的 `_headers`）。
+- **媒体过滤与缓存治理**：
+  - `MediaFilter` 支持 10 种音频后缀及 `mp4/mkv/mov/webm/m4v/avi/ts/flv` 8 种视频容器（仅播音轨），自动过滤 `__MACOSX`、`.nfo/.txt/.jpg/.lrc`、`._*` 及 `<10KB` 碎片文件。
+  - 网盘缓存 LRU 上限默认 `5GB`（可选 `2GB / 5GB / 10GB / 20GB / 不限`），自动保护正在播放与正在下载曲目，仅删本地缓存不删网盘源文件。
+- **内嵌 OpenList**：`OpenListProcessManager` 守护本机 `127.0.0.1:5244`，通过 WebView 登录凭证调用本地 API 挂载并自动配置 WebDAV（`native_proxy`）；不绑网盘时纯本地曲库完全可用。
+
+---
+
 ## 自建远程节点与公网静态部署指引
 
 公共免费节点适合轻量家用；如需长期高可用，可切换为自建 MQTT 节点并自行托管 Web 端：
@@ -71,7 +86,11 @@
 1. 部署支持 WebSocket + TLS 的 MQTT Broker（例如 EMQX），开放 TLS 端口（如 `8883`）与 WSS 端口（如 `8084`，路径 `/mqtt`），并准备可信证书。
 2. 在 App「系统设置 → 远程控制 → 远程高级设置」选择「私有 EMQX」，填写 WSS 地址（如 `wss://mqtt.example.com:8084/mqtt`）、TLS 地址（如 `ssl://mqtt.example.com:8883`）、用户名、密码与 PIN，保存。
 3. Web 配对弹窗选择「私有 EMQX」，或直接用新生成的配对码扫码（自动带入私有节点参数）。
-4. 公网「拾级远控」采用 **Cloudflare Workers Static Assets** 部署（配置见根目录 [`wrangler.jsonc`](wrangler.jsonc) 与 [`worker/index.js`](worker/index.js)）：静态资源目录指向 `xunting/web-console`，仅 `/dl/*`、`/version.json`、`/api/*` 经 Worker 处理，其余静态资源直出以节省额度。
+4. 公网「拾级远控」采用 **Cloudflare Workers Static Assets** 部署（配置见根目录 [`wrangler.jsonc`](wrangler.jsonc) 与 [`worker/index.js`](worker/index.js)）：
+   - 入口脚本：`worker/index.js`；静态资源目录：`xunting/web-console`（`binding: "ASSETS"`）；
+   - `run_worker_first`：`["/dl/*", "/version.json", "/api/*"]`，其余静态资源直出以节省额度；
+   - KV 绑定：`XUNTING_STATS`（零隐私版本分布与下载跳转计数，未绑定时自动静默降级）；
+   - 内置 `xunting/web-console/_headers`：业务 HTML/CSS/JS 使用 `Cache-Control: no-cache`，`js/vendor/*` 使用 1 年不可变缓存，避免升级后命中旧缓存。
 
 ---
 
@@ -84,21 +103,28 @@
 ├── wrangler.jsonc            Cloudflare Workers Static Assets 配置
 ├── worker/                   Worker 入口（下载跳转与零隐私统计）及测试
 ├── .github/FUNDING.yml       GitHub Sponsor 链接配置
-├── README.md                 本文件
+├── README.md                 本文件（仓库唯一说明文档）
 └── xunting/
-    ├── README.md             构建、签名与部署细节
     ├── android-app/          拾级伴听 Android 应用（Kotlin / Compose / Room / Media3）
     └── web-console/          拾级远控 Web 控制台（零构建 PWA，同步至 App assets/web）
 ```
 
 ## 构建与测试
 
-```bash
-cd xunting/android-app
-gradle :app:syncWebConsoleAssets :app:testDebugUnitTest :app:assembleRelease --no-daemon
-```
+> 环境要求：JDK 17 与 Android SDK。出于安全与 GitHub 100MB 限制，`keystore/` 与 `libopenlist.so` 均已加入 `.gitignore`，不会入库。
 
-需要 JDK 17 与 Android SDK；签名密钥与 `libopenlist.so` 不入库，详见 [`xunting/README.md`](xunting/README.md)。
+1. **放置内嵌 OpenList 二进制**：从 `https://github.com/OpenListTeam/OpenList/releases` 按架构下载对应 Android 构建，解压后将 `openlist` 重命名为 `libopenlist.so`，分别放入：
+   ```text
+   xunting/android-app/app/src/main/jniLibs/arm64-v8a/libopenlist.so
+   xunting/android-app/app/src/main/jniLibs/armeabi-v7a/libopenlist.so
+   ```
+2. **可选固定签名（免卸载覆盖升级）**：在 `xunting/android-app/keystore/` 下放置 `xunting-release.jks` 与 `keystore.properties`（含 `storeFile / storePassword / keyAlias / keyPassword`，参考 `keystore.properties.example`）；也可通过环境变量 `XUNTING_STORE_FILE`、`XUNTING_STORE_PASSWORD`、`XUNTING_KEY_ALIAS`、`XUNTING_KEY_PASSWORD` 注入。未配置时自动回退 debug 签名。
+3. **同步、单测与构建**：
+   ```bash
+   cd xunting/android-app
+   gradle :app:syncWebConsoleAssets :app:testDebugUnitTest :app:assembleRelease --no-daemon
+   ```
+   Release 构建开启 `arm64-v8a` 与 `armeabi-v7a` 双架构分包（共享同一 `versionCode`，确保 `version.json` 检查更新双架构一致），不生成超大 universal 包。
 
 ## 开源协议与第三方声明
 
