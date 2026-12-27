@@ -10,9 +10,9 @@ import org.junit.Test
 class AboutPagePolicyTest {
 
     @Test
-    fun `guide link points to docs site and sponsor link extends guide path`() {
+    fun `guide link points to listen docs and sponsor link points to docs site root`() {
         assertEquals("https://docs.xtbox.top/listen", AboutPagePolicy.USER_GUIDE_URL)
-        assertEquals(AboutPagePolicy.USER_GUIDE_URL + "/sponsor", AboutPagePolicy.SPONSOR_URL)
+        assertEquals("https://docs.xtbox.top/sponsor", AboutPagePolicy.SPONSOR_URL)
     }
 
     @Test
@@ -31,10 +31,11 @@ class AboutPagePolicyTest {
 
     @Test
     fun `single-line subtitle is slogan followed by version and license without build number`() {
-        assertEquals("安静陪伴 拾级而上", AboutPagePolicy.SLOGAN)
+        assertEquals("循声而行 拾级而上", AboutPagePolicy.SLOGAN)
         assertEquals(" · v1.0.9 · AGPL-3.0", AboutPagePolicy.subtitleSuffix("1.0.9"))
+        assertEquals(" · v2.1.0 · AGPL-3.0", AboutPagePolicy.subtitleSuffix("2.1.0"))
         val whole = AboutPagePolicy.SLOGAN + AboutPagePolicy.subtitleSuffix("1.0.9")
-        assertEquals("安静陪伴 拾级而上 · v1.0.9 · AGPL-3.0", whole)
+        assertEquals("循声而行 拾级而上 · v1.0.9 · AGPL-3.0", whole)
         assertFalse(whole.contains("("))
     }
 
@@ -80,6 +81,9 @@ class AboutPagePolicyTest {
         assertEquals("Jellyfin Media3 FFmpeg", ffmpeg.name)
         assertEquals("1.5.0+1", ffmpeg.version)
         assertEquals("GPL-3.0", ffmpeg.license)
+        assertEquals("FLAC / ALAC 等音频软解扩展", ffmpeg.purpose)
+        assertFalse(ffmpeg.purpose.contains("WMA"))
+        assertFalse(ffmpeg.purpose.contains("APE"))
         assertEquals("https://github.com/jellyfin/jellyfin-androidx-media", ffmpeg.sourceUrl)
 
         AboutPagePolicy.coreComponents.forEach { component ->

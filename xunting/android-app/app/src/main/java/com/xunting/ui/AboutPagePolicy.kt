@@ -23,7 +23,7 @@ object AboutPagePolicy {
     const val USER_GUIDE_URL: String = "https://docs.xtbox.top/listen"
 
     /** 支持项目（右侧按钮是否渲染由 BuildConfig.ENABLE_SPONSOR_ENTRY 控制） */
-    const val SPONSOR_URL: String = "https://docs.xtbox.top/listen/sponsor"
+    const val SPONSOR_URL: String = "https://docs.xtbox.top/sponsor"
 
     /** 公众号名称 */
     const val OFFICIAL_ACCOUNT_NAME: String = "拾级伴学"
@@ -36,7 +36,7 @@ object AboutPagePolicy {
     const val MAIL_APP_MISSING_NOTICE: String = "未找到邮件应用，已复制邮箱地址"
 
     /** 顶部单行副标前半句（口号），后半段由 subtitleSuffix 接续 */
-    const val SLOGAN: String = "安静陪伴 拾级而上"
+    const val SLOGAN: String = "循声而行 拾级而上"
 
     const val UPDATE_IDLE_LABEL: String = "检查更新"
     const val UPDATE_CHECKING_LABEL: String = "正在检查…"
@@ -62,7 +62,7 @@ object AboutPagePolicy {
             name = "Jellyfin Media3 FFmpeg",
             version = "1.5.0+1",
             license = "GPL-3.0",
-            purpose = "WMA / APE / ALAC 等格式解码",
+            purpose = "FLAC / ALAC 等音频软解扩展",
             sourceUrl = "https://github.com/jellyfin/jellyfin-androidx-media"
         )
     )

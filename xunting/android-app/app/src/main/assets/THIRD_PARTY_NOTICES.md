@@ -12,7 +12,7 @@ GPLv3 与 AGPLv3 依 AGPLv3 第 13 条互相兼容，Apache-2.0 与 GPLv3/AGPLv3
 
 | 组件 | 版本 | 许可证 | 上游官方源码仓库 | 打包方式 |
 | --- | --- | --- | --- | --- |
-| Jellyfin Media3 FFmpeg Decoder（`org.jellyfin.media3:media3-ffmpeg-decoder`，内含 `libffmpegJNI.so`） | 1.5.0+1 | **GPL-3.0** | <https://github.com/jellyfin/jellyfin-androidx-media>（对应版本 tag / release：`1.5.0+1`） | Gradle 依赖，用于 WMA/APE/ALAC 软解回落 |
+| Jellyfin Media3 FFmpeg Decoder（`org.jellyfin.media3:media3-ffmpeg-decoder`，内含 `libffmpegJNI.so`） | 1.5.0+1 | **GPL-3.0** | <https://github.com/jellyfin/jellyfin-androidx-media>（对应版本 tag / release：`1.5.0+1`） | Gradle 依赖，提供音频软件解码扩展（内置 FLAC、ALAC、AAC、MP3、AC-3/E-AC-3、DTS、MLP/TrueHD 等解码器） |
 | OpenList（`libopenlist.so`，OpenListTeam/OpenList） | v4.2.10（按 ABI 分包内置） | **AGPL-3.0** | <https://github.com/OpenListTeam/OpenList>（Releases 对应版本 tag） | 可选内置可执行文件：`arm64-v8a` 与 `armeabi-v7a` 分包各自内置对应架构的上游未修改二进制；不放置该二进制时应用仍可纯本地曲库运行或连接外部 OpenList；该文件已在 `.gitignore` 中排除 |
 
 合规说明：
@@ -35,7 +35,7 @@ GPLv3 与 AGPLv3 依 AGPLv3 第 13 条互相兼容，Apache-2.0 与 GPLv3/AGPLv3
 | AndroidX Activity Compose | 1.9.3 | Compose 宿主 | Apache-2.0 | Google / Android Open Source Project |
 | Jetpack Compose（UI / Foundation / Material3 / material-icons-extended） | BOM 2024.12.01（UI 1.7.6、Material3 1.3.1） | 声明式界面 | Apache-2.0 | Google / Android Open Source Project |
 | AndroidX Media3（ExoPlayer / Session / Common / DataSource / DataSource-OkHttp） | 1.5.1 | 本地音频播放 | Apache-2.0 | Google / Android Open Source Project |
-| Jellyfin Media3 FFmpeg Decoder | 1.5.0+1 | WMA/APE/ALAC 软解回落 | GPL-3.0 | Jellyfin 项目（源码见上） |
+| Jellyfin Media3 FFmpeg Decoder | 1.5.0+1 | 音频软件解码扩展（FLAC、ALAC、AAC、MP3、AC-3/E-AC-3、DTS、MLP/TrueHD 等） | GPL-3.0 | Jellyfin 项目（源码见上） |
 | AndroidX Room（runtime / ktx / compiler） | 2.6.1 | 本地 SQLite 数据库 | Apache-2.0 | Google / Android Open Source Project |
 | AndroidX DataStore Preferences | 1.1.1 | 本地偏好设置存储 | Apache-2.0 | Google / Android Open Source Project |
 | Kotlin Coroutines Android | 1.9.0 | 协程并发 | Apache-2.0 | JetBrains |
