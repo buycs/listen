@@ -94,12 +94,16 @@
 
 ```text
 .
+├── app/                      拾级伴听 Android 应用模块（Kotlin / Compose / Room / Media3，内含独立自包含的局域网控制台 assets/web/）
+├── gradle/                   Gradle Wrapper 配置
+├── build.gradle.kts          根级 Gradle 构建配置
+├── settings.gradle.kts       Gradle 工程与仓库源配置
+├── gradle.properties         Gradle 与 Android 构建属性
+├── keystore.properties.example  Release 签名配置示例模板
+├── .github/FUNDING.yml       GitHub Sponsor 链接配置
 ├── LICENSE                   开源协议（AGPL-3.0）
 ├── THIRD_PARTY_NOTICES.md    第三方组件与许可证声明
-├── .github/FUNDING.yml       GitHub Sponsor 链接配置
-├── README.md                 本文件（仓库唯一说明文档）
-└── xunting/
-    └── android-app/          拾级伴听 Android 应用（Kotlin / Compose / Room / Media3，内含独立自包含的局域网控制台 assets/web/）
+└── README.md                 本文件（仓库唯一说明文档）
 ```
 
 ## 构建与测试
@@ -108,13 +112,12 @@
 
 1. **放置内嵌 OpenList 二进制**：从 `https://github.com/OpenListTeam/OpenList/releases` 按架构下载对应 Android 构建，解压后将 `openlist` 重命名为 `libopenlist.so`，分别放入：
    ```text
-   xunting/android-app/app/src/main/jniLibs/arm64-v8a/libopenlist.so
-   xunting/android-app/app/src/main/jniLibs/armeabi-v7a/libopenlist.so
+   app/src/main/jniLibs/arm64-v8a/libopenlist.so
+   app/src/main/jniLibs/armeabi-v7a/libopenlist.so
    ```
-2. **可选固定签名（免卸载覆盖升级）**：在 `xunting/android-app/keystore/` 下放置 `xunting-release.jks` 与 `keystore.properties`（含 `storeFile / storePassword / keyAlias / keyPassword`，参考 `keystore.properties.example`）；也可通过环境变量 `XUNTING_STORE_FILE`、`XUNTING_STORE_PASSWORD`、`XUNTING_KEY_ALIAS`、`XUNTING_KEY_PASSWORD` 注入。未配置时自动回退 debug 签名。
-3. **单测与构建**：
+2. **可选固定签名（免卸载覆盖升级）**：在仓库根目录 `keystore/` 下放置 `xunting-release.jks` 与 `keystore.properties`（含 `storeFile / storePassword / keyAlias / keyPassword`，参考 `keystore.properties.example`）；也可通过环境变量 `XUNTING_STORE_FILE`、`XUNTING_STORE_PASSWORD`、`XUNTING_KEY_ALIAS`、`XUNTING_KEY_PASSWORD` 注入。未配置时自动回退 debug 签名。
+3. **单测与构建**：直接在仓库根目录执行：
    ```bash
-   cd xunting/android-app
    gradle :app:testDebugUnitTest :app:assembleRelease --no-daemon
    ```
    Release 构建开启 `arm64-v8a` 与 `armeabi-v7a` 双架构分包（共享同一 `versionCode`，确保 `version.json` 检查更新双架构一致），不生成超大 universal 包。

@@ -1,26 +1,26 @@
 # Android 构建产物与本地缓存（不入库）
-xunting/android-app/build/
-xunting/android-app/app/build/
-xunting/android-app/.gradle/
-xunting/android-app/.kotlin/
-xunting/android-app/local.properties
-xunting/android-app/captures/
-xunting/android-app/.externalNativeBuild/
-xunting/android-app/.cxx/
+/build/
+app/build/
+.gradle/
+.kotlin/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
 
 # 签名密钥、本地配置与敏感凭据（严禁入库）
-xunting/android-app/keystore/
+keystore/
 *.jks
 *.keystore
 *.p12
 *.pem
 keystore.properties
-!xunting/android-app/keystore.properties.example
+!keystore.properties.example
 .env
 .env.*
 
 # 第三方超大二进制（超过 GitHub 100MB 限制，构建前按 README 自行放置）
-xunting/android-app/app/src/main/jniLibs/**/libopenlist.so
+app/src/main/jniLibs/**/libopenlist.so
 
 # IDE
 .idea/
@@ -37,6 +37,7 @@ Thumbs.db
 desktop.ini
 
 # 内部草稿与通用混淆映射（不入库）
+/docs/
 spec.md
 SPEC_SCHEDULE_WINDOW.md
 *.mapping
