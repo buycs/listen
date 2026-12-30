@@ -154,19 +154,7 @@ ksp {
     arg("room.generateKotlin", "true")
 }
 
-// 每次构建前自动将 web-console/ 同步到 assets/web/，保证 Cloudflare Pages 与本机本地兜底完全同源
-val syncWebConsoleAssets by tasks.registering(Sync::class) {
-    from(rootProject.file("../web-console")) {
-        // Cloudflare Pages 专用响应头配置与 Node 回归脚本无需打入 APK
-        exclude("_headers")
-        exclude("tests/**")
-    }
-    into(file("src/main/assets/web"))
-}
-
-tasks.named("preBuild") {
-    dependsOn(syncWebConsoleAssets)
-}
+// src/main/assets/web 为独立自包含的开源局域网控制台静态资源（冻结于 v242 基础版），不再跨目录同步闭源公网 Web 仓。
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")

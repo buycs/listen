@@ -242,8 +242,6 @@ private fun XuntingMainApp(
             LedgerScreen(
                 viewModel = viewModel,
                 initialRoleId = ledgerInitialRoleId,
-                isDarkTheme = isDarkTheme,
-                onToggleTheme = onToggleTheme,
                 onBack = { ledgerOpen = false }
             )
         }

@@ -74,7 +74,7 @@ private const val ROLE_FILTER_ALL = "ALL"
 
 /**
  * 独立全屏「熏听账本」二级页（对齐 Web v230，全部来自真实本地数据库聚合）：
- * - 顶部固定吸顶 HearthTopBar（返回键 + 标题 + 原地旋转刷新 + 日夜切换）；
+ * - 顶部固定吸顶 HearthTopBar（仅保留返回键与标题，刷新按钮下移至「今日有效熏听」标题行右侧）；
  * - 多孩角色筛选胶囊（支持携目标孩子 ID 自动选中）、4 周期分段切换（今日/近7天/本月/全部）；
  * - 紧凑两行横滑专辑卡、Canvas 柱状图与 5 级热力图点击下钻、收听流水（时间正下方紧凑孩子色点标孩 + 删除确认）。
  */
@@ -82,8 +82,6 @@ private const val ROLE_FILTER_ALL = "ALL"
 fun LedgerScreen(
     viewModel: MainViewModel,
     initialRoleId: String? = null,
-    isDarkTheme: Boolean = false,
-    onToggleTheme: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val settings by viewModel.settings.collectAsState()
@@ -147,17 +145,9 @@ fun LedgerScreen(
         HearthTopBar(
             title = "熏听账本",
             onBack = onBack,
-            isDarkTheme = isDarkTheme,
-            onToggleTheme = onToggleTheme,
+            onToggleTheme = null,
             containerColor = colors.background,
-            includeStatusBarsPadding = true,
-            trailing = {
-                HearthRotatingRefreshButton(
-                    refreshing = loading,
-                    contentDescription = "刷新熏听账本",
-                    onClick = reloadStats
-                )
-            }
+            includeStatusBarsPadding = true
         )
 
         Box(
@@ -207,7 +197,8 @@ fun LedgerScreen(
                 },
                 onSelectRankMode = { rankMode = it },
                 onOpenRolePicker = { rec -> editingRolesRecord = rec },
-                onRequestDeleteRecord = { rec -> deletingRecord = rec }
+                onRequestDeleteRecord = { rec -> deletingRecord = rec },
+                onRefresh = reloadStats
             )
         }
     }
@@ -289,7 +280,8 @@ private fun LedgerMainBody(
     onSelectMonth: (String) -> Unit,
     onSelectRankMode: (Int) -> Unit,
     onOpenRolePicker: (PlayRecordDto) -> Unit,
-    onRequestDeleteRecord: (PlayRecordDto) -> Unit
+    onRequestDeleteRecord: (PlayRecordDto) -> Unit,
+    onRefresh: () -> Unit
 ) {
     val extended = LocalHearthColors.current
     val s = stats
@@ -341,6 +333,8 @@ private fun LedgerMainBody(
                 multiRoleEnabled = multiRoleEnabled,
                 dailyTarget = activeDailyTarget,
                 expanded = todayExpanded,
+                loading = loading,
+                onRefresh = onRefresh,
                 onOpenGoalEditor = onOpenGoalEditor,
                 onToggleExpanded = onToggleTodayExpanded,
                 onOpenRolePicker = onOpenRolePicker,
@@ -469,6 +463,8 @@ private fun LedgerTodaySection(
     multiRoleEnabled: Boolean,
     dailyTarget: Int,
     expanded: Boolean,
+    loading: Boolean,
+    onRefresh: () -> Unit,
     onOpenGoalEditor: () -> Unit,
     onToggleExpanded: () -> Unit,
     onOpenRolePicker: (PlayRecordDto) -> Unit,
@@ -489,12 +485,26 @@ private fun LedgerTodaySection(
             .padding(horizontal = XuntingDimens.PageHorizontal),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        Text(
-            text = "今日有效熏听",
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = colors.onSurfaceVariant
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "今日有效熏听",
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            HearthRotatingRefreshButton(
+                refreshing = loading,
+                contentDescription = "刷新熏听账本",
+                onClick = onRefresh
+            )
+        }
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.Bottom,

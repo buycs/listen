@@ -26,13 +26,13 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=241" />
+  <link rel="stylesheet" href="css/style.css?v=242" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=241"></script>
-  <script src="js/transport.js?v=241"></script>
-  <script src="js/qr-decoder.js?v=241"></script>
-  <script src="js/app.js?v=241"></script>
+  <script src="js/crypto.js?v=242"></script>
+  <script src="js/transport.js?v=242"></script>
+  <script src="js/qr-decoder.js?v=242"></script>
+  <script src="js/app.js?v=242"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -120,11 +120,6 @@
     <h1 x-show="tab === 'schedules'" x-cloak>播放计划</h1>
     <h1 x-show="tab === 'library'" x-cloak>资源库</h1>
     <h1 x-show="tab === 'stats'" x-cloak>熏听账本</h1>
-
-    <button type="button" class="icon-pill" x-show="tab === 'stats'" x-cloak :disabled="isPending('stats')"
-            @click="refreshStatsWithFeedback()" aria-label="刷新统计">
-      <svg class="i sm" aria-hidden="true"><use href="#i-refresh"/></svg>
-    </button>
 
     <button type="button" class="icon-pill" @click="toggleTheme()"
             :aria-label="theme === 'dark' ? '切换日间暖纸模式' : '切换夜间暖暗模式'">
@@ -1056,7 +1051,13 @@
     <template x-if="statsPeriod === 'today'">
       <div>
         <div class="hero" style="margin-top:14px">
-          <div class="hero-eye">今日有效熏听</div>
+          <div class="hero-eye stats-hero-eye">
+            <span class="ellipsis">今日有效熏听</span>
+            <button type="button" class="ibtn faint stats-refresh-btn" :disabled="isPending('stats')"
+                    @click="refreshStatsWithFeedback()" aria-label="刷新统计" title="刷新统计">
+              <svg class="i sm" :class="isPending('stats') ? 'is-spinning' : ''" aria-hidden="true"><use href="#i-refresh"/></svg>
+            </button>
+          </div>
           <div style="display:flex;align-items:baseline;gap:8px;margin-top:4px">
             <span class="big num" x-text="statsTodayMinutes()"></span>
             <span class="muted">分钟</span>
@@ -1133,7 +1134,13 @@
     <template x-if="statsPeriod === 'week'">
       <div>
         <div class="hero" style="margin-top:14px">
-          <div class="hero-eye" x-text="statsWeekDeltaText() || '近 7 天累计'"></div>
+          <div class="hero-eye stats-hero-eye">
+            <span class="ellipsis" x-text="statsWeekDeltaText() || '近 7 天累计'"></span>
+            <button type="button" class="ibtn faint stats-refresh-btn" :disabled="isPending('stats')"
+                    @click="refreshStatsWithFeedback()" aria-label="刷新统计" title="刷新统计">
+              <svg class="i sm" :class="isPending('stats') ? 'is-spinning' : ''" aria-hidden="true"><use href="#i-refresh"/></svg>
+            </button>
+          </div>
           <div class="stat3">
             <div><span x-text="'总时长'"></span><b class="num" x-text="statsPeriodTotalText()"></b></div>
             <div><span x-text="statsPeriodAvgLabel()"></span><b class="num"><span x-text="statsPeriodAvgParts().val"></span><small class="stat-unit" x-show="statsPeriodAvgParts().unit" x-text="statsPeriodAvgParts().unit"></small></b></div>
@@ -1191,7 +1198,13 @@
     <template x-if="statsPeriod === 'month'">
       <div>
         <div class="hero" style="margin-top:14px">
-          <div class="hero-eye" x-text="statsMonthLabel()"></div>
+          <div class="hero-eye stats-hero-eye">
+            <span class="ellipsis" x-text="statsMonthLabel()"></span>
+            <button type="button" class="ibtn faint stats-refresh-btn" :disabled="isPending('stats')"
+                    @click="refreshStatsWithFeedback()" aria-label="刷新统计" title="刷新统计">
+              <svg class="i sm" :class="isPending('stats') ? 'is-spinning' : ''" aria-hidden="true"><use href="#i-refresh"/></svg>
+            </button>
+          </div>
           <div class="stat3">
             <div><span>总时长</span><b class="num" x-text="statsPeriodTotalText()"></b></div>
             <div><span x-text="statsPeriodAvgLabel()"></span><b class="num"><span x-text="statsPeriodAvgParts().val"></span><small class="stat-unit" x-show="statsPeriodAvgParts().unit" x-text="statsPeriodAvgParts().unit"></small></b></div>
@@ -1243,7 +1256,13 @@
     <template x-if="statsPeriod === 'all'">
       <div>
         <div class="hero" style="margin-top:14px">
-          <div class="hero-eye">历史累计有效熏听</div>
+          <div class="hero-eye stats-hero-eye">
+            <span class="ellipsis">历史累计有效熏听</span>
+            <button type="button" class="ibtn faint stats-refresh-btn" :disabled="isPending('stats')"
+                    @click="refreshStatsWithFeedback()" aria-label="刷新统计" title="刷新统计">
+              <svg class="i sm" :class="isPending('stats') ? 'is-spinning' : ''" aria-hidden="true"><use href="#i-refresh"/></svg>
+            </button>
+          </div>
           <div class="stat3">
             <div><span>总时长</span><b class="num" x-text="statsPeriodTotalText()"></b></div>
             <div><span x-text="statsPeriodAvgLabel()"></span><b class="num"><span x-text="statsPeriodAvgParts().val"></span><small class="stat-unit" x-show="statsPeriodAvgParts().unit" x-text="statsPeriodAvgParts().unit"></small></b></div>

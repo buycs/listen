@@ -1161,6 +1161,8 @@ svg.i.is-spinning { animation: lib-spin .8s linear infinite; }
 /* ============================================================
    Tab 4 · 账本管理（杂志级数据视觉）
    ============================================================ */
+.stats-hero-eye { justify-content: space-between; }
+.stats-refresh-btn { width: 36px; height: 36px; margin: -6px 0; }
 .stat3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 12px; }
 .stat3 > div { padding: 11px 10px; border-radius: 15px; background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow-card); min-width: 0; }
 .stat3 span { display: block; font-size: 12px; color: var(--ink-3); }

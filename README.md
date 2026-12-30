@@ -22,7 +22,7 @@
 - **四模式排课**：上学日 / 休息日 / 自定义 / 长假期；时间槽 + 多步骤计划（顺序、随机、滑动窗口、艾宾浩斯等），支持暂停排课、长假期接管、临时暂停。
 - **双端一致体验**：
   - **拾级伴听（Android App）**：播控首页 / 播放计划 / 资源库 / 系统设置（分组管理），另提供独立「熏听账本」页。
-  - **拾级远控（Web 控制台）**：零构建离线 PWA，内嵌在 App 的 `assets/web` 中（局域网直连），同时托管于 Cloudflare Workers Static Assets（公网 HTTPS）。底部 4 个标签页与 App 对齐。
+  - **拾级远控（局域网内置控制台）**：零构建离线 PWA，独立自包含在 App 的 `assets/web/` 中（当前冻结为开源 `v242` 基础版，供居家局域网直连）；公网远程控制页（`https://listen.xtbox.top`）已拆分为独立托管服务，不再包含在本仓库中。
 - **居家 / 外出双模式**：
   - 居家：同一 Wi-Fi 下直连旧手机 `http://<手机IP>:8080`（Ktor + SSE 实时同步）。
   - 外出：公网 HTTPS 控制页 + MQTT 通道，业务消息使用 **AES-256-GCM** 端到端加密，公共节点只转发密文。
@@ -71,7 +71,7 @@
   - 默认公共 MQTT 节点池：`broker-cn.emqx.io` → `broker.emqx.io`；同时支持自建私有 EMQX。
   - 所有业务 Topic（`cmd` / `resp` / `status` / `schedules`）强制使用 **AES-256-GCM**（12B 随机 IV + 16B Tag）密文信封；`online` 遗嘱 Topic 保持极简明文，精确区分「播放端离线」与「配对密钥不匹配」。
   - `URL Hash #cfg=<base64url>` 配对码自动存入 `localStorage` 并立即 `history.replaceState` 擦除地址栏密钥；双端捕获 MQTT 鉴权失败（CONNACK 4/5）即熔断重连并提示核对账密。
-- **零外部 CDN**：Web 端内置 `alpine.min.js`、`mqtt.min.js`、`jsQR.js`，无外部 CDN 依赖；`syncWebConsoleAssets` 自动将 `xunting/web-console/` 同步至 `app/src/main/assets/web/`（排除静态托管专用的 `_headers`）。
+- **零外部 CDN**：局域网内置控制页 `app/src/main/assets/web/` 内置 `alpine.min.js`、`mqtt.min.js`、`jsQR.js`，无外部 CDN 依赖，作为独立自包含静态资源随 App 分发（开源 `v242` 基础版），与公网远程控制页解耦。
 - **媒体过滤与缓存治理**：
   - `MediaFilter` 支持 10 种音频后缀及 `mp4/mkv/mov/webm/m4v/avi/ts/flv` 8 种视频容器（仅播音轨），自动过滤 `__MACOSX`、`.nfo/.txt/.jpg/.lrc`、`._*` 及 `<10KB` 碎片文件。
   - 网盘缓存 LRU 上限默认 `5GB`（可选 `2GB / 5GB / 10GB / 20GB / 不限`），自动保护正在播放与正在下载曲目，仅删本地缓存不删网盘源文件。
@@ -86,11 +86,7 @@
 1. 部署支持 WebSocket + TLS 的 MQTT Broker（例如 EMQX），开放 TLS 端口（如 `8883`）与 WSS 端口（如 `8084`，路径 `/mqtt`），并准备可信证书。
 2. 在 App「系统设置 → 远程控制 → 远程高级设置」选择「私有 EMQX」，填写 WSS 地址（如 `wss://mqtt.example.com:8084/mqtt`）、TLS 地址（如 `ssl://mqtt.example.com:8883`）、用户名、密码与 PIN，保存。
 3. Web 配对弹窗选择「私有 EMQX」，或直接用新生成的配对码扫码（自动带入私有节点参数）。
-4. 公网「拾级远控」采用 **Cloudflare Workers Static Assets** 部署（配置见根目录 [`wrangler.jsonc`](wrangler.jsonc) 与 [`worker/index.js`](worker/index.js)）：
-   - 入口脚本：`worker/index.js`；静态资源目录：`xunting/web-console`（`binding: "ASSETS"`）；
-   - `run_worker_first`：`["/dl/*", "/version.json", "/api/*"]`，其余静态资源直出以节省额度；
-   - KV 绑定：`XUNTING_STATS`（零隐私版本分布与下载跳转计数，未绑定时自动静默降级）；
-   - 内置 `xunting/web-console/_headers`：业务 HTML/CSS/JS 使用 `Cache-Control: no-cache`，`js/vendor/*` 使用 1 年不可变缓存，避免升级后命中旧缓存。
+4. 公网「拾级远控」默认指向独立托管的 `https://listen.xtbox.top`（本公开仓库仅保留 Android App 本体及自包含的局域网基础版 `assets/web/`）；如需自建公网控制页，可在 App 设置页将公网地址修改为你自己的 HTTPS 部署地址。
 
 ---
 
@@ -100,13 +96,10 @@
 .
 ├── LICENSE                   开源协议（AGPL-3.0）
 ├── THIRD_PARTY_NOTICES.md    第三方组件与许可证声明
-├── wrangler.jsonc            Cloudflare Workers Static Assets 配置
-├── worker/                   Worker 入口（下载跳转与零隐私统计）及测试
 ├── .github/FUNDING.yml       GitHub Sponsor 链接配置
 ├── README.md                 本文件（仓库唯一说明文档）
 └── xunting/
-    ├── android-app/          拾级伴听 Android 应用（Kotlin / Compose / Room / Media3）
-    └── web-console/          拾级远控 Web 控制台（零构建 PWA，同步至 App assets/web）
+    └── android-app/          拾级伴听 Android 应用（Kotlin / Compose / Room / Media3，内含独立自包含的局域网控制台 assets/web/）
 ```
 
 ## 构建与测试
@@ -119,10 +112,10 @@
    xunting/android-app/app/src/main/jniLibs/armeabi-v7a/libopenlist.so
    ```
 2. **可选固定签名（免卸载覆盖升级）**：在 `xunting/android-app/keystore/` 下放置 `xunting-release.jks` 与 `keystore.properties`（含 `storeFile / storePassword / keyAlias / keyPassword`，参考 `keystore.properties.example`）；也可通过环境变量 `XUNTING_STORE_FILE`、`XUNTING_STORE_PASSWORD`、`XUNTING_KEY_ALIAS`、`XUNTING_KEY_PASSWORD` 注入。未配置时自动回退 debug 签名。
-3. **同步、单测与构建**：
+3. **单测与构建**：
    ```bash
    cd xunting/android-app
-   gradle :app:syncWebConsoleAssets :app:testDebugUnitTest :app:assembleRelease --no-daemon
+   gradle :app:testDebugUnitTest :app:assembleRelease --no-daemon
    ```
    Release 构建开启 `arm64-v8a` 与 `armeabi-v7a` 双架构分包（共享同一 `versionCode`，确保 `version.json` 检查更新双架构一致），不生成超大 universal 包。
 

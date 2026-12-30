@@ -115,6 +115,20 @@ import java.time.LocalDateTime
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/**
+ * 首页顶栏状态副标精简规则（统一压至 3 个字以内，避免窄屏或大字体挤压标题）。
+ */
+internal fun resolveHomeTopBarStatusSubtitle(
+    schedulePaused: Boolean,
+    isLongHoliday: Boolean,
+    hasTodayMode: Boolean
+): String = when {
+    schedulePaused -> "暂停中"
+    isLongHoliday -> "假期中"
+    hasTodayMode -> "排课中"
+    else -> "无排课"
+}
+
 private fun homeModeLabel(mode: ScheduleMode, customModeName: String): String =
     ScheduleModeResolver.displayName(mode, customModeName)
 
@@ -194,18 +208,14 @@ fun HomeScreen(
         ScheduleModeResolver.dayOfWeekBit(LocalDate.now()),
         scheduleNowSec
     )
-    val pausedUntil = scheduleUi.control.pausedUntilEpochSec
-    val pausedToday = pausedUntil != null && pausedUntil == endOfTodayEpoch()
     val customModeName = scheduleUi.customModeName
 
-    // 顶栏副标精简去重，避免与来源行重复展示今日排课模式名
-    val statusSubtitle = when {
-        schedulePaused && pausedToday -> "排课已暂停（今日）"
-        schedulePaused -> "排课已暂停"
-        scheduleUi.control.isLongHoliday -> "长假期接管"
-        todayMode != null -> "自动排课中"
-        else -> "今日无排课"
-    }
+    // 顶栏副标精简至 3 字以内，避免与来源行重复展示或在小屏下折行挤压主标
+    val statusSubtitle = resolveHomeTopBarStatusSubtitle(
+        schedulePaused = schedulePaused,
+        isLongHoliday = scheduleUi.control.isLongHoliday,
+        hasTodayMode = todayMode != null
+    )
     val statusDotColor = when {
         schedulePaused -> colors.tertiary
         todayMode == null -> extended.offline
@@ -580,7 +590,8 @@ private fun HomeBrandTopBar(
                         fontWeight = FontWeight.SemiBold,
                         color = colors.onSurface,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                     if (statusSubtitle.isNotBlank()) {
                         Row(
@@ -617,13 +628,13 @@ private fun HomeBrandTopBar(
                 )
             }
 
-            // 右侧三件套：公网节点短胶囊 + 纯 Wi-Fi 状态图标 + 月亮/太阳图标
+            // 右侧三件套：对齐全站 HearthTopBar 统一规格（34dp 高/直径、17dp 图标、6dp 间距）
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 HearthCompactPill(
-                    height = 30.dp,
+                    height = 34.dp,
                     shape = CircleShape,
                     containerColor = colors.surface,
                     borderColor = extended.line,
@@ -644,13 +655,14 @@ private fun HomeBrandTopBar(
                         fontWeight = FontWeight.Medium,
                         color = colors.onSurfaceVariant,
                         maxLines = 1,
-                        softWrap = false
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .background(colors.surface)
                         .border(
@@ -665,13 +677,13 @@ private fun HomeBrandTopBar(
                         imageVector = HearthIcons.Wifi,
                         contentDescription = if (wifiOnline) "Wi-Fi 已连接" else "Wi-Fi 未连接",
                         tint = if (wifiOnline) colors.primary else extended.offline,
-                        modifier = Modifier.size(15.5.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
 
                 Box(
                     modifier = Modifier
-                        .size(30.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .background(colors.surface)
                         .border(1.dp, extended.line, CircleShape)
@@ -682,7 +694,7 @@ private fun HomeBrandTopBar(
                         imageVector = if (isDarkTheme) HearthIcons.Sun else HearthIcons.Moon,
                         contentDescription = if (isDarkTheme) "切换日间暖纸" else "切换夜间暖暗",
                         tint = colors.onSurfaceVariant,
-                        modifier = Modifier.size(15.5.dp)
+                        modifier = Modifier.size(17.dp)
                     )
                 }
             }
