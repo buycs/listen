@@ -21,12 +21,20 @@ import com.xunting.permissions.PermissionChecklistPolicy
 import com.xunting.update.AppUpdateChecker
 import com.xunting.update.UpdateCheckResult
 import com.xunting.update.UpdateCheckUiState
+import com.xunting.data.db.BackupExportOptions
+import com.xunting.data.db.BackupModule
 import com.xunting.data.db.BackupPayloadCodec
+import com.xunting.data.db.BackupRemoteFetcher
+import com.xunting.data.db.BackupRestoreMode
+import com.xunting.data.db.BackupRestoreOptions
 import com.xunting.data.db.BackupRestorePreview
+import com.xunting.data.db.BackupSourceType
 import com.xunting.data.db.CloudSourceEntity
 import com.xunting.data.db.FolderEntity
 import com.xunting.data.db.ListeningPlanEntity
+import com.xunting.data.db.LocalBackupModuleCounts
 import com.xunting.data.db.ManualBackupRestore
+import com.xunting.data.db.ModularBackupPreview
 import com.xunting.data.db.PendingRestoreSummary
 import com.xunting.data.db.PlaybackMode
 import com.xunting.data.db.ScheduleMode
@@ -1125,7 +1133,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _toastMessage.value = "已恢复 ${summary.planCount} 个计划、${summary.playLogCount} 条熏听记录与全部播放进度"
                     }
                     .onFailure { err ->
-                        _toastMessage.value = "恢复失败：${err.message ?: "请检查存储权限"}"
+                        _toastMessage.value = "恢复失败：${friendlyBackupError(err, defaultMessage = "请检查存储权限后重试")}"
                     }
             } finally {
                 _restoreBusy.value = false
@@ -1866,46 +1874,98 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _backupBusy = MutableStateFlow(false)
     val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
 
-    // 用户选中且校验通过、等待二次确认的备份；确认之前数据库零改动
-    private val _pendingBackupRestore = MutableStateFlow<BackupRestorePreview?>(null)
-    val pendingBackupRestore: StateFlow<BackupRestorePreview?> = _pendingBackupRestore.asStateFlow()
+    // 本机各备份模块数据统计（供「本地备份」「分享配置」弹层实时展示）
+    private val _localBackupModuleCounts = MutableStateFlow<LocalBackupModuleCounts?>(null)
+    val localBackupModuleCounts: StateFlow<LocalBackupModuleCounts?> = _localBackupModuleCounts.asStateFlow()
+
+    // 用户选中/拉取且校验通过、等待预览确认的模块化备份（本地恢复与网络恢复共用）
+    private val _pendingBackupRestore = MutableStateFlow<ModularBackupPreview?>(null)
+    val pendingBackupRestore: StateFlow<ModularBackupPreview?> = _pendingBackupRestore.asStateFlow()
+
+    private val _remoteBackupLoading = MutableStateFlow(false)
+    val remoteBackupLoading: StateFlow<Boolean> = _remoteBackupLoading.asStateFlow()
+
+    private val _remoteBackupError = MutableStateFlow<String?>(null)
+    val remoteBackupError: StateFlow<String?> = _remoteBackupError.asStateFlow()
 
     @Volatile
     private var pendingBackupRestoreRaw: String? = null
 
+    @Volatile
+    private var pendingBackupRestoreSourceType: BackupSourceType = BackupSourceType.LOCAL_FILE
+
+    @Volatile
+    private var pendingBackupRestoreSourceLabel: String = ""
+
     fun defaultBackupFileName(): String = BackupTransferPolicy.defaultBackupFileName()
 
-    /** 导出脱敏备份并写入用户通过系统文件选择器选定的位置 */
+    fun defaultShareFileName(): String = BackupTransferPolicy.defaultShareFileName()
+
+    fun clearRemoteBackupError() {
+        _remoteBackupError.value = null
+    }
+
+    /** 刷新本机各备份模块条目数量 */
+    fun refreshLocalBackupModuleCounts() {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { app.backupManager.inspectLocalModuleCounts() }
+                .onSuccess { _localBackupModuleCounts.value = it }
+        }
+    }
+
+    /** 导出脱敏备份并写入用户通过系统文件选择器选定的位置（默认兼容旧全量入口） */
     fun saveBackupTo(uri: Uri) {
+        saveModularBackupTo(
+            uri = uri,
+            options = BackupExportOptions.forLocal(
+                modules = BackupModule.DEFAULT_LOCAL_MODULES,
+                includeCredentials = false
+            )
+        )
+    }
+
+    /** 按勾选模块与凭据开关导出本地备份，通过 SAF 写入用户选定位置 */
+    fun saveModularBackupTo(uri: Uri, options: BackupExportOptions) {
         if (_backupBusy.value) return
         _backupBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val text = app.backupManager.exportPortableJson()
+                val text = app.backupManager.exportModularJson(options)
                 app.contentResolver.openOutputStream(uri, "wt")?.bufferedWriter(Charsets.UTF_8)?.use { it.write(text) }
                     ?: error("无法写入所选位置")
-                _toastMessage.value = "备份已保存"
+                val tip = if (BackupModule.CREDENTIALS in options.modules) {
+                    "备份已保存（含网盘与远控密码，请妥善保管）"
+                } else {
+                    "备份已保存（已自动隐去密码）"
+                }
+                _toastMessage.value = tip
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                _toastMessage.value = "导出失败：${e.message ?: "未知错误"}"
+                _toastMessage.value = "保存失败：${friendlyBackupError(e, defaultMessage = "请更换保存位置后重试")}"
             } finally {
                 _backupBusy.value = false
             }
         }
     }
 
-    /** 导出脱敏备份到缓存目录，供 FileProvider 拉起系统分享面板 */
-    suspend fun exportBackupFileToCache(): File = withContext(Dispatchers.IO) {
+    /** 导出强制脱敏的分享配置 JSON 到缓存目录，供 FileProvider 拉起系统分享面板 */
+    suspend fun exportShareBackupFileToCache(
+        options: BackupExportOptions = BackupExportOptions.forShare(BackupModule.DEFAULT_SHARE_MODULES)
+    ): File = withContext(Dispatchers.IO) {
         _backupBusy.value = true
         try {
-            val text = app.backupManager.exportPortableJson()
+            // 二次收敛为 SHARE profile，任何情况下都不允许分享带凭据文件
+            val safeOptions = BackupExportOptions.forShare(options.modules)
+            val text = app.backupManager.exportModularJson(safeOptions)
             val dir = File(app.cacheDir, "backups").apply { if (!exists()) mkdirs() }
-            val file = File(dir, defaultBackupFileName())
+            val file = File(dir, defaultShareFileName())
             file.writeText(text, Charsets.UTF_8)
             runCatching {
                 val oldBackups = dir.listFiles { f ->
-                    f.isFile && f.name.startsWith("xunting-backup-") && f.name.endsWith(".json")
+                    f.isFile &&
+                        (f.name.startsWith("xunting-backup-") || f.name.startsWith("xunting-share-")) &&
+                        f.name.endsWith(".json")
                 }?.sortedByDescending { it.lastModified() } ?: emptyList()
                 oldBackups.drop(5).forEach { it.delete() }
             }
@@ -1915,57 +1975,154 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    /** 读取用户选中的文件并完整校验：通过则进入二次确认，失败则提示具体原因且数据库零改动 */
+    /** 读取用户选中的本地备份文件并完整校验：通过则进入统一预览弹层，失败则提示具体原因且数据库零改动 */
     fun parseBackupFrom(uri: Uri) {
         if (_backupBusy.value) return
         _backupBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val raw = readBackupText(uri)
-                val preview = BackupRestorePreview.from(app.backupManager.parseAndValidateForManualRestore(raw))
+                val label = resolveDocumentDisplayName(uri).ifBlank { "本地备份文件" }
+                val (_, preview) = app.backupManager.previewForManualRestore(
+                    rawJson = raw,
+                    sourceType = BackupSourceType.LOCAL_FILE,
+                    sourceLabel = label
+                )
                 pendingBackupRestoreRaw = raw
+                pendingBackupRestoreSourceType = BackupSourceType.LOCAL_FILE
+                pendingBackupRestoreSourceLabel = label
                 _pendingBackupRestore.value = preview
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: IllegalArgumentException) {
-                _toastMessage.value = "无法导入：${e.message}"
+                _toastMessage.value = "无法导入：${friendlyBackupError(e)}"
             } catch (e: Exception) {
-                _toastMessage.value = "读取备份文件失败：${e.message ?: "未知错误"}"
+                _toastMessage.value = "读取文件失败，请重试"
             } finally {
                 _backupBusy.value = false
             }
         }
     }
 
-    /** 二次确认后执行：事务覆盖恢复 → 同步自动备份状态 → 重排单链闹钟 → 刷新快照并向 Web 端广播 */
-    fun confirmBackupRestore() {
+    /** 从 http/https 链接获取备份并校验：成功通过回调关闭输入弹层并进入统一预览弹层 */
+    fun fetchRemoteBackupFrom(rawUrl: String, onSuccess: () -> Unit = {}) {
+        if (_remoteBackupLoading.value || _backupBusy.value) return
+        _remoteBackupError.value = null
+        _remoteBackupLoading.value = true
+        _backupBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val normalizedUrl = BackupRemoteFetcher.validateAndNormalizeUrl(rawUrl)
+                val fetcher = BackupRemoteFetcher(BackupRemoteFetcher.defaultClient(app.webDavClient.okHttpClient))
+                val raw = fetcher.fetchJson(normalizedUrl)
+                val (_, preview) = app.backupManager.previewForManualRestore(
+                    rawJson = raw,
+                    sourceType = BackupSourceType.REMOTE_URL,
+                    sourceLabel = normalizedUrl
+                )
+                pendingBackupRestoreRaw = raw
+                pendingBackupRestoreSourceType = BackupSourceType.REMOTE_URL
+                pendingBackupRestoreSourceLabel = normalizedUrl
+                _pendingBackupRestore.value = preview
+                withContext(Dispatchers.Main.immediate) { onSuccess() }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (e: IllegalArgumentException) {
+                _remoteBackupError.value = friendlyBackupError(e)
+            } catch (e: Exception) {
+                _remoteBackupError.value = friendlyBackupError(e, defaultMessage = "获取失败，请检查网络后重试")
+            } finally {
+                _remoteBackupLoading.value = false
+                _backupBusy.value = false
+            }
+        }
+    }
+
+    /** 将底层解析与校验异常转为自然简短的大白话，不向用户暴露 JSON/Schema/版本/表名等术语 */
+    private fun friendlyBackupError(
+        err: Throwable,
+        defaultMessage: String = "文件无法识别，请确认是拾级伴听的备份文件"
+    ): String {
+        val msg = err.message.orEmpty().trim()
+        val hasChinese = msg.any { it in '\u4E00'..'\u9FFF' }
+        return when {
+            msg.isEmpty() -> defaultMessage
+            msg.contains("备份文件为空") -> "备份文件为空，请重新选择"
+            msg.contains("超过 5MB") -> msg
+            msg.contains("备份文件过大") -> "文件过大，请确认是拾级伴听的备份文件"
+            msg.contains("更新版本") -> "请先更新拾级伴听后再导入此备份"
+            msg.contains("过旧") -> "这份备份过于陈旧，请在原设备重新导出后再试"
+            msg.contains("没有可恢复") -> "这份备份里没有可恢复的内容"
+            msg.contains("无法写入所选位置") -> "无法写入所选位置，请更换位置后重试"
+            msg.contains("不是有效的 JSON") ||
+                msg.contains("不是本应用的备份") ||
+                msg.contains("缺少版本") ||
+                msg.contains("结构损坏") ||
+                msg.contains("JSON", ignoreCase = true) ||
+                msg.contains("Schema", ignoreCase = true) ||
+                msg.contains("模块") -> "文件无法识别，请确认是拾级伴听的备份文件"
+            !hasChinese -> defaultMessage
+            else -> msg
+        }
+    }
+
+    /** 统一确认恢复入口：按用户选定的模式（追加合并/全量覆盖）与勾选内容事务提交 */
+    fun confirmModularBackupRestore(options: BackupRestoreOptions) {
         val raw = pendingBackupRestoreRaw ?: return
         if (_backupBusy.value) return
         _backupBusy.value = true
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 app.autoBackupManager.cancelPendingAutoBackup()
-                val preview = ManualBackupRestore(
-                    validate = { app.backupManager.parseAndValidateForManualRestore(it) },
-                    apply = { app.backupManager.importPayload(it) },
-                    onRestored = {
-                        onBackupRestoredSuccess(syncAutoBackupState = true)
-                    }
-                ).restore(raw)
+                val payload = app.backupManager.parseAndValidateForManualRestore(raw)
+                val result = app.backupManager.importModularPayload(payload, options)
+                onBackupRestoredSuccess(syncAutoBackupState = true)
                 dismissPendingBackupRestore()
-                _toastMessage.value = "已恢复 ${preview.planCount} 个计划、${preview.playLogCount} 条熏听记录与全部播放进度"
+                _toastMessage.value = buildRestoreResultToast(result)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
-                _toastMessage.value = "恢复失败：${e.message ?: "未知错误"}"
+                _toastMessage.value = "恢复失败：${friendlyBackupError(e)}"
             } finally {
                 _backupBusy.value = false
             }
         }
     }
 
+    private fun buildRestoreResultToast(result: com.xunting.data.db.BackupRestoreResult): String {
+        val actionLabel = if (result.mode == BackupRestoreMode.APPEND_MERGE) "已追加合并" else "已覆盖恢复"
+        val parts = buildList {
+            if (BackupModule.PLANS in result.restoredModules) add("计划 ${result.planCount} 个")
+            if (BackupModule.SCHEDULES in result.restoredModules) add("时段 ${result.slotCount} 个")
+            if (BackupModule.PLAY_LOGS in result.restoredModules) add("账本 ${result.playLogCount} 条")
+            if (BackupModule.PREFERENCES in result.restoredModules) add("偏好设置")
+            if (BackupModule.CREDENTIALS in result.restoredModules) add("网盘与远控密码")
+        }
+        val notes = buildList {
+            if (result.renamedPlanCount > 0) add("${result.renamedPlanCount} 个重名计划已加后缀")
+            if (result.conflictedSlotCount > 0) add("${result.conflictedSlotCount} 个撞时间时段已顺延并关闭")
+            if (result.skippedDuplicateLogCount > 0) add("跳过 ${result.skippedDuplicateLogCount} 条重复账本")
+        }
+        val summary = if (parts.isEmpty()) actionLabel else "$actionLabel：${parts.joinToString("、")}"
+        return if (notes.isEmpty()) summary else "$summary（${notes.joinToString("，")}）"
+    }
+
+    private fun resolveDocumentDisplayName(uri: Uri): String = runCatching {
+        app.contentResolver.query(
+            uri,
+            arrayOf(android.provider.OpenableColumns.DISPLAY_NAME),
+            null,
+            null,
+            null
+        )?.use { cursor ->
+            if (cursor.moveToFirst()) cursor.getString(0).orEmpty() else ""
+        }.orEmpty()
+    }.getOrDefault("")
+
     fun dismissPendingBackupRestore() {
         pendingBackupRestoreRaw = null
+        pendingBackupRestoreSourceType = BackupSourceType.LOCAL_FILE
+        pendingBackupRestoreSourceLabel = ""
         _pendingBackupRestore.value = null
     }
 

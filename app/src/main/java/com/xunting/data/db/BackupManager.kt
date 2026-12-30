@@ -41,13 +41,17 @@ data class BackupPreferencesSnapshot(
 )
 
 /**
- * 备份载荷（schemaVersion = 3，对应可空步骤倍速；新增可选字段带默认值，完全兼容旧 v2/v3 备份）。
- * 仍接受 v2 备份：导入时把 v2 中表示“未覆写”的 1.0 倍速迁移为 null。
+ * 备份载荷（schemaVersion = 3，保持与历史既有断言及旧版 App 向下兼容；
+ * 新增可选字段 exportProfile / modules / credentials 均带默认值 null，解析同时支持 v2..v4）。
+ * - v2 中表示“未覆写”的 1.0 倍速迁移为 null；
+ * - v2/v3 缺失 `modules` / `credentials` / `exportProfile` 时自动按内容推导。
  */
 @Serializable
 data class XuntingBackupPayload(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val exportedAt: Long = System.currentTimeMillis(),
+    val exportProfile: String? = null,
+    val modules: List<String>? = null,
     val folders: List<FolderEntity> = emptyList(),
     val tracks: List<TrackEntity> = emptyList(),
     val plans: List<ListeningPlanEntity> = emptyList(),
@@ -58,10 +62,12 @@ data class XuntingBackupPayload(
     val cloudSources: List<CloudSourceEntity> = emptyList(),
     val playLogs: List<PlayLogEntity> = emptyList(),
     val continueDailySnapshots: List<ContinueDailySnapshotEntity> = emptyList(),
-    val preferences: BackupPreferencesSnapshot? = null
+    val preferences: BackupPreferencesSnapshot? = null,
+    val credentials: BackupCredentialsSnapshot? = null
 ) {
     companion object {
         const val CURRENT_SCHEMA_VERSION = 3
+        const val MAX_SUPPORTED_SCHEMA_VERSION = 4
         const val MIN_SUPPORTED_SCHEMA_VERSION = 2
     }
 }
@@ -449,7 +455,7 @@ object BackupMergePlanner {
         return byMode.map { (mode, mask) -> ModeWeekdayConfigEntity(mode = mode, weekdaysMask = mask) }
     }
 
-    private fun remapTrackIdsJson(rawJson: String?, trackIdMap: Map<Long, Long>): String? {
+    internal fun remapTrackIdsJson(rawJson: String?, trackIdMap: Map<Long, Long>): String? {
         if (rawJson.isNullOrBlank()) return rawJson
         val oldIds = runCatching { json.decodeFromString<List<Long>>(rawJson) }.getOrNull() ?: return rawJson
         val mapped = oldIds.map { trackIdMap[it] ?: it }
@@ -503,7 +509,7 @@ object BackupMergePlanner {
         }
     }
 
-    private fun remapCompiledUnitsJson(
+    internal fun remapCompiledUnitsJson(
         rawJson: String,
         trackIdMap: Map<Long, Long>,
         folderIdMap: Map<Long, Long>,
@@ -573,7 +579,7 @@ internal object BackupPayloadCodec {
         if (schemaVersion < XuntingBackupPayload.MIN_SUPPORTED_SCHEMA_VERSION) {
             throw IllegalArgumentException("备份版本过旧（v$schemaVersion），请先在原设备升级 App 后重新导出")
         }
-        if (schemaVersion > XuntingBackupPayload.CURRENT_SCHEMA_VERSION) {
+        if (schemaVersion > XuntingBackupPayload.MAX_SUPPORTED_SCHEMA_VERSION) {
             throw IllegalArgumentException("备份来自更新版本的 App（v$schemaVersion），请先升级本应用再导入")
         }
         val payload = runCatching { json.decodeFromString<XuntingBackupPayload>(text) }
@@ -617,6 +623,90 @@ class BackupManager(
         )
     }
 
+    /** 统计本机各备份模块当前条目数（供导出弹层实时展示） */
+    suspend fun inspectLocalModuleCounts(): LocalBackupModuleCounts {
+        val settings = prefs?.getSettings()
+        val cloudSources = db.cloudSourceDao().getAll()
+        val hasCredentials = cloudSources.any {
+            !it.username.isNullOrBlank() || !it.password.isNullOrBlank()
+        } || settings != null && (
+            settings.openListAdminPassword.isNotBlank() ||
+                settings.mqttUsername.isNotBlank() ||
+                settings.mqttPassword.isNotBlank() ||
+                settings.mqttTlsUrl.isNotBlank() ||
+                settings.mqttWssUrl.isNotBlank() ||
+                settings.remoteAesKey.isNotBlank() ||
+                settings.pin.isNotBlank() ||
+                settings.isHomeNetworkConfigured
+            )
+        return LocalBackupModuleCounts(
+            planCount = db.listeningPlanDao().getAll().size,
+            slotCount = db.scheduleSlotDao().getAll().size,
+            stepCount = db.scheduleStepDao().getAll().size,
+            playLogCount = db.playLogDao().getAll().size,
+            roleCount = settings?.childRoles?.size ?: 0,
+            hasCredentials = hasCredentials
+        )
+    }
+
+    /**
+     * 按模块化选项组装导出载荷（v4）：
+     * - 未勾选/不允许导出凭据模块时，严禁写入 credentials 与网盘账密；
+     * - 分享配置强制彻底脱敏并剔除曲目 localPath 与实时队列快照。
+     */
+    suspend fun exportModularPayload(options: BackupExportOptions): XuntingBackupPayload {
+        val full = exportPayload()
+        val includePlans = BackupModule.PLANS in options.modules
+        val includeSchedules = BackupModule.SCHEDULES in options.modules
+        val includePlayLogs = BackupModule.PLAY_LOGS in options.modules
+        val includePrefs = BackupModule.PREFERENCES in options.modules
+        val allowCredentials = options.profile == BackupExportProfile.LOCAL_WITH_CREDENTIALS &&
+            BackupModule.CREDENTIALS in options.modules
+        val needMediaMeta = includePlans || includePlayLogs
+
+        val credentials = if (allowCredentials) {
+            prefs?.exportBackupCredentialsSnapshot(full.cloudSources)
+                ?: BackupCredentialsSnapshot(cloudSourceCredentials = full.cloudSources)
+        } else {
+            null
+        }
+        val declaredModules = buildList {
+            BackupModule.NON_SENSITIVE_MODULES.forEach { if (it in options.modules) add(it.wireName) }
+            if (allowCredentials) add(BackupModule.CREDENTIALS.wireName)
+        }
+        val assembled = XuntingBackupPayload(
+            schemaVersion = XuntingBackupPayload.CURRENT_SCHEMA_VERSION,
+            exportedAt = System.currentTimeMillis(),
+            exportProfile = options.profile.name,
+            modules = declaredModules,
+            folders = if (needMediaMeta) full.folders else emptyList(),
+            tracks = if (needMediaMeta) full.tracks else emptyList(),
+            plans = if (includePlans) full.plans else emptyList(),
+            slots = if (includeSchedules) full.slots else emptyList(),
+            steps = if (includeSchedules) full.steps else emptyList(),
+            weekdayConfigs = if (includeSchedules) full.weekdayConfigs else emptyList(),
+            strategyStates = if (includePlans) full.strategyStates else emptyList(),
+            cloudSources = if (needMediaMeta || allowCredentials) full.cloudSources else emptyList(),
+            playLogs = if (includePlayLogs) full.playLogs else emptyList(),
+            continueDailySnapshots = if (includePlans) full.continueDailySnapshots else emptyList(),
+            preferences = if (includePrefs) full.preferences else null,
+            credentials = credentials
+        )
+        return PortableBackupSanitizer.sanitize(assembled, options.profile)
+    }
+
+    /** 按模块化选项序列化 JSON；非凭据导出模式强制执行凭据泄露兜底自检 */
+    suspend fun exportModularJson(options: BackupExportOptions): String {
+        val rawFull = exportPayload()
+        val sanitizedPayload = exportModularPayload(options)
+        val text = json.encodeToString(sanitizedPayload)
+        if (options.profile != BackupExportProfile.LOCAL_WITH_CREDENTIALS) {
+            val leaks = PortableBackupSanitizer.findCredentialLeaks(text, collectCredentialValues(rawFull))
+            check(leaks.isEmpty()) { "备份内容校验未通过（${leaks.joinToString("、")}），已取消导出" }
+        }
+        return text
+    }
+
     /**
      * 统一导出编码入口：按指定 [profile] 脱敏后序列化，再做一次凭据泄露兜底自检；
      * 未通过则抛出异常，绝不把含凭据的内容写入外置共享目录或交给调用方。
@@ -626,8 +716,10 @@ class BackupManager(
         profile: BackupExportProfile = BackupExportProfile.PORTABLE
     ): String {
         val text = json.encodeToString(PortableBackupSanitizer.sanitize(payload, profile))
-        val leaks = PortableBackupSanitizer.findCredentialLeaks(text, collectCredentialValues(payload))
-        check(leaks.isEmpty()) { "备份内容校验未通过（${leaks.joinToString("、")}），已取消导出" }
+        if (profile != BackupExportProfile.LOCAL_WITH_CREDENTIALS) {
+            val leaks = PortableBackupSanitizer.findCredentialLeaks(text, collectCredentialValues(payload))
+            check(leaks.isEmpty()) { "备份内容校验未通过（${leaks.joinToString("、")}），已取消导出" }
+        }
         return text
     }
 
@@ -635,7 +727,7 @@ class BackupManager(
     suspend fun exportJson(profile: BackupExportProfile = BackupExportProfile.LOCAL_AUTO): String =
         encodePayload(exportPayload(), profile)
 
-    /** 统一导入校验入口：底层共用 [BackupPayloadCodec.parse]，兼容 v2/v3 及老版本未脱敏备份 */
+    /** 统一导入校验入口：底层共用 [BackupPayloadCodec.parse]，兼容 v2/v3/v4 及老版本未脱敏备份 */
     fun parseAndValidate(rawJson: String, strict: Boolean): XuntingBackupPayload {
         val (root, payload) = BackupPayloadCodec.parse(rawJson)
         if (strict) {
@@ -654,6 +746,16 @@ class BackupManager(
     fun parseAndValidateForManualRestore(rawJson: String): XuntingBackupPayload =
         parseAndValidate(rawJson, strict = true)
 
+    /** 解析校验并生成模块化恢复预览（本地恢复与网络恢复共用） */
+    fun previewForManualRestore(
+        rawJson: String,
+        sourceType: BackupSourceType,
+        sourceLabel: String
+    ): Pair<XuntingBackupPayload, ModularBackupPreview> {
+        val payload = parseAndValidateForManualRestore(rawJson)
+        return payload to ModularBackupPreview.from(payload, sourceType, sourceLabel)
+    }
+
     private suspend fun collectCredentialValues(payload: XuntingBackupPayload): Map<String, String> {
         val settings = prefs?.getSettings()
         return buildMap {
@@ -665,7 +767,224 @@ class BackupManager(
             settings?.mqttPassword?.takeIf { it.isNotBlank() }?.let { put("MQTT 密码", it) }
             settings?.openListAdminPassword?.takeIf { it.isNotBlank() }?.let { put("OpenList 管理员口令", it) }
             settings?.remoteAesKey?.takeIf { it.isNotBlank() }?.let { put("远程控制 AES 密钥", it) }
+            settings?.homeWifiSsid?.takeIf { it.isNotBlank() }?.let { put("居家 Wi-Fi", it) }
+            settings?.homeWifiBssid?.takeIf { it.isNotBlank() }?.let { put("居家 BSSID", it) }
+            settings?.homeGatewayIp?.takeIf { it.isNotBlank() }?.let { put("居家网关 IP", it) }
+            settings?.homeSubnetPrefix?.takeIf { it.isNotBlank() }?.let { put("居家子网", it) }
         }
+    }
+
+    /**
+     * 模块化双模式恢复入口（事务级原子提交）：
+     * - [BackupRestoreMode.APPEND_MERGE]：严格按顺序入库并重映射所有外键，重名/撞时间自动兜底，不覆盖本机星期配置与凭据；
+     * - [BackupRestoreMode.OVERWRITE]：仅清空并替换勾选模块；未包含/未勾选凭据模块时，100% 保护本机网盘账密、远控参数与居家网络。
+     */
+    suspend fun importModularPayload(
+        payload: XuntingBackupPayload,
+        options: BackupRestoreOptions
+    ): BackupRestoreResult {
+        val preview = ModularBackupPreview.from(payload, BackupSourceType.LOCAL_FILE, "")
+        BackupSelectionPolicy.validateRestoreSelection(preview, options.mode, options.selectedModules)
+
+        val selected = options.selectedModules
+        val importPrefs = BackupModule.PREFERENCES in selected
+        val importCredentials = BackupModule.CREDENTIALS in selected
+        val extractedCreds = if (importCredentials) BackupModuleDetector.extractCredentials(payload) else null
+
+        if (options.mode == BackupRestoreMode.APPEND_MERGE) {
+            val result = db.withTransaction {
+                BackupAppendMerger.executeAppend(
+                    backup = payload,
+                    selectedModules = selected,
+                    store = roomAppendStore()
+                )
+            }
+            if (importPrefs && payload.preferences != null) {
+                prefs?.applyBackupPreferencesModular(payload.preferences, BackupRestoreMode.APPEND_MERGE)
+            }
+            if (importCredentials && extractedCreds != null) {
+                prefs?.applyBackupCredentialsSnapshot(extractedCreds)
+            }
+            return BackupRestoreResult(
+                mode = BackupRestoreMode.APPEND_MERGE,
+                restoredModules = selected,
+                planCount = result.planCount,
+                slotCount = result.slotCount,
+                stepCount = result.stepCount,
+                playLogCount = result.playLogCount,
+                renamedPlanCount = result.renamedPlanCount,
+                conflictedSlotCount = result.conflictedSlotCount,
+                skippedDuplicateLogCount = result.skippedDuplicateLogCount
+            )
+        }
+
+        // OVERWRITE 模式：仅覆盖所选模块，且严格保护未被勾选的敏感凭据
+        val importPlans = BackupModule.PLANS in selected
+        val importSchedules = BackupModule.SCHEDULES in selected
+        val importPlayLogs = BackupModule.PLAY_LOGS in selected
+        val safeBackup = if (importCredentials) {
+            payload
+        } else {
+            PortableBackupSanitizer.sanitize(payload, BackupExportProfile.LOCAL_SANITIZED)
+        }
+        var restoredPrefs: BackupPreferencesSnapshot? = null
+        var planCount = 0
+        var slotCount = 0
+        var stepCount = 0
+        var playLogCount = 0
+
+        db.withTransaction {
+            val existing = ExistingLibraryState(
+                folders = db.folderDao().getAllFolders(),
+                tracks = db.trackDao().getAllTracks(),
+                cloudSources = db.cloudSourceDao().getAll()
+            )
+            val mergePlan = BackupMergePlanner.planMerge(backup = safeBackup, existing = existing)
+            restoredPrefs = mergePlan.preferences
+
+            // 未勾选凭据模块时，严禁覆写或清空本机网盘源已有账密
+            if (importPlans || importSchedules || importPlayLogs) {
+                if (importCredentials && extractedCreds != null) {
+                    val credMerged = mergeCloudCredentials(existing.cloudSources, extractedCreds.cloudSourceCredentials)
+                    db.cloudSourceDao().deleteAll()
+                    if (credMerged.isNotEmpty()) db.cloudSourceDao().insertAll(credMerged)
+                } else if (mergePlan.cloudSources.isNotEmpty()) {
+                    // 仅补齐本机缺少的非敏感源骨架，已有源保持原样不动
+                    val existingKeys = existing.cloudSources.mapTo(mutableSetOf()) {
+                        it.type.trim().uppercase() to it.baseUrl.trimEnd('/').lowercase()
+                    }
+                    val missingSources = mergePlan.cloudSources.filter {
+                        (it.type.trim().uppercase() to it.baseUrl.trimEnd('/').lowercase()) !in existingKeys
+                    }.map { it.copy(username = null, password = null) }
+                    missingSources.forEach { db.cloudSourceDao().insert(it) }
+                }
+            } else if (importCredentials && extractedCreds != null) {
+                val credMerged = mergeCloudCredentials(existing.cloudSources, extractedCreds.cloudSourceCredentials)
+                db.cloudSourceDao().deleteAll()
+                if (credMerged.isNotEmpty()) db.cloudSourceDao().insertAll(credMerged)
+            }
+
+            if (importPlans || importPlayLogs) {
+                db.trackDao().deleteAll()
+                db.folderDao().deleteAll()
+                if (mergePlan.folders.isNotEmpty()) db.folderDao().insertAll(mergePlan.folders)
+                if (mergePlan.tracks.isNotEmpty()) db.trackDao().insertAll(mergePlan.tracks)
+            }
+
+            if (importPlans) {
+                db.continueDailySnapshotDao().deleteAll()
+                db.strategyStateDao().deleteAll()
+                db.listeningPlanDao().deleteAll()
+                if (mergePlan.plans.isNotEmpty()) db.listeningPlanDao().insertAll(mergePlan.plans)
+                if (mergePlan.strategyStates.isNotEmpty()) db.strategyStateDao().insertAll(mergePlan.strategyStates)
+                planCount = mergePlan.plans.size
+            }
+
+            if (importSchedules) {
+                db.scheduleStepDao().deleteAll()
+                db.scheduleSlotDao().deleteAll()
+                db.modeWeekdayConfigDao().deleteAll()
+                if (mergePlan.slots.isNotEmpty()) db.scheduleSlotDao().insertAll(mergePlan.slots)
+                if (mergePlan.weekdayConfigs.isNotEmpty()) db.modeWeekdayConfigDao().insertIgnore(mergePlan.weekdayConfigs)
+                val validPlanIds = if (importPlans) {
+                    mergePlan.plans.mapTo(mutableSetOf()) { it.id }
+                } else {
+                    db.listeningPlanDao().getAll().mapTo(mutableSetOf()) { it.id }
+                }
+                val validSteps = mergePlan.steps.filter { it.planId in validPlanIds }
+                if (validSteps.isNotEmpty()) db.scheduleStepDao().insertAll(validSteps)
+                slotCount = mergePlan.slots.size
+                stepCount = validSteps.size
+            }
+
+            // 当日接力快照必须在步骤入库后重建（保证与计划和步骤 ID 一致）
+            if (importPlans && mergePlan.continueDailySnapshots.isNotEmpty()) {
+                db.continueDailySnapshotDao().insertAll(mergePlan.continueDailySnapshots)
+            }
+
+            if (importPlayLogs) {
+                db.playLogDao().deleteAll()
+                val existingSlotIds = db.scheduleSlotDao().getAll().mapTo(mutableSetOf()) { it.id }
+                val safeLogs = mergePlan.playLogs.map { log ->
+                    log.copy(scheduleId = log.scheduleId?.takeIf { it in existingSlotIds })
+                }
+                if (safeLogs.isNotEmpty()) db.playLogDao().insertAll(safeLogs)
+                playLogCount = safeLogs.size
+            }
+        }
+
+        if (importSchedules) {
+            db.modeWeekdayConfigDao().insertIgnore(
+                com.xunting.domain.schedule.ScheduleModeResolver.missingDefaults(db.modeWeekdayConfigDao().getAll())
+            )
+        }
+        if (importPrefs) {
+            restoredPrefs?.let { prefs?.applyBackupPreferencesModular(it, BackupRestoreMode.OVERWRITE) }
+        }
+        if (importCredentials && extractedCreds != null) {
+            prefs?.applyBackupCredentialsSnapshot(extractedCreds)
+        }
+        return BackupRestoreResult(
+            mode = BackupRestoreMode.OVERWRITE,
+            restoredModules = selected,
+            planCount = planCount,
+            slotCount = slotCount,
+            stepCount = stepCount,
+            playLogCount = playLogCount
+        )
+    }
+
+    /** 合并网盘源凭据：仅用导入的非空账密更新同源记录或新增缺失源，不清空本机已有凭据 */
+    private fun mergeCloudCredentials(
+        existing: List<CloudSourceEntity>,
+        incoming: List<CloudSourceEntity>
+    ): List<CloudSourceEntity> {
+        val merged = existing.toMutableList()
+        var nextId = (merged.maxOfOrNull { it.id } ?: 0L) + 1L
+        for (src in incoming) {
+            val idx = merged.indexOfFirst {
+                it.type.equals(src.type, ignoreCase = true) &&
+                    it.baseUrl.trimEnd('/').equals(src.baseUrl.trimEnd('/'), ignoreCase = true)
+            }
+            if (idx >= 0) {
+                val cur = merged[idx]
+                merged[idx] = cur.copy(
+                    name = src.name.ifBlank { cur.name },
+                    username = src.username?.takeIf { it.isNotBlank() } ?: cur.username,
+                    password = src.password?.takeIf { it.isNotBlank() } ?: cur.password,
+                    enabled = src.enabled
+                )
+            } else {
+                val assignedId = if (src.id > 0L && merged.none { it.id == src.id }) src.id else nextId++
+                if (assignedId >= nextId) nextId = assignedId + 1L
+                merged.add(src.copy(id = assignedId))
+            }
+        }
+        return merged
+    }
+
+    /** 生产 Room DAO 版追加合并存储适配器（必须在 db.withTransaction 内调用） */
+    private fun roomAppendStore(): BackupAppendStore = object : BackupAppendStore {
+        override suspend fun getAllCloudSources() = db.cloudSourceDao().getAll()
+        override suspend fun getAllFolders() = db.folderDao().getAllFolders()
+        override suspend fun getAllTracks() = db.trackDao().getAllTracks()
+        override suspend fun getAllPlans() = db.listeningPlanDao().getAll()
+        override suspend fun getAllSlots() = db.scheduleSlotDao().getAll()
+        override suspend fun getAllPlayLogs() = db.playLogDao().getAll()
+
+        override suspend fun insertCloudSource(entity: CloudSourceEntity) = db.cloudSourceDao().insert(entity)
+        override suspend fun updateCloudSource(entity: CloudSourceEntity) = db.cloudSourceDao().update(entity)
+        override suspend fun insertFolder(entity: FolderEntity) = db.folderDao().insert(entity)
+        override suspend fun insertTrack(entity: TrackEntity) = db.trackDao().insert(entity)
+        override suspend fun insertPlan(entity: ListeningPlanEntity) = db.listeningPlanDao().insert(entity)
+        override suspend fun upsertStrategyState(entity: StrategyStateEntity) = db.strategyStateDao().upsert(entity)
+        override suspend fun insertIgnoreWeekdayConfigs(rows: List<ModeWeekdayConfigEntity>) =
+            db.modeWeekdayConfigDao().insertIgnore(rows)
+        override suspend fun insertSlot(entity: ScheduleSlotEntity) = db.scheduleSlotDao().insert(entity)
+        override suspend fun insertStep(entity: ScheduleStepEntity) = db.scheduleStepDao().insert(entity)
+        override suspend fun upsertContinueSnapshot(entity: ContinueDailySnapshotEntity) =
+            db.continueDailySnapshotDao().upsert(entity)
+        override suspend fun insertPlayLog(entity: PlayLogEntity) = db.playLogDao().insert(entity)
     }
 
     /**

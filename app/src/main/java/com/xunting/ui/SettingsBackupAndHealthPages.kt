@@ -14,41 +14,53 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import com.xunting.data.db.BackupExportOptions
+import com.xunting.data.db.BackupModule
 import com.xunting.permissions.PermissionChecklistPolicy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
-
-private fun formatBackupTime(epochMs: Long): String =
-    SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.getDefault()).format(Date(epochMs))
 
 /**
- * 系统设置 → 数据备份与恢复（L2，1:1 对齐 hearth-app-flagship.html）。
+ * 系统设置 → 数据备份与恢复（2×2 入口：本地备份 / 分享配置 + 本地恢复 / 网络恢复）。
  */
 @Composable
 internal fun BackupRestoreSection(viewModel: MainViewModel) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val busy by viewModel.backupBusy.collectAsState()
+    val moduleCounts by viewModel.localBackupModuleCounts.collectAsState()
     val pendingRestore by viewModel.pendingBackupRestore.collectAsState()
+    val remoteLoading by viewModel.remoteBackupLoading.collectAsState()
+    val remoteError by viewModel.remoteBackupError.collectAsState()
+
+    var showLocalBackupSheet by remember { mutableStateOf(false) }
+    var showShareConfigSheet by remember { mutableStateOf(false) }
+    var showRemoteUrlSheet by remember { mutableStateOf(false) }
+    var pendingLocalExportOptions by remember { mutableStateOf<BackupExportOptions?>(null) }
 
     val saveBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument(BackupTransferPolicy.CREATE_DOCUMENT_MIME_TYPE)
     ) { uri ->
-        if (uri != null) viewModel.saveBackupTo(uri)
+        val options = pendingLocalExportOptions
+        pendingLocalExportOptions = null
+        if (uri != null) {
+            if (options != null) {
+                viewModel.saveModularBackupTo(uri, options)
+            } else {
+                viewModel.saveBackupTo(uri)
+            }
+        }
     }
     val pickBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -56,33 +68,100 @@ internal fun BackupRestoreSection(viewModel: MainViewModel) {
         if (uri != null) viewModel.parseBackupFrom(uri)
     }
 
+    SettingsGroupLabel("备份与分享")
     SettingsGroupCard {
         SettingsListRow(
             icon = HearthIcons.Download,
             iconTone = SettingsBadgeTone.Accent,
-            title = "另存到本地（推荐）",
-            desc = "导出脱敏 JSON 备份文件到本地存储",
+            title = "本地备份",
+            desc = "保存数据到手机，默认不含密码",
             enabled = !busy,
-            onClick = { saveBackupLauncher.launch(viewModel.defaultBackupFileName()) }
+            onClick = {
+                viewModel.refreshLocalBackupModuleCounts()
+                showLocalBackupSheet = true
+            }
         )
         SettingsDivider(start = 58.dp)
         SettingsListRow(
             icon = HearthIcons.Share,
             iconTone = SettingsBadgeTone.Neutral,
-            title = "分享给微信 / 其他应用",
-            desc = "发送到文件传输助手或网盘留存",
+            title = "分享配置",
+            desc = "自动隐去密码，放心分享给好友",
             enabled = !busy,
             onClick = {
+                viewModel.refreshLocalBackupModuleCounts()
+                showShareConfigSheet = true
+            }
+        )
+    }
+
+    SettingsGroupLabel("恢复配置")
+    SettingsGroupCard {
+        SettingsListRow(
+            icon = HearthIcons.Restore,
+            iconTone = SettingsBadgeTone.Amber,
+            title = "本地恢复",
+            desc = "从手机文件导入，可追加或覆盖",
+            enabled = !busy,
+            onClick = { pickBackupLauncher.launch(arrayOf("*/*")) }
+        )
+        SettingsDivider(start = 58.dp)
+        SettingsListRow(
+            icon = HearthIcons.Cloud,
+            iconTone = SettingsBadgeTone.Accent,
+            title = "网络恢复",
+            desc = "填配置链接导入，可追加或覆盖",
+            enabled = !busy,
+            onClick = {
+                viewModel.clearRemoteBackupError()
+                showRemoteUrlSheet = true
+            }
+        )
+    }
+
+    if (busy) {
+        HearthNoticeBanner(
+            text = "正在处理备份，请稍候…",
+            tone = HearthChipTone.AccentSoft,
+            icon = HearthIcons.Refresh
+        )
+    }
+
+    SettingsCalmNote(
+        text = "恢复前均可先预览并自选内容，默认保留本机网盘与远控密码。"
+    )
+
+    if (showLocalBackupSheet) {
+        LocalBackupSheet(
+            counts = moduleCounts,
+            busy = busy,
+            onDismiss = { showLocalBackupSheet = false },
+            onSave = { options ->
+                showLocalBackupSheet = false
+                pendingLocalExportOptions = options
+                saveBackupLauncher.launch(viewModel.defaultBackupFileName())
+            }
+        )
+    }
+
+    if (showShareConfigSheet) {
+        ShareConfigSheet(
+            counts = moduleCounts,
+            busy = busy,
+            onDismiss = { showShareConfigSheet = false },
+            onShare = { options ->
+                showShareConfigSheet = false
+                val safeOptions = BackupExportOptions.forShare(options.modules)
                 scope.launch {
-                    val file = runCatching { viewModel.exportBackupFileToCache() }
-                        .getOrElse { err ->
-                            viewModel.showToast("分享备份失败：${err.message ?: "未知错误"}")
+                    val file = runCatching { viewModel.exportShareBackupFileToCache(safeOptions) }
+                        .getOrElse {
+                            viewModel.showToast("分享配置失败，请稍后重试")
                             return@launch
                         }
                     withContext(Dispatchers.Main.immediate) {
                         val activity = context.findForegroundActivity()
                         if (!BackupShareIntentFactory.isUsableForegroundActivity(activity)) {
-                            viewModel.showToast("分享备份失败：请返回设置页重试")
+                            viewModel.showToast("分享配置失败：请返回设置页重试")
                             return@withContext
                         }
                         runCatching {
@@ -93,76 +172,39 @@ internal fun BackupRestoreSection(viewModel: MainViewModel) {
                                 file
                             )
                             host.startActivity(BackupShareIntentFactory.createChooser(host, uri, file.name))
-                        }.onFailure { err ->
-                            viewModel.showToast("分享备份失败：${err.message ?: "未知错误"}")
+                        }.onFailure {
+                            viewModel.showToast("分享配置失败，请稍后重试")
                         }
                     }
                 }
             }
         )
-        SettingsDivider(start = 58.dp)
-        SettingsListRow(
-            icon = HearthIcons.Restore,
-            iconTone = SettingsBadgeTone.Amber,
-            title = "从备份文件恢复",
-            desc = "校验并预览摘要，二次确认后才覆盖",
-            enabled = !busy,
-            onClick = { pickBackupLauncher.launch(arrayOf("*/*")) }
-        )
     }
 
-    if (busy) {
-        HearthNoticeBanner(
-            text = "正在处理备份文件，请稍候…",
-            tone = HearthChipTone.AccentSoft,
-            icon = HearthIcons.Refresh
+    if (showRemoteUrlSheet) {
+        RemoteBackupUrlSheet(
+            loading = remoteLoading,
+            errorMessage = remoteError,
+            onClearError = viewModel::clearRemoteBackupError,
+            onDismiss = {
+                showRemoteUrlSheet = false
+                viewModel.clearRemoteBackupError()
+            },
+            onFetch = { url ->
+                viewModel.fetchRemoteBackupFrom(url) {
+                    showRemoteUrlSheet = false
+                }
+            }
         )
     }
-
-    SettingsCalmNote(
-        text = "备份含排课、进度、角色与账本记录；不含网盘 Cookie、MQTT 密码与加密密钥。"
-    )
 
     pendingRestore?.let { preview ->
-        val colors = MaterialTheme.colorScheme
-        val restoreEnabled = !busy
-        HearthDialog(
-            title = "确认覆盖恢复备份？",
-            onDismissRequest = { if (restoreEnabled) viewModel.dismissPendingBackupRestore() },
-            confirmLabel = if (busy) "恢复中…" else "继续恢复",
-            dismissLabel = "取消",
-            confirmVariant = HearthButtonVariant.Danger,
-            confirmEnabled = restoreEnabled,
-            onConfirm = viewModel::confirmBackupRestore
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                Text(
-                    text = "备份时间：${formatBackupTime(preview.exportedAtMs)}",
-                    fontSize = 13.5.sp,
-                    color = colors.onSurface,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
-                )
-                Text(
-                    text = "计划 ${preview.planCount} 个 · 时间槽 ${preview.slotCount} 个 · 角色 ${preview.roleCount} 个 · 账本 ${preview.playLogCount} 条",
-                    fontSize = 12.5.sp,
-                    color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
-                )
-                Text(
-                    text = "音频目录 ${preview.folderCount} 个 · 曲目 ${preview.trackCount} 首",
-                    fontSize = 12.5.sp,
-                    color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum")
-                )
-                Text(
-                    text = "覆盖后不可撤销。",
-                    fontSize = 12.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.error,
-                    modifier = Modifier.padding(top = 4.dp)
-                )
-            }
-        }
+        BackupRestorePreviewSheet(
+            preview = preview,
+            busy = busy,
+            onDismiss = viewModel::dismissPendingBackupRestore,
+            onConfirm = viewModel::confirmModularBackupRestore
+        )
     }
 }
 

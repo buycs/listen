@@ -78,6 +78,16 @@ object BackupTransferPolicy {
         return "xunting-backup-${formatter.format(Date(nowMs))}.json"
     }
 
+    fun defaultShareFileName(
+        nowMs: Long = System.currentTimeMillis(),
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): String {
+        val formatter = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).apply {
+            this.timeZone = timeZone
+        }
+        return "xunting-share-${formatter.format(Date(nowMs))}.json"
+    }
+
     fun buildShareSpec(uriString: String, fileName: String): BackupShareSpec {
         val cleanName = fileName.trim().ifBlank { FALLBACK_FILE_NAME }
         return BackupShareSpec(

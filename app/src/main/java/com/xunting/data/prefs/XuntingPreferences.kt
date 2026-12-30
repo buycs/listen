@@ -938,6 +938,134 @@ class XuntingPreferences private constructor(
         }
     }
 
+    /**
+     * 按模块化恢复口径应用非敏感偏好：
+     * - 任何情况下都绝不触碰 `homeWifi*`、MQTT、AES、PIN、OpenList 密码或 `deviceId`；
+     * - [OVERWRITE]：覆盖非敏感播控参数、多孩角色、排课状态与队列快照；
+     * - [APPEND_MERGE]：覆盖非敏感播控参数，对多孩角色执行增量合并（绝不删除本机已有角色），
+     *   且保留本机当前队列快照与暂停状态。
+     */
+    suspend fun applyBackupPreferencesModular(
+        snapshot: com.xunting.data.db.BackupPreferencesSnapshot,
+        mode: com.xunting.data.db.BackupRestoreMode
+    ) {
+        dataStore.edit { prefs ->
+            prefs[Keys.DAILY_TARGET_MINUTES] = sanitizeDailyTargetMinutes(snapshot.dailyTargetMinutes)
+            prefs[Keys.CUSTOM_MODE_NAME] = normalizeCustomModeName(snapshot.customModeName)
+            prefs[Keys.SPEAKER_DEFAULT_VOL] = snapshot.speakerDefaultVolPercent.coerceIn(0, 100)
+            prefs[Keys.SCHEDULE_HEADSET_VOL] = snapshot.scheduleHeadsetVolPercent.coerceIn(0, 100)
+            prefs[Keys.HEADSET_MAX_VOL] = snapshot.headsetMaxVolPercent.coerceIn(10, 85)
+            prefs[Keys.LOUDNESS_NORM] = snapshot.loudnessNormEnabled
+            prefs[Keys.SOFT_STOP_MAX_OVERTIME_MIN] = snapshot.softStopMaxOvertimeMin.coerceIn(0, 30)
+
+            val incomingRoles = ChildRolePolicy.parseRolesJson(snapshot.childRolesJson)
+            if (mode == com.xunting.data.db.BackupRestoreMode.OVERWRITE) {
+                prefs[Keys.CHILD_ROLES_JSON] = ChildRolePolicy.encodeRolesJson(incomingRoles)
+                if (!snapshot.playbackQueueSnapshotJson.isNullOrBlank()) {
+                    prefs[Keys.PLAYBACK_QUEUE_SNAPSHOT] = snapshot.playbackQueueSnapshotJson
+                }
+                prefs[Keys.SCHEDULE_PAUSED] = snapshot.schedulePaused
+                if (snapshot.schedulePaused && snapshot.schedulePausedUntilEpochSec > 0L) {
+                    prefs[Keys.SCHEDULE_PAUSED_UNTIL] = snapshot.schedulePausedUntilEpochSec
+                } else {
+                    prefs.remove(Keys.SCHEDULE_PAUSED_UNTIL)
+                }
+                if (!snapshot.scheduleLastFiredAt.isNullOrBlank()) {
+                    prefs[Keys.SCHEDULE_LAST_FIRED] = snapshot.scheduleLastFiredAt
+                } else {
+                    prefs.remove(Keys.SCHEDULE_LAST_FIRED)
+                }
+                prefs[Keys.SCHEDULE_LONG_HOLIDAY] = snapshot.scheduleLongHoliday
+                prefs[Keys.GLOBAL_PAUSED_UNTIL] = snapshot.globalPausedUntilEpochSec
+            } else {
+                // 追加合并：按 id 或名称去重增量合入角色，绝不删除本机已有角色
+                val existingRoles = ChildRolePolicy.parseRolesJson(prefs[Keys.CHILD_ROLES_JSON])
+                val merged = existingRoles.toMutableList()
+                val existingIds = existingRoles.mapTo(mutableSetOf()) { it.id }
+                val existingNames = existingRoles.mapTo(mutableSetOf()) { it.name.trim() }
+                incomingRoles.forEach { role ->
+                    val cleanName = role.name.trim()
+                    if (role.id !in existingIds && cleanName !in existingNames) {
+                        merged.add(role)
+                        existingIds.add(role.id)
+                        existingNames.add(cleanName)
+                    }
+                }
+                prefs[Keys.CHILD_ROLES_JSON] = ChildRolePolicy.encodeRolesJson(merged)
+            }
+        }
+    }
+
+    /**
+     * 导出敏感凭据与居家网络快照（仅在用户于「本地备份」显式开启开关并确认后调用）。
+     * 绝不导出本机唯一 `deviceId`。
+     */
+    suspend fun exportBackupCredentialsSnapshot(
+        cloudSources: List<com.xunting.data.db.CloudSourceEntity>
+    ): com.xunting.data.db.BackupCredentialsSnapshot {
+        val prefs = dataStore.data.first()
+        val savedTls = prefs[Keys.MQTT_TLS_URL] ?: ""
+        val savedWss = prefs[Keys.MQTT_WSS_URL] ?: ""
+        val resolvedMode = resolveMqttMode(prefs[Keys.MQTT_MODE], savedTls, savedWss)
+        return com.xunting.data.db.BackupCredentialsSnapshot(
+            cloudSourceCredentials = cloudSources,
+            openListAdminPassword = prefs[Keys.OPENLIST_ADMIN_PASSWORD] ?: "",
+            remoteEnabled = prefs[Keys.REMOTE_ENABLED],
+            mqttMode = resolvedMode,
+            mqttTlsUrl = savedTls,
+            mqttWssUrl = savedWss,
+            mqttUsername = prefs[Keys.MQTT_USERNAME] ?: "",
+            mqttPassword = prefs[Keys.MQTT_PASSWORD] ?: "",
+            remoteAesKey = prefs[Keys.REMOTE_AES_KEY] ?: "",
+            pin = prefs[Keys.PIN] ?: "",
+            publicWebBaseUrl = prefs[Keys.PUBLIC_WEB_BASE_URL] ?: "",
+            localWebEnabled = prefs[Keys.LOCAL_WEB_ENABLED],
+            homeWifiSsid = prefs[Keys.HOME_WIFI_SSID] ?: "",
+            homeWifiBssid = prefs[Keys.HOME_WIFI_BSSID] ?: "",
+            homeGatewayIp = prefs[Keys.HOME_GATEWAY_IP] ?: "",
+            homeSubnetPrefix = prefs[Keys.HOME_SUBNET_PREFIX] ?: ""
+        )
+    }
+
+    /**
+     * 回填敏感凭据与居家网络指纹：仅写入非空 / 非 null 字段，绝不用空值清空本机已有配置，也绝不改写 `deviceId`。
+     */
+    suspend fun applyBackupCredentialsSnapshot(snapshot: com.xunting.data.db.BackupCredentialsSnapshot) {
+        dataStore.edit { prefs ->
+            if (snapshot.openListAdminPassword.isNotBlank()) {
+                prefs[Keys.OPENLIST_ADMIN_PASSWORD] = snapshot.openListAdminPassword.trim()
+            }
+            snapshot.remoteEnabled?.let { prefs[Keys.REMOTE_ENABLED] = it }
+            if (snapshot.mqttMode == MqttNodePool.MODE_POOL || snapshot.mqttMode == MqttNodePool.MODE_PRIVATE) {
+                prefs[Keys.MQTT_MODE] = snapshot.mqttMode
+            }
+            if (snapshot.mqttTlsUrl.isNotBlank()) prefs[Keys.MQTT_TLS_URL] = snapshot.mqttTlsUrl.trim()
+            if (snapshot.mqttWssUrl.isNotBlank()) prefs[Keys.MQTT_WSS_URL] = snapshot.mqttWssUrl.trim()
+            if (snapshot.mqttUsername.isNotBlank()) prefs[Keys.MQTT_USERNAME] = snapshot.mqttUsername.trim()
+            if (snapshot.mqttPassword.isNotBlank()) prefs[Keys.MQTT_PASSWORD] = snapshot.mqttPassword
+            if (snapshot.remoteAesKey.isNotBlank() &&
+                com.xunting.remote.AesGcmCrypto.isValidKeyBase64(snapshot.remoteAesKey)
+            ) {
+                prefs[Keys.REMOTE_AES_KEY] = snapshot.remoteAesKey.trim()
+            }
+            if (snapshot.pin.isNotBlank()) prefs[Keys.PIN] = snapshot.pin.trim()
+            val cleanPublicUrl = normalizePublicWebBaseUrl(snapshot.publicWebBaseUrl)
+            if (cleanPublicUrl.isNotBlank()) {
+                prefs[Keys.PUBLIC_WEB_BASE_URL] = migrateLegacyPublicWebBaseUrl(cleanPublicUrl)
+            }
+            snapshot.localWebEnabled?.let { prefs[Keys.LOCAL_WEB_ENABLED] = it }
+
+            val cleanSsid = com.xunting.remote.DeviceEnvironmentPolicy.sanitizeSsid(snapshot.homeWifiSsid)
+            val cleanBssid = com.xunting.remote.DeviceEnvironmentPolicy.sanitizeBssid(snapshot.homeWifiBssid)
+            val cleanGateway = com.xunting.remote.DeviceEnvironmentPolicy.sanitizeGateway(snapshot.homeGatewayIp)
+            val cleanSubnet = com.xunting.remote.DeviceEnvironmentPolicy.normalizeSubnetPrefix(snapshot.homeSubnetPrefix)
+            if (cleanSsid.isNotBlank()) prefs[Keys.HOME_WIFI_SSID] = cleanSsid
+            if (cleanBssid.isNotBlank()) prefs[Keys.HOME_WIFI_BSSID] = cleanBssid
+            if (cleanGateway.isNotBlank()) prefs[Keys.HOME_GATEWAY_IP] = cleanGateway
+            if (cleanSubnet.isNotBlank()) prefs[Keys.HOME_SUBNET_PREFIX] = cleanSubnet
+        }
+    }
+
     suspend fun saveEmqxConfig(
         tlsUrl: String,
         wssUrl: String,
