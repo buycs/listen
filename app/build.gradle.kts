@@ -48,8 +48,8 @@ android {
         applicationId = "com.xunting"
         minSdk = 26
         targetSdk = 34
-        versionCode = 14
-        versionName = "1.0.10"
+        versionCode = 15
+        versionName = "1.0.11"
 
         // BuildConfig.ENABLE_SPONSOR_ENTRY：关于页右侧「支持项目」按钮是否渲染（关闭时「检查更新」铺满整行）
         buildConfigField("boolean", "ENABLE_SPONSOR_ENTRY", enableSponsorEntry.toString())
