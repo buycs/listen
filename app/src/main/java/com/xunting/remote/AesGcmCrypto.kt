@@ -11,7 +11,7 @@ import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * 跨端 AES-256-GCM 传输信封（与 web-console/js/crypto.js 字节级完全互通）
+ * 跨端 AES-256-GCM 传输信封（与局域网内置控制台 assets/web/js/crypto.js 字节级完全互通）
  */
 @Serializable
 data class EncryptedEnvelope(

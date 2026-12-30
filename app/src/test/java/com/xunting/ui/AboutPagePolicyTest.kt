@@ -31,11 +31,11 @@ class AboutPagePolicyTest {
 
     @Test
     fun `single-line subtitle is slogan followed by version and license without build number`() {
-        assertEquals("循声而行 拾级而上", AboutPagePolicy.SLOGAN)
+        assertEquals("循声而行，拾级而上", AboutPagePolicy.SLOGAN)
         assertEquals(" · v1.0.9 · AGPL-3.0", AboutPagePolicy.subtitleSuffix("1.0.9"))
         assertEquals(" · v2.1.0 · AGPL-3.0", AboutPagePolicy.subtitleSuffix("2.1.0"))
         val whole = AboutPagePolicy.SLOGAN + AboutPagePolicy.subtitleSuffix("1.0.9")
-        assertEquals("循声而行 拾级而上 · v1.0.9 · AGPL-3.0", whole)
+        assertEquals("循声而行，拾级而上 · v1.0.9 · AGPL-3.0", whole)
         assertFalse(whole.contains("("))
     }
 
@@ -73,7 +73,7 @@ class AboutPagePolicyTest {
 
         val openList = AboutPagePolicy.coreComponents[0]
         assertEquals("OpenList", openList.name)
-        assertEquals("v4.2.10", openList.version)
+        assertEquals("v4.2.10 (7c26f10)", openList.version)
         assertEquals("AGPL-3.0", openList.license)
         assertEquals("https://github.com/OpenListTeam/OpenList", openList.sourceUrl)
 
@@ -109,6 +109,15 @@ class AboutPagePolicyTest {
             AboutPagePolicy.NOTICES_FILE_URL
         )
         assertEquals("完整依赖清单见源码仓库 THIRD_PARTY_NOTICES", AboutPagePolicy.NOTICES_FILE_LINK_TEXT)
+    }
+
+    @Test
+    fun `notices intro states openlist 16kb rebuild and content neutrality disclaimer`() {
+        assertTrue(AboutPagePolicy.NOTICES_INTRO.contains("7c26f10"))
+        assertTrue(AboutPagePolicy.NOTICES_INTRO.contains("16 KB"))
+        assertTrue(AboutPagePolicy.CONTENT_NEUTRALITY_DISCLAIMER.isNotBlank())
+        assertFalse(AboutPagePolicy.hasRawMarkdown(AboutPagePolicy.CONTENT_NEUTRALITY_TITLE))
+        assertFalse(AboutPagePolicy.hasRawMarkdown(AboutPagePolicy.CONTENT_NEUTRALITY_DISCLAIMER))
     }
 
     @Test

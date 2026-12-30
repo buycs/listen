@@ -42,7 +42,7 @@ class SlidingWindowHardeningTest {
     ) = ListeningPlanEntity(
         id = id,
         name = "滑窗加固测试",
-        sourceUri = "english/raz",
+        sourceUri = "english/level_a",
         playMode = PlaybackMode.SLIDING_WINDOW,
         windowSize = windowSize,
         stepSize = stepSize,
@@ -70,7 +70,7 @@ class SlidingWindowHardeningTest {
         trackId = trackId,
         folderId = 1L,
         title = "T$trackId",
-        folderName = "english/raz",
+        folderName = "english/level_a",
         source = "LOCAL",
         localPath = "/sdcard/ep$trackId.mp3",
         remotePath = null,
@@ -318,7 +318,7 @@ class SlidingWindowHardeningTest {
         val dto = ListeningPlanDto(
             id = 1L,
             name = "测试",
-            sourceUri = "english/raz",
+            sourceUri = "english/level_a",
             playMode = PlaybackMode.SLIDING_WINDOW,
             cursorIndex = 4,
             trackIndexInWindow = 2,

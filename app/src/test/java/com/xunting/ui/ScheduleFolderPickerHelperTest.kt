@@ -51,14 +51,14 @@ class ScheduleFolderPickerHelperTest {
     @Test
     fun `本地面包屑与返回上级支持多级并防止环路`() {
         val root = folder(1, null, "英语")
-        val child = folder(2, 1, "牛津树")
+        val child = folder(2, 1, "英语启蒙")
         val grand = folder(3, 2, "三级")
         val byId = listOf(root, child, grand).associateBy { it.id }
 
         assertEquals("全部目录", localFolderBreadcrumb(byId, null))
         assertEquals("全部目录", localFolderBreadcrumb(byId, 999L))
         assertEquals("英语", localFolderBreadcrumb(byId, 1L))
-        assertEquals("英语 / 牛津树 / 三级", localFolderBreadcrumb(byId, 3L))
+        assertEquals("英语 / 英语启蒙 / 三级", localFolderBreadcrumb(byId, 3L))
         assertEquals(2L, localFolderParentId(byId, 3L))
         assertEquals(1L, localFolderParentId(byId, 2L))
         assertNull(localFolderParentId(byId, 1L))
@@ -110,13 +110,13 @@ class ScheduleFolderPickerHelperTest {
         assertEquals("/", cloudParentPath("/"))
         assertEquals("/", cloudParentPath("/英语"))
         assertEquals("/", cloudParentPath("/英语/"))
-        assertEquals("/英语", cloudParentPath("/英语/牛津树"))
-        assertEquals("/英语", cloudParentPath("/英语/牛津树/"))
-        assertEquals("/英语/牛津树", cloudParentPath("/英语/牛津树/L1"))
+        assertEquals("/英语", cloudParentPath("/英语/英语启蒙"))
+        assertEquals("/英语", cloudParentPath("/英语/英语启蒙/"))
+        assertEquals("/英语/英语启蒙", cloudParentPath("/英语/英语启蒙/L1"))
 
         assertEquals("网盘目录", cloudDirDisplayName("/"))
         assertEquals("网盘目录", cloudDirDisplayName("   "))
-        assertEquals("L1", cloudDirDisplayName("/英语/牛津树/L1/"))
+        assertEquals("L1", cloudDirDisplayName("/英语/英语启蒙/L1/"))
 
         // 仅加载中或报错时禁用，空子目录允许直接选择
         assertFalse(isCloudPickEnabled(loading = true, error = null))

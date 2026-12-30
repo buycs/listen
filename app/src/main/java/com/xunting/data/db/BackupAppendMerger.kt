@@ -188,7 +188,9 @@ object BackupAppendMerger {
         backup: XuntingBackupPayload,
         selectedModules: Set<BackupModule>,
         store: BackupAppendStore,
-        localFileExists: (String) -> Boolean = { path -> File(path).exists() }
+        localFileExists: (String) -> Boolean = { path -> File(path).exists() },
+        sourceType: BackupSourceType = BackupSourceType.LOCAL_FILE,
+        rootDir: File? = null
     ): BackupAppendExecutionResult {
         if (selectedModules.isEmpty()) {
             throw IllegalArgumentException("请至少选择一个要恢复的数据模块")
@@ -319,13 +321,24 @@ object BackupAppendMerger {
                     trackIdMap[oldTrack.id] = matchedId
                 } else {
                     val oldLocal = oldTrack.localPath?.takeIf { it.isNotBlank() }
-                    val localExists = oldLocal != null && localFileExists(oldLocal)
+                    val stripAll = BackupLocalPathGuard.shouldStripAllLocalPaths(sourceType, backup.exportProfile)
+                    val resolvedLocal = when {
+                        oldLocal == null || stripAll -> null
+                        rootDir != null -> BackupLocalPathGuard.sanitizeImportedLocalPath(
+                            rawPath = oldLocal,
+                            sourceType = sourceType,
+                            exportProfile = backup.exportProfile,
+                            rootDir = rootDir,
+                            fileExists = { f -> localFileExists(f.path) }
+                        )
+                        else -> oldLocal.takeIf { localFileExists(it) }
+                    }
                     val toInsert = oldTrack.copy(
                         id = 0L,
                         folderId = mappedFolderId,
                         source = trackSource,
-                        localPath = if (localExists) oldLocal else null,
-                        isCached = if (localExists) 1 else 0
+                        localPath = resolvedLocal,
+                        isCached = if (resolvedLocal != null) 1 else 0
                     )
                     val newId = store.insertTrack(toInsert)
                     val persisted = toInsert.copy(id = newId)

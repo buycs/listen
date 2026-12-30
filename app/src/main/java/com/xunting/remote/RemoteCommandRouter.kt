@@ -380,6 +380,8 @@ class RemoteCommandRouter(
     private val cacheLruEvictor: CacheLruEvictor? = null,
     private val onStateMutated: (pushSchedules: Boolean) -> Unit
 ) {
+    private val pinRateLimiter = PinRateLimiter()
+
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -395,13 +397,24 @@ class RemoteCommandRouter(
 
     suspend fun handle(req: RemoteCommandRequest): RemoteCommandResponse {
         val settings = prefs.getSettings()
-        if (settings.pin.isNotBlank() && req.pin != settings.pin) {
-            return RemoteCommandResponse(
-                reqId = req.reqId,
-                ok = false,
-                action = req.action,
-                error = "PIN_INVALID"
-            )
+        when (val verdict = pinRateLimiter.verifyPin(settings.pin, req.pin, allowBlankExpected = true)) {
+            PinVerifyResult.Allowed -> Unit
+            is PinVerifyResult.RateLimited -> {
+                return RemoteCommandResponse(
+                    reqId = req.reqId,
+                    ok = false,
+                    action = req.action,
+                    error = PinRateLimiter.lockedMessage(verdict.remainingSec)
+                )
+            }
+            is PinVerifyResult.Invalid -> {
+                return RemoteCommandResponse(
+                    reqId = req.reqId,
+                    ok = false,
+                    action = req.action,
+                    error = "PIN_INVALID"
+                )
+            }
         }
 
         val p = req.payload

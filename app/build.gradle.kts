@@ -133,7 +133,7 @@ android {
 
     packaging {
         jniLibs {
-            // 配合 AndroidManifest extractNativeLibs="true"，确保 Android 11/12 安装时解压 libopenlist.so 并赋予可执行权限
+            // 配合 AndroidManifest extractNativeLibs="true"，确保 Android 11+ 及 Android 15/16（16 KB 内存页）安装时解压 libopenlist.so 并赋予可执行权限
             useLegacyPackaging = true
             // 保护 Go 编译的 libopenlist.so 不被 AGP 误 strip
             keepDebugSymbols += "**/libopenlist.so"
@@ -154,7 +154,7 @@ ksp {
     arg("room.generateKotlin", "true")
 }
 
-// src/main/assets/web 为独立自包含的开源局域网控制台静态资源（冻结于 v242 基础版），不再跨目录同步闭源公网 Web 仓。
+// src/main/assets/web 为独立自包含的开源局域网控制台静态资源（冻结于 v242 基础版），无外部目录构建同步依赖。
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")

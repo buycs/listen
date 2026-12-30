@@ -23,8 +23,8 @@ class SchedulePlanEditorHelperTest {
         modeParamsJson: String? = null
     ) = ListeningPlanEntity(
         id = 7L,
-        name = "牛津树三级",
-        sourceUri = "english/oxford-3",
+        name = "英语启蒙三阶",
+        sourceUri = "english/level-3",
         playMode = playMode,
         windowSize = 4,
         stepSize = 1,
@@ -36,7 +36,7 @@ class SchedulePlanEditorHelperTest {
 
     @Test
     fun `动态标题在有名称时拼接计划前缀，空白时兜底计划设置`() {
-        assertEquals("计划 · 牛津树三级", planEditorSheetTitle("牛津树三级"))
+        assertEquals("计划 · 英语启蒙三阶", planEditorSheetTitle("英语启蒙三阶"))
         assertEquals("计划 · 睡前故事", planEditorSheetTitle("  睡前故事  "))
         assertEquals("计划设置", planEditorSheetTitle(""))
         assertEquals("计划设置", planEditorSheetTitle("   "))
@@ -106,7 +106,7 @@ class SchedulePlanEditorHelperTest {
             ebbinghausReviewRepeat = "1",
             ebbinghausNewRepeat = "1"
         )
-        assertEquals("牛津树三级", resumed.name)
+        assertEquals("英语启蒙三阶", resumed.name)
         assertEquals(PlaybackMode.SEQ_RESUME, resumed.playMode)
         // 顺序模式编辑保存不改写原有真实 cursorIndex（plan.cursorIndex = 2）
         assertEquals(2, resumed.cursorIndex)

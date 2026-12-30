@@ -253,7 +253,7 @@ internal fun KeepAliveSection(
         )
         SettingsDivider(start = 15.dp)
         SettingsListRow(
-            title = "脱敏诊断报告",
+            title = "安全诊断报告",
             desc = "排错反馈专用，不含密码与曲名",
             onClick = onOpenDiagnostics
         )
@@ -272,7 +272,7 @@ internal fun KeepAliveDiagnosticsSubPage(
     val scope = rememberCoroutineScope()
 
     SettingsCalmNote(
-        text = "已自动脱敏：不含网盘 Cookie、MQTT 密码、PIN、密钥、Wi-Fi 名称与真实音频文件名。"
+        text = "已自动隐藏隐私信息：不含网盘 Cookie、远控密码、PIN、密钥、Wi-Fi 名称与真实音频文件名。"
     )
 
     SettingsGroupCard {
@@ -306,7 +306,7 @@ internal fun KeepAliveDiagnosticsSubPage(
                             return@launch
                         }
                     clipboard.setText(AnnotatedString(report))
-                    viewModel.showToast("已复制脱敏诊断报告")
+                    viewModel.showToast("已复制安全诊断报告")
                 }
             },
             variant = HearthButtonVariant.Secondary,

@@ -36,7 +36,7 @@ object AboutPagePolicy {
     const val MAIL_APP_MISSING_NOTICE: String = "未找到邮件应用，已复制邮箱地址"
 
     /** 顶部单行副标前半句（口号），后半段由 subtitleSuffix 接续 */
-    const val SLOGAN: String = "循声而行 拾级而上"
+    const val SLOGAN: String = "循声而行，拾级而上"
 
     const val UPDATE_IDLE_LABEL: String = "检查更新"
     const val UPDATE_CHECKING_LABEL: String = "正在检查…"
@@ -47,7 +47,9 @@ object AboutPagePolicy {
     const val UPDATE_LATER_LABEL: String = "稍后再说"
     const val UPDATE_EMPTY_NOTES_TEXT: String = "包含若干体验优化与问题修复"
 
-    const val NOTICES_INTRO: String = "拾级伴听基于 AGPL-3.0 协议开源。以下内置第三方组件均为未修改的上游构建，点击可查看对应源码。"
+    const val NOTICES_INTRO: String = "拾级伴听基于 AGPL-3.0 协议开源。内置 Jellyfin FFmpeg 为未修改上游构建；arm64-v8a 版 OpenList 基于上游 v4.2.10（7c26f10）源码按 16 KB 内存页兼容参数自行交叉编译，点击下方卡片可查看对应上游源码。"
+    const val CONTENT_NEUTRALITY_TITLE: String = "内容中立与网盘免责声明"
+    const val CONTENT_NEUTRALITY_DISCLAIMER: String = "本应用为纯本地与个人音频播放工具，不内置、不提供、不传播任何音频内容；可选网盘挂载仅用于访问用户自有合法网盘账号，请自行遵守版权法规及对应网盘服务条款。"
     const val FRAMEWORK_SECTION_TITLE: String = "主要开源框架 · Apache-2.0"
     const val NOTICES_FILE_LINK_TEXT: String = "完整依赖清单见源码仓库 THIRD_PARTY_NOTICES"
 
@@ -58,7 +60,7 @@ object AboutPagePolicy {
     val coreComponents: List<AboutNoticeComponent> = listOf(
         AboutNoticeComponent(
             name = "OpenList",
-            version = "v4.2.10",
+            version = "v4.2.10 (7c26f10)",
             license = "AGPL-3.0",
             purpose = "网盘挂载服务",
             sourceUrl = "https://github.com/OpenListTeam/OpenList"
@@ -133,6 +135,8 @@ object AboutPagePolicy {
     /** 声明弹层会渲染到界面的全部文案（供单测兜底校验） */
     fun noticeDisplayTexts(): List<String> = buildList {
         add(NOTICES_INTRO)
+        add(CONTENT_NEUTRALITY_TITLE)
+        add(CONTENT_NEUTRALITY_DISCLAIMER)
         add(FRAMEWORK_SECTION_TITLE)
         add(NOTICES_FILE_LINK_TEXT)
         coreComponents.forEach { component ->

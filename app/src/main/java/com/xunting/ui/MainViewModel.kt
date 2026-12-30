@@ -2075,7 +2075,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 app.autoBackupManager.cancelPendingAutoBackup()
                 val payload = app.backupManager.parseAndValidateForManualRestore(raw)
-                val result = app.backupManager.importModularPayload(payload, options)
+                val result = app.backupManager.importModularPayload(
+                    payload,
+                    options.copy(sourceType = pendingBackupRestoreSourceType)
+                )
                 onBackupRestoredSuccess(syncAutoBackupState = true)
                 dismissPendingBackupRestore()
                 _toastMessage.value = buildRestoreResultToast(result)

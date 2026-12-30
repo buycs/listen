@@ -7,22 +7,27 @@ GPLv3 与 AGPLv3 依 AGPLv3 第 13 条互相兼容，Apache-2.0 与 GPLv3/AGPLv3
 
 ## 强传染性（Copyleft）许可证组件与对应源码
 
-以下组件采用 GPL-3.0 / AGPL-3.0 许可证，与本项目整体 AGPL-3.0 协议兼容。公开发行包若包含未修改的对应二进制，
-其对应源码可从上游官方仓库及对应版本 tag 获取，本项目未对二进制做任何修改：
+以下组件采用 GPL-3.0 / AGPL-3.0 许可证，与本项目整体 AGPL-3.0 协议兼容。公开发行包若包含对应二进制，
+其对应源码可从上游官方仓库及对应版本 tag / commit 获取，本项目未对上游源码做任何修改：
 
 | 组件 | 版本 | 许可证 | 上游官方源码仓库 | 打包方式 |
 | --- | --- | --- | --- | --- |
-| Jellyfin Media3 FFmpeg Decoder（`org.jellyfin.media3:media3-ffmpeg-decoder`，内含 `libffmpegJNI.so`） | 1.5.0+1 | **GPL-3.0** | <https://github.com/jellyfin/jellyfin-androidx-media>（对应版本 tag / release：`1.5.0+1`） | Gradle 依赖，提供音频软件解码扩展（内置 FLAC、ALAC、AAC、MP3、AC-3/E-AC-3、DTS、MLP/TrueHD 等解码器） |
-| OpenList（`libopenlist.so`，OpenListTeam/OpenList） | v4.2.10（按 ABI 分包内置） | **AGPL-3.0** | <https://github.com/OpenListTeam/OpenList>（Releases 对应版本 tag） | 可选内置可执行文件：`arm64-v8a` 与 `armeabi-v7a` 分包各自内置对应架构的上游未修改二进制；不放置该二进制时应用仍可纯本地曲库运行或连接外部 OpenList；该文件已在 `.gitignore` 中排除 |
+| Jellyfin Media3 FFmpeg Decoder（`org.jellyfin.media3:media3-ffmpeg-decoder`，内含 `libffmpegJNI.so`） | 1.5.0+1 | **GPL-3.0** | <https://github.com/jellyfin/jellyfin-androidx-media>（对应版本 tag / release：`1.5.0+1`） | Gradle 依赖，未修改的上游构建，提供音频软件解码扩展（内置 FLAC、ALAC、AAC、MP3、AC-3/E-AC-3、DTS、MLP/TrueHD 等解码器，不含 non-free 编解码器） |
+| OpenList（`libopenlist.so`，OpenListTeam/OpenList） | v4.2.10（commit `7c26f10`，按 ABI 分包内置） | **AGPL-3.0** | <https://github.com/OpenListTeam/OpenList>（tag `v4.2.10` / commit `7c26f10`） | 可选内置可执行文件：`arm64-v8a` 为基于上游未修改源码按 Android 15/16 16 KB 内存页自行交叉编译的产物，`armeabi-v7a` 为对应 32 位 Android 构建产物；不放置该二进制时应用仍可纯本地曲库运行或连接外部 OpenList；该文件已在 `.gitignore` 中排除 |
 
-合规说明：
+合规与复现说明：
 
 - **Jellyfin Media3 FFmpeg Decoder**：公开发行包中 `libffmpegJNI.so` 为未修改的上游构建产物，对应源码可从上游仓库
   <https://github.com/jellyfin/jellyfin-androidx-media> 的对应版本 tag（`1.5.0+1`）及其构建脚本引用的 FFmpeg 源码获取；
   GPL-3.0 许可证全文见 <https://www.gnu.org/licenses/gpl-3.0.html>。
-- **OpenList**：公开发行包中 `libopenlist.so` 为未修改的上游 release 二进制（`arm64-v8a` 与 `armeabi-v7a` 两个分包各自内置对应架构，版本均为 v4.2.10），对应源码可从
-  <https://github.com/OpenListTeam/OpenList> 的对应版本 tag 获取；AGPL-3.0 许可证全文见
-  <https://www.gnu.org/licenses/agpl-3.0.html>。
+- **OpenList（`libopenlist.so`，含 16 KB 内存页复现参数）**：
+  - 对应上游精确版本：**tag `v4.2.10` / commit `7c26f10`**（<https://github.com/OpenListTeam/OpenList>），未修改上游业务源码；
+  - **`arm64-v8a`（16 KB 内存页兼容版）**：基于上述未修改源码自行交叉编译生成，复现工具链与关键链接参数如下：
+    - 工具链：**Android NDK r28+** 与 **Go 1.27+**（CGO 启用，目标 `GOOS=android GOARCH=arm64`）；
+    - 链接参数：`-Wl,-z,max-page-size=16384 -Wl,-z,common-page-size=16384`；
+    - 内嵌前端：打包同版本（`v4.2.10`）OpenList 官方前端 `dist` 静态资源；
+  - **`armeabi-v7a`**：基于同一上游版本 `v4.2.10`（commit `7c26f10`）对应 32 位 Android 构建或交叉编译产物，重命名为 `libopenlist.so`；
+  - AGPL-3.0 许可证全文见 <https://www.gnu.org/licenses/agpl-3.0.html>。
 - **ABI 分包说明**：Release 产物按 CPU 架构分包为 `arm64-v8a` 与 `armeabi-v7a` 两个独立 APK（64 位设备选 `arm64-v8a`，老旧 32 位设备选 `armeabi-v7a`），每个包仅包含对应架构的 `libffmpegJNI.so` 与 `libopenlist.so`。
 - 本项目的完整对应源码即本仓库（<https://github.com/buycs/listen>）；依据 AGPL-3.0 第 13 条，通过网络提供本应用服务时同样向用户提供对应源码的获取方式。
 
@@ -44,22 +49,32 @@ GPLv3 与 AGPLv3 依 AGPLv3 第 13 条互相兼容，Apache-2.0 与 GPLv3/AGPLv3
 | HiveMQ MQTT Client | 1.3.3 | MQTT 远程通道 | Apache-2.0 | HiveMQ |
 | Ktor Server Core / CIO | 2.3.12 | 局域网直连 HTTP / SSE 服务 | Apache-2.0 | JetBrains |
 | ZXing Core | 3.5.3 | 配对二维码生成 | Apache-2.0 | ZXing 项目 |
-| OpenList（`libopenlist.so`） | 外部二进制 | 可选内嵌网盘挂载服务 | AGPL-3.0 | OpenListTeam（源码见上） |
+| OpenList（`libopenlist.so`） | v4.2.10 (`7c26f10`) | 可选内嵌网盘挂载服务 | AGPL-3.0 | OpenListTeam（源码见上） |
 | JUnit | 4.13.2 | 单元测试（仅测试期） | EPL-1.0 | JUnit 团队 |
 | kotlinx-coroutines-test | 1.9.0 | 协程单元测试（仅测试期） | Apache-2.0 | JetBrains |
 
-## Web 控制台内置前端库（零构建 PWA）
+## 局域网内置控制页前端库（`app/src/main/assets/web/`，零构建 PWA）
 
-| 组件 | 用途 | 许可证 | 归属 |
-| --- | --- | --- | --- |
-| Alpine.js（`js/vendor/alpine.min.js`） | 轻量响应式 UI 状态机 | MIT | Alpine.js 贡献者（Caleb Porzio） |
-| MQTT.js（`js/vendor/mqtt.min.js`） | 浏览器端 MQTT 客户端 | MIT | MQTT.js 贡献者 |
-| jsQR（`js/vendor/jsQR.js`） | 离线二维码识别 | Apache-2.0 | jsQR 贡献者 |
+| 组件 | 版本 | 用途 | 许可证 | 归属 |
+| --- | --- | --- | --- | --- |
+| Alpine.js（`js/vendor/alpine.min.js`） | 3.14.8 | 轻量响应式 UI 状态机 | MIT | Copyright (c) Caleb Porzio and contributors |
+| MQTT.js（`js/vendor/mqtt.min.js`） | 5.10.3 | 浏览器端 MQTT 客户端 | MIT | Copyright (c) MQTT.js contributors |
+| jsQR（`js/vendor/jsQR.js`） | 1.4.0（上游 `cozmo/jsQR`） | 离线二维码识别 | Apache-2.0 | Copyright (c) Cosmo Wolfe |
+
+### MIT 许可证附注（适用于 Alpine.js 3.14.8 与 MQTT.js 5.10.3）
+
+> Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+>
+> The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+>
+> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+（注：随 APK 冻结分发的 `app/src/main/assets/web/js/vendor/alpine.min.js` 压缩文件本体不含头部注释，完整版权与 MIT 许可声明通过本文件随包分发保留。）
 
 ## 外部公共服务（非随包分发）
 
 - **EMQX 公共 MQTT 节点**（`broker-cn.emqx.io` / `broker.emqx.io`）：由 EMQX 提供的免费公共测试服务，仅供个人家用轻量远控，不提供 SLA 可用性保证；可随时在应用「系统设置 → 远程控制 → 远程高级设置」切换为自建 MQTT 节点。
-- **默认公网控制页**（`https://listen.xtbox.top`）：静态页面入口，仅为默认便捷地址，不承诺永久可用。
+- **官方公网遥控托管入口**（`https://listen.xtbox.top`）：独立闭源运维的免费静态托管服务入口，非强制依赖；本应用可纯本地或居家局域网独立使用，不承诺永久可用。
 
 ## 许可证全文参考
 

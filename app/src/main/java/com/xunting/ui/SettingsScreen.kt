@@ -81,7 +81,7 @@ private enum class SettingsRoute(
     PLAYBACK_BLUETOOTH("居家蓝牙联动", parent = PLAYBACK),
     REMOTE_ADVANCED("远程高级设置", parent = REMOTE),
     STORAGE_OPENLIST("OpenList 与 WebDAV", parent = STORAGE),
-    KEEP_ALIVE_DIAGNOSTICS("脱敏诊断报告", parent = KEEP_ALIVE)
+    KEEP_ALIVE_DIAGNOSTICS("安全诊断报告", parent = KEEP_ALIVE)
 }
 
 /**
@@ -415,7 +415,7 @@ private fun SettingsOverviewPage(
         "$nodeLabel · 局域网 8080"
     }
     val cloudSubtitle = buildCloudOverviewSubtitle(cloudMounts, cacheStats, settings.cacheLimitMb)
-    val permissionSubtitle = "$passedPermissions/${permissionItems.size} 项通过 · 脱敏诊断报告"
+    val permissionSubtitle = "$passedPermissions/${permissionItems.size} 项通过 · 安全诊断报告"
 
     Column(
         modifier = Modifier

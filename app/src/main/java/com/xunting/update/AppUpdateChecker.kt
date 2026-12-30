@@ -6,7 +6,7 @@ import kotlinx.serialization.json.Json
 import java.net.URLEncoder
 
 /**
- * 轻量化静态版本清单（对应 web-console/version.json）。
+ * 轻量化静态版本清单（对应远端静态 version.json）。
  */
 @Serializable
 data class VersionManifest(

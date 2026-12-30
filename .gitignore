@@ -38,6 +38,7 @@ desktop.ini
 
 # 内部草稿与通用混淆映射（不入库）
 /docs/
+AGENTS.md
 spec.md
 SPEC_SCHEDULE_WINDOW.md
 *.mapping

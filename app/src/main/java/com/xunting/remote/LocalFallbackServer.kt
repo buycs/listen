@@ -208,24 +208,40 @@ class LocalFallbackServer(
         }
 
         /**
-         * 校验 PIN 后签发完整配对链接（供 POST /api/pairing 路由与 JVM 单测共用）：
-         * - PIN 缺失或不匹配时拒绝签发，返回 Pair(false, LocalPairingResponseDto(ok=false, error="PIN_INVALID"))；
-         * - 校验通过时返回包含 #cfg= 的完整 pairingUrl。
+         * 校验 PIN 并返回携带 HTTP 状态码的配对响应结果（供 POST /api/pairing 与 JVM 单测共用）：
+         * - 传入 [rateLimiter] 时自动执行连续失败限频冷却（触发后返回 429）。
          */
-        internal fun resolvePairingResponse(
+        internal fun resolvePairingOutcome(
             rawBody: String,
             settings: com.xunting.data.prefs.AppSettings,
             deviceId: String,
             aesKey: String,
-            lanUrl: String
-        ): Pair<Boolean, LocalPairingResponseDto> {
+            lanUrl: String,
+            rateLimiter: PinRateLimiter? = null
+        ): Pair<HttpStatusCode, LocalPairingResponseDto> {
             val req = runCatching {
                 protocolJson.decodeFromString<LocalPairingRequestDto>(rawBody)
             }.getOrNull()
             val expectedPin = settings.pin.trim()
             val inputPin = req?.pin?.trim().orEmpty()
-            if (expectedPin.isEmpty() || inputPin.isEmpty() || inputPin != expectedPin) {
-                return false to LocalPairingResponseDto(ok = false, error = "PIN_INVALID")
+            if (rateLimiter != null) {
+                when (val verdict = rateLimiter.verifyPin(expectedPin, inputPin, allowBlankExpected = false)) {
+                    is PinVerifyResult.RateLimited -> {
+                        return HttpStatusCode.TooManyRequests to LocalPairingResponseDto(
+                            ok = false,
+                            error = PinRateLimiter.lockedMessage(verdict.remainingSec)
+                        )
+                    }
+                    is PinVerifyResult.Invalid -> {
+                        return HttpStatusCode.Unauthorized to LocalPairingResponseDto(
+                            ok = false,
+                            error = "PIN_INVALID"
+                        )
+                    }
+                    PinVerifyResult.Allowed -> Unit
+                }
+            } else if (expectedPin.isEmpty() || inputPin.isEmpty() || inputPin != expectedPin) {
+                return HttpStatusCode.Unauthorized to LocalPairingResponseDto(ok = false, error = "PIN_INVALID")
             }
             val mode = if (settings.mqttMode == MqttNodePool.MODE_PRIVATE) {
                 MqttNodePool.MODE_PRIVATE
@@ -235,7 +251,7 @@ class LocalFallbackServer(
             val revision = com.xunting.data.prefs.XuntingPreferences.computePairingRevision(settings)
             val privateBroker = if (mode == MqttNodePool.MODE_PRIVATE) {
                 com.xunting.data.prefs.XuntingPreferences.validatePrivatePairing(settings)
-                    ?: return true to LocalPairingResponseDto(
+                    ?: return HttpStatusCode.OK to LocalPairingResponseDto(
                         ok = false,
                         pairingRevision = revision,
                         error = "私有模式未配置有效 WSS 地址"
@@ -253,13 +269,34 @@ class LocalFallbackServer(
                 pin = expectedPin
             )
             val pairingUrl = PairingLinkCodec.encodeToUrl(pairingPayload, remoteUrl)
-            return true to LocalPairingResponseDto(
+            return HttpStatusCode.OK to LocalPairingResponseDto(
                 ok = true,
                 pairingUrl = pairingUrl,
                 remoteUrl = remoteUrl,
                 lanUrl = lanUrl,
                 pairingRevision = revision
             )
+        }
+
+        /**
+         * 校验 PIN 后签发完整配对链接（兼容既有调用方与 JVM 单测）。
+         */
+        internal fun resolvePairingResponse(
+            rawBody: String,
+            settings: com.xunting.data.prefs.AppSettings,
+            deviceId: String,
+            aesKey: String,
+            lanUrl: String
+        ): Pair<Boolean, LocalPairingResponseDto> {
+            val (status, resp) = resolvePairingOutcome(
+                rawBody = rawBody,
+                settings = settings,
+                deviceId = deviceId,
+                aesKey = aesKey,
+                lanUrl = lanUrl,
+                rateLimiter = null
+            )
+            return (status == HttpStatusCode.OK) to resp
         }
     }
 
@@ -298,17 +335,31 @@ class LocalFallbackServer(
         call.response.header("Access-Control-Max-Age", "600")
     }
 
+    private val pinRateLimiter = PinRateLimiter()
+
     private suspend fun authorizeLocalWriteApi(call: io.ktor.server.application.ApplicationCall): Boolean {
         val settingsPin = prefs.getSettings().pin
         val providedPin = call.request.headers["X-Xunting-Pin"]
             ?: call.request.queryParameters["pin"]
-        if (LocalLanFilePolicy.isPinAuthorized(settingsPin, providedPin)) return true
-        call.respondText(
-            json.encodeToString(LocalApiErrorDto(error = "PIN_INVALID")),
-            ContentType.Application.Json,
-            HttpStatusCode.Unauthorized
-        )
-        return false
+        return when (val verdict = pinRateLimiter.verifyPin(settingsPin, providedPin, allowBlankExpected = true)) {
+            PinVerifyResult.Allowed -> true
+            is PinVerifyResult.RateLimited -> {
+                call.respondText(
+                    json.encodeToString(LocalApiErrorDto(error = PinRateLimiter.lockedMessage(verdict.remainingSec))),
+                    ContentType.Application.Json,
+                    HttpStatusCode.TooManyRequests
+                )
+                false
+            }
+            is PinVerifyResult.Invalid -> {
+                call.respondText(
+                    json.encodeToString(LocalApiErrorDto(error = "PIN_INVALID")),
+                    ContentType.Application.Json,
+                    HttpStatusCode.Unauthorized
+                )
+                false
+            }
+        }
     }
 
     private suspend fun respondLocalApiError(
@@ -397,17 +448,18 @@ class LocalFallbackServer(
                         val lanUrl = _state.value.url.ifBlank {
                             telemetryBuilder.getLocalWifiIpv4()?.let { "http://$it:$DEFAULT_PORT" }.orEmpty()
                         }
-                        val (authorized, resp) = resolvePairingResponse(
+                        val (httpStatus, resp) = resolvePairingOutcome(
                             rawBody = raw,
                             settings = settings,
                             deviceId = deviceId,
                             aesKey = aesKey,
-                            lanUrl = lanUrl
+                            lanUrl = lanUrl,
+                            rateLimiter = pinRateLimiter
                         )
                         call.respondText(
                             json.encodeToString(resp),
                             ContentType.Application.Json,
-                            if (authorized) HttpStatusCode.OK else HttpStatusCode.Unauthorized
+                            httpStatus
                         )
                     }
 

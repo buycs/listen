@@ -778,6 +778,31 @@ private fun AboutNoticesSheet(
                 color = extended.ink3
             )
             AboutFrameworkTags()
+            HearthSurfaceCard(
+                modifier = Modifier.fillMaxWidth(),
+                cornerRadius = 16.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = AboutPagePolicy.CONTENT_NEUTRALITY_TITLE,
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = AboutPagePolicy.CONTENT_NEUTRALITY_DISCLAIMER,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        color = extended.ink3
+                    )
+                }
+            }
             AboutNoticesFileLink(
                 modifier = Modifier.align(Alignment.CenterHorizontally),
                 onClick = { openExternal(AboutPagePolicy.NOTICES_FILE_URL) }

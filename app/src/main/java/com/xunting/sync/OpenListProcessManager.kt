@@ -13,12 +13,94 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import java.io.BufferedReader
 import java.io.File
 import java.io.InputStreamReader
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.TimeUnit
+
+/**
+ * OpenList 回环绑定配置守卫（纯 JVM 可测）：
+ * - OpenList 默认监听 `0.0.0.0:5244`，存在暴露管理端口到局域网的风险；
+ * - 启动子进程前强制确保 `filesDir/openlist/config.json` 中 `scheme.address` 为 `127.0.0.1`；
+ * - 既有合法配置仅改写 `scheme.address`，完整保留其余全部键值；文件缺失或损坏时原子重写为安全默认配置。
+ */
+object OpenListLoopbackConfig {
+    private const val CONFIG_FILE_NAME = "config.json"
+    private const val TEMP_SUFFIX = ".tmp"
+
+    private val json = Json {
+        prettyPrint = true
+        ignoreUnknownKeys = true
+    }
+
+    /** 判断数据目录除预写 config.json* 外是否尚无真实运行数据文件 */
+    fun isFreshDataDir(dataDir: File): Boolean {
+        if (!dataDir.exists()) return true
+        val entries = dataDir.listFiles() ?: return true
+        return entries.none { file ->
+            val name = file.name
+            name != CONFIG_FILE_NAME && name != "$CONFIG_FILE_NAME$TEMP_SUFFIX"
+        }
+    }
+
+    /** 确保 config.json 中 scheme.address 显式绑定到回环地址 */
+    fun ensureLoopbackBindConfig(
+        dataDir: File,
+        host: String = OpenListProcessManager.DEFAULT_HOST,
+        port: Int = OpenListProcessManager.DEFAULT_PORT
+    ): File {
+        dataDir.mkdirs()
+        val configFile = File(dataDir, CONFIG_FILE_NAME)
+        val existingObj = if (configFile.isFile) {
+            runCatching {
+                val raw = configFile.readText(Charsets.UTF_8).removePrefix("\uFEFF").trim()
+                if (raw.isNotEmpty()) json.parseToJsonElement(raw) as? JsonObject else null
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        val existingScheme = existingObj?.get("scheme") as? JsonObject
+        val currentAddr = (existingScheme?.get("address") as? JsonPrimitive)?.contentOrNull
+        val currentPort = (existingScheme?.get("http_port") as? JsonPrimitive)?.intOrNull
+        if (existingObj != null && currentAddr == host && currentPort != null && currentPort > 0) {
+            return configFile
+        }
+
+        val nextScheme = buildJsonObject {
+            existingScheme?.forEach { (k, v) ->
+                if (k != "address") put(k, v)
+            }
+            put("address", JsonPrimitive(host))
+            if (currentPort == null || currentPort <= 0) {
+                put("http_port", JsonPrimitive(port))
+            }
+        }
+        val nextRoot = buildJsonObject {
+            existingObj?.forEach { (k, v) ->
+                if (k != "scheme") put(k, v)
+            }
+            put("scheme", nextScheme)
+        }
+
+        val tempFile = File(dataDir, "$CONFIG_FILE_NAME$TEMP_SUFFIX")
+        tempFile.writeText(json.encodeToString(JsonObject.serializer(), nextRoot), Charsets.UTF_8)
+        if (!tempFile.renameTo(configFile)) {
+            configFile.writeText(json.encodeToString(JsonObject.serializer(), nextRoot), Charsets.UTF_8)
+            runCatching { tempFile.delete() }
+        }
+        return configFile
+    }
+}
 
 enum class OpenListPhase {
     STOPPED,
@@ -69,7 +151,7 @@ class OpenListProcessManager(
      */
     val isFreshOpenListDataDirAtLaunch: Boolean = runCatching {
         val dir = File(context.filesDir, "openlist")
-        !dir.exists() || dir.listFiles()?.isEmpty() != false
+        OpenListLoopbackConfig.isFreshDataDir(dir)
     }.getOrDefault(false)
 
     private val _state = MutableStateFlow(inspectInitialState())
@@ -396,6 +478,15 @@ class OpenListProcessManager(
     private fun launchBinaryProcess(binFile: File): Boolean {
         return try {
             val dataDir = getDataDir()
+            runCatching {
+                OpenListLoopbackConfig.ensureLoopbackBindConfig(
+                    dataDir = dataDir,
+                    host = DEFAULT_HOST,
+                    port = DEFAULT_PORT
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "写入 OpenList 回环绑定配置失败，继续尝试启动", err)
+            }
             if (!binFile.canExecute()) {
                 runCatching { binFile.setExecutable(true) }
             }

@@ -315,10 +315,10 @@ class LocalLanFileTransferTest {
         val bytes = ByteArray(12 * 1024) { 4 }
 
         val sub = runBlocking {
-            s.saveUpload("英语启蒙/红火箭", null, "lesson.mp3", "skip", bytes.size.toLong(), ByteArrayInputStream(bytes))
+            s.saveUpload("英语启蒙/分级阅读A", null, "lesson.mp3", "skip", bytes.size.toLong(), ByteArrayInputStream(bytes))
         }
-        assertEquals("英语启蒙/红火箭/lesson.mp3", sub.relativePath)
-        assertTrue(File(root, "英语启蒙/红火箭/lesson.mp3").isFile)
+        assertEquals("英语启蒙/分级阅读A/lesson.mp3", sub.relativePath)
+        assertTrue(File(root, "英语启蒙/分级阅读A/lesson.mp3").isFile)
 
         val insideDefault = runBlocking {
             s.saveUpload("手动推送", null, "inner.mp3", "skip", bytes.size.toLong(), ByteArrayInputStream(bytes))

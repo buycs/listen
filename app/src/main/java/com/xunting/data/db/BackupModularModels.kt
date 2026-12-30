@@ -203,7 +203,8 @@ data class ModularBackupPreview(
 /** 恢复执行选项 */
 data class BackupRestoreOptions(
     val mode: BackupRestoreMode,
-    val selectedModules: Set<BackupModule>
+    val selectedModules: Set<BackupModule>,
+    val sourceType: BackupSourceType = BackupSourceType.LOCAL_FILE
 )
 
 /** 恢复执行结果摘要（供 Toast 与单测验收） */

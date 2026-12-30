@@ -116,6 +116,43 @@ data class BackupMergePlan(
 )
 
 /**
+ * 备份导入本地路径边界守卫（纯 JVM 可测）：
+ * - 来源为 `REMOTE_URL` 或导出配置为 `SHARE` 时强制剥离 `localPath`；
+ * - 来源为 `LOCAL_FILE` 且提供了曲库根目录时，校验 `canonicalFile` 严格位于曲库根目录之内且文件真实存在，
+ *   防止伪造路径探测或越界引用本机任意目录。
+ */
+object BackupLocalPathGuard {
+    fun shouldStripAllLocalPaths(
+        sourceType: BackupSourceType,
+        exportProfile: String?
+    ): Boolean {
+        if (sourceType == BackupSourceType.REMOTE_URL) return true
+        return exportProfile?.trim().equals(BackupExportProfile.SHARE.name, ignoreCase = true)
+    }
+
+    fun sanitizeImportedLocalPath(
+        rawPath: String?,
+        sourceType: BackupSourceType,
+        exportProfile: String?,
+        rootDir: File?,
+        fileExists: (File) -> Boolean = { it.exists() }
+    ): String? {
+        val trimmed = rawPath?.trim().orEmpty()
+        if (trimmed.isEmpty()) return null
+        if (shouldStripAllLocalPaths(sourceType, exportProfile)) return null
+        val root = rootDir ?: return null
+        return runCatching {
+            val rootCanon = root.canonicalFile
+            val targetCanon = File(trimmed).canonicalFile
+            val rootPrefix = rootCanon.path.trimEnd(File.separatorChar) + File.separator
+            if (!targetCanon.path.startsWith(rootPrefix)) return@runCatching null
+            if (!fileExists(targetCanon)) return@runCatching null
+            targetCanon.path
+        }.getOrNull()
+    }
+}
+
+/**
  * 跨自增 ID 的语义合并恢复规划器：
  * - 目录严格按 relativePath 映射：命中当前新扫描出的本地目录时保留新自增 ID 与磁盘结构，回填备份进度；
  *   未命中（例如网盘 OpenList 目录或未下载目录）时重建进库，绝不丢弃网盘元数据与进度；
@@ -168,7 +205,9 @@ object BackupMergePlanner {
     fun planMerge(
         backup: XuntingBackupPayload,
         existing: ExistingLibraryState,
-        localFileExists: (String) -> Boolean = { path -> File(path).exists() }
+        localFileExists: (String) -> Boolean = { path -> File(path).exists() },
+        sourceType: BackupSourceType = BackupSourceType.LOCAL_FILE,
+        rootDir: File? = null
     ): BackupMergePlan {
         // 1. 合并网盘源（按 type + baseUrl 去重保留）
         val mergedSources = existing.cloudSources.toMutableList()
@@ -298,13 +337,24 @@ object BackupMergePlanner {
                 }
                 if (assignedId >= nextTrackId) nextTrackId = assignedId + 1L
                 val oldLocal = oldTrack.localPath?.takeIf { it.isNotBlank() }
-                val localStillExists = oldLocal != null && localFileExists(oldLocal)
+                val stripAll = BackupLocalPathGuard.shouldStripAllLocalPaths(sourceType, backup.exportProfile)
+                val resolvedLocal = when {
+                    oldLocal == null || stripAll -> null
+                    rootDir != null -> BackupLocalPathGuard.sanitizeImportedLocalPath(
+                        rawPath = oldLocal,
+                        sourceType = sourceType,
+                        exportProfile = backup.exportProfile,
+                        rootDir = rootDir,
+                        fileExists = { f -> localFileExists(f.path) }
+                    )
+                    else -> oldLocal.takeIf { localFileExists(it) }
+                }
                 val restored = oldTrack.copy(
                     id = assignedId,
                     folderId = mappedFolderId,
                     source = trackSource,
-                    localPath = if (localStillExists) oldLocal else null,
-                    isCached = if (localStillExists) 1 else 0
+                    localPath = resolvedLocal,
+                    isCached = if (resolvedLocal != null) 1 else 0
                 )
                 mergedTracksById[assignedId] = restored
                 existingTrackByFolderAndName[Triple(mappedFolderId, restored.fileName, trackSource)] = assignedId
@@ -791,12 +841,19 @@ class BackupManager(
         val importCredentials = BackupModule.CREDENTIALS in selected
         val extractedCreds = if (importCredentials) BackupModuleDetector.extractCredentials(payload) else null
 
+        val rootDir = prefs?.getSettings()?.rootDirPath
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { File(it) }
+
         if (options.mode == BackupRestoreMode.APPEND_MERGE) {
             val result = db.withTransaction {
                 BackupAppendMerger.executeAppend(
                     backup = payload,
                     selectedModules = selected,
-                    store = roomAppendStore()
+                    store = roomAppendStore(),
+                    sourceType = options.sourceType,
+                    rootDir = rootDir
                 )
             }
             if (importPrefs && payload.preferences != null) {
@@ -839,7 +896,12 @@ class BackupManager(
                 tracks = db.trackDao().getAllTracks(),
                 cloudSources = db.cloudSourceDao().getAll()
             )
-            val mergePlan = BackupMergePlanner.planMerge(backup = safeBackup, existing = existing)
+            val mergePlan = BackupMergePlanner.planMerge(
+                backup = safeBackup,
+                existing = existing,
+                sourceType = options.sourceType,
+                rootDir = rootDir
+            )
             restoredPrefs = mergePlan.preferences
 
             // 未勾选凭据模块时，严禁覆写或清空本机网盘源已有账密
@@ -997,6 +1059,10 @@ class BackupManager(
 
     /** 对已通过校验的备份载荷执行事务覆盖恢复（校验失败不会走到这里） */
     suspend fun importPayload(payload: XuntingBackupPayload) {
+        val rootDir = prefs?.getSettings()?.rootDirPath
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { File(it) }
         var restoredPrefs: BackupPreferencesSnapshot? = null
         db.withTransaction {
             val existing = ExistingLibraryState(
@@ -1004,7 +1070,12 @@ class BackupManager(
                 tracks = db.trackDao().getAllTracks(),
                 cloudSources = db.cloudSourceDao().getAll()
             )
-            val plan = BackupMergePlanner.planMerge(backup = payload, existing = existing)
+            val plan = BackupMergePlanner.planMerge(
+                backup = payload,
+                existing = existing,
+                sourceType = BackupSourceType.LOCAL_FILE,
+                rootDir = rootDir
+            )
             restoredPrefs = plan.preferences
 
             db.continueDailySnapshotDao().deleteAll()
