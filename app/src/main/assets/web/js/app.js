@@ -3,27 +3,94 @@
 /**
  * 拾级远控 4 大标签页 PWA 控制台主状态机（Alpine.js）
  */
-const SCHEDULE_SLOT_TEMPLATES = Object.freeze([
+const SCHEDULE_SCHEMA_VERSION_V2 = 2;
+
+const SCHEDULE_WRITE_ACTIONS = Object.freeze(new Set([
+  'SET_HOLIDAY_MODE',
+  'SET_LONG_HOLIDAY',
+  'SET_WEEKDAYS',
+  'SET_CUSTOM_MODE_NAME',
+  'UPSERT_SLOT',
+  'SET_SLOT_ENABLED',
+  'DELETE_SLOT',
+  'UPSERT_STEP',
+  'DELETE_STEP',
+  'MOVE_STEP',
+  'COPY_SLOT',
+  'COPY_MODE',
+  'COPY_SCHEDULE_SLOTS',
+  'BATCH_DELETE_SLOTS',
+  'CLEAR_MODE',
+  'CLEAR_SCHEDULE_TABLE',
+  'APPLY_SCHEDULE_TEMPLATE'
+]));
+
+const WEEKDAY_SHORT_NAMES = Object.freeze(['一', '二', '三', '四', '五', '六', '日']);
+const ALL_WEEKDAYS = Object.freeze([1, 2, 3, 4, 5, 6, 7]);
+const WORK_WEEKDAYS = Object.freeze([1, 2, 3, 4, 5]);
+const WEEKEND_DAYS = Object.freeze([6, 7]);
+
+/** 与 Android ScheduleSlotTemplatePolicy.REGULAR_PRESETS 1:1 对齐 */
+const SCHEDULE_REGULAR_TEMPLATES = Object.freeze([
   Object.freeze({
     id: 'morning_ear',
     name: '早起磨耳朵',
     startTime: '07:15',
     endTime: '07:45',
-    subtitle: '早餐洗漱半小时，轻快开启一天'
+    subtitle: '早餐洗漱半小时，轻快开启一天',
+    daysOfWeek: WORK_WEEKDAYS
+  }),
+  Object.freeze({
+    id: 'weekend_morning',
+    name: '周末上午熏听',
+    startTime: '09:00',
+    endTime: '09:40',
+    subtitle: '周末睡到自然醒，轻松磨耳朵',
+    daysOfWeek: WEEKEND_DAYS
   }),
   Object.freeze({
     id: 'after_school',
     name: '放学熏听',
     startTime: '17:30',
     endTime: '18:10',
-    subtitle: '回家玩耍背景听，自然磨耳朵'
+    subtitle: '回家玩耍背景听，自然磨耳朵',
+    daysOfWeek: WORK_WEEKDAYS
   }),
   Object.freeze({
     id: 'bedtime_story',
     name: '睡前故事',
     startTime: '20:30',
     endTime: '21:00',
-    subtitle: '柔和收尾，伴读入睡'
+    subtitle: '柔和收尾，伴读入睡',
+    daysOfWeek: ALL_WEEKDAYS
+  })
+]);
+
+/** 与 Android ScheduleSlotTemplatePolicy.HOLIDAY_PRESETS 1:1 对齐 */
+const SCHEDULE_HOLIDAY_TEMPLATES = Object.freeze([
+  Object.freeze({
+    id: 'holiday_morning',
+    name: '早起磨耳朵',
+    startTime: '08:30',
+    endTime: '09:10',
+    subtitle: '假期轻松起床，开启一天熏听',
+    daysOfWeek: ALL_WEEKDAYS
+  }),
+  Object.freeze({
+    id: 'holiday_afternoon',
+    name: '午后泛听',
+    startTime: '15:00',
+    endTime: '15:40',
+    subtitle: '午休后玩耍背景听，轻松浸泡',
+    daysOfWeek: ALL_WEEKDAYS
+  }),
+  Object.freeze({
+    id: 'holiday_bedtime',
+    name: '睡前故事',
+    startTime: '20:30',
+    endTime: '21:00',
+    subtitle: '柔和收尾，伴读入睡',
+    daysOfWeek: ALL_WEEKDAYS
   })
 ]);
 
@@ -59,7 +126,7 @@ function xuntingApp() {
 
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v244',
+    webShellVersion: 'v245',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');
@@ -168,7 +235,11 @@ function xuntingApp() {
       todayRoleMinutes: {},
       // 今日总计（每条记录只计一次）与未分配秒数：多孩首页「今日总计」行使用
       todayTotalSeconds: 0,
-      todayUnassignedSeconds: 0
+      todayUnassignedSeconds: 0,
+      // 排课 v2 协议版本与假期模式状态
+      scheduleSchemaVersion: 0,
+      isHolidayMode: false,
+      activeScheduleTable: 'REGULAR'
     },
     speedMarks: [0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0],
 
@@ -180,18 +251,33 @@ function xuntingApp() {
     extraAlbums: [],
     // 全部目录（含中间层级），供计划编辑器的目录选择器逐级浏览
     folders: [],
-    // 排课（4 模式：上学日 / 休息日 / 自定义 / 长假期 + 时间槽）
-    scheduleState: { control: {}, weekdays: {}, slots: [], plans: [], activeModeToday: null, nextAlarmAt: null, customModeName: '自定义' },
+    // 排课（v2 双课表：REGULAR 常规 / HOLIDAY 假期 + daysOfWeek）
+    scheduleState: {
+      control: { isPaused: false, isHolidayMode: false, isLongHoliday: false, activeScheduleTable: 'REGULAR' },
+      weekdays: {},
+      slots: [],
+      plans: [],
+      activeModeToday: 'REGULAR',
+      nextAlarmAt: null,
+      isHolidayMode: false,
+      activeScheduleTable: 'REGULAR',
+      scheduleSchemaVersion: 0
+    },
     customModeName: '自定义',
-    schedMode: 'SCHOOL_DAY',
+    deviceScheduleSchemaVersion: 0,
+    _receivedLiveSnapshot: false,
+    schedMode: 'REGULAR', // 当前查看/编辑的课表 Tab（REGULAR | HOLIDAY）
     schedModeInitialized: false,
-    customRenameOpen: false,
-    customRenameDraft: '',
+    schedDayFilter: null, // null 表示「全部」，1..7 表示 ISO 星期
+    schedDayFilterInitialized: false,
     newSlotTime: '16:25',
     newSlotLabel: '',
+    newSlotDays: [],
+    newSlotError: '',
     newSlotSpeakerVol: '',
     newSlotHeadsetVol: '',
     newSlotTemplateHint: '',
+    slotEditError: '',
     stepPlanPick: {},
     stepEditOpen: false,
     stepAdvancedOpen: false,
@@ -219,25 +305,23 @@ function xuntingApp() {
     planSourceChangePlanId: 0,
     planSourceChangeStepId: 0,
     addStepForSlotId: 0,
-    // 排课批量选择 / 清空模式 / 批量删除 / 统一复制配置
-    selectionMode: '', // 非空为锁定中的模式名
+    // 排课批量选择 / 清空课表 / 批量删除 / 极简复制与按需冲突确认
+    selectionMode: '', // 非空为锁定中的课表名（REGULAR | HOLIDAY）
     selectedSlotIds: [],
     clearModeOpen: false,
     clearModeTargetMode: '',
     batchDeleteOpen: false,
     bulkCopyOpen: false,
-    bulkCopyStep: 1,
-    bulkCopyEntry: '', // current | selected | import
+    bulkCopyTitle: '',
     bulkCopySource: '',
     bulkCopyTarget: '',
     bulkCopySlotIds: [],
-    bulkCopySlotsExpanded: false,
-    bulkCopyManualStrategy: '', // '' | MERGE | OVERWRITE（空表示按全选/空目标智能联动）
-    bulkCopyConflictPolicy: 'SKIP',
+    bulkCopyStrategy: 'MERGE', // MERGE | OVERWRITE_TARGET
+    bulkCopyConflictPolicy: 'SKIP', // SKIP | REPLACE
+    directCopyConflictOpen: false,
+    directCopyPrecheck: null,
+    directCopyExitSelection: false,
     modeMenuOpen: false,
-    modeLongPressTimer: null,
-    modeLongPressTriggered: false,
-    _modeLongPressPointerId: null,
     planCloudMode: false,
     planCloudPath: '/',
     planCloudEntries: [],
@@ -246,7 +330,6 @@ function xuntingApp() {
     focusPlanId: null,
     hourOptions: Array.from({ length: 24 }, (_, i) => i),
     minuteOptions: Array.from({ length: 12 }, (_, i) => i * 5),
-    copySlotTarget: null,
     // 计划编辑器目录选择器状态
     localPicker: { open: false, step: null, currentId: null },
 
@@ -296,7 +379,7 @@ function xuntingApp() {
     timeWheelMinute: 30,
     timeWheelOnConfirm: null,
     slotEditOpen: false,
-    slotEditDraft: { id: 0, mode: 'SCHOOL_DAY', startTime: '', label: '', enabled: true, speakerVol: '', headsetVol: '' },
+    slotEditDraft: { id: 0, mode: 'REGULAR', startTime: '', daysOfWeek: [], label: '', enabled: true, speakerVol: '', headsetVol: '' },
     timeWheelTargetTrigger: null,
 
     // 计划编辑器内直选网盘目录弹窗状态
@@ -484,10 +567,10 @@ function xuntingApp() {
         this.planLibMenuTarget ||
         this.planFolderPickerOpen || this.planTrackPickerOpen ||
         (this.planEditOpen && this.planEditDraft) || this.stepEditOpen ||
-        this.copySlotTarget !== null || this.clearModeOpen || this.batchDeleteOpen || this.bulkCopyOpen ||
+        this.directCopyConflictOpen || this.clearModeOpen || this.batchDeleteOpen || this.bulkCopyOpen ||
         this.playlistOpen || this.sleepTimerOpen || this.slotEditOpen ||
         this.timeWheelOpen || this.wheelOpen || this.pauseSheetOpen ||
-        this.customRenameOpen || this.actionMenuOpen || this.localDeleteOpen ||
+        this.actionMenuOpen || this.localDeleteOpen ||
         this.localMkdirOpen || this.localUploadOpen ||
         this.cacheTaskPanelOpen || !!(this.cloudLargeConfirm && this.cloudLargeConfirm.open) ||
         !!(this.cacheConfirm && this.cacheConfirm.open) ||
@@ -537,8 +620,7 @@ function xuntingApp() {
         { open: this.localMkdirOpen, close: () => this.closeLocalMkdirDialog() },
         { open: this.localUploadOpen && !this.localUploadRunning, close: () => this.closeLocalUploadDialog() },
         { open: this.pauseSheetOpen, close: () => { this.pauseSheetOpen = false; } },
-        { open: this.customRenameOpen, close: () => this.closeCustomRename() },
-        { open: this.copySlotTarget !== null, close: () => { this.copySlotTarget = null; } },
+        { open: this.directCopyConflictOpen, close: () => this.closeDirectCopyConflict() },
         { open: this.bulkCopyOpen, close: () => this.closeBulkCopyDialog() },
         { open: this.clearModeOpen, close: () => this.closeClearModeConfirm() },
         { open: this.batchDeleteOpen, close: () => this.closeBatchDeleteConfirm() },
@@ -779,6 +861,29 @@ function xuntingApp() {
         this.status.todayRoleMinutes = {};
       }
       this.ensureStatsRoleFilterValid();
+      this._receivedLiveSnapshot = true;
+      if (Number(snapshot.scheduleSchemaVersion) > 0) {
+        this.deviceScheduleSchemaVersion = Math.max(
+          Number(this.deviceScheduleSchemaVersion) || 0,
+          Number(snapshot.scheduleSchemaVersion)
+        );
+      }
+      if (typeof snapshot.isHolidayMode === 'boolean') {
+        const holidayOn = snapshot.isHolidayMode;
+        const activeTable = holidayOn ? 'HOLIDAY' : 'REGULAR';
+        this.status.isHolidayMode = holidayOn;
+        this.status.activeScheduleTable = activeTable;
+        if (this.scheduleState) {
+          if (!this.scheduleState.control || typeof this.scheduleState.control !== 'object') {
+            this.scheduleState.control = {};
+          }
+          this.scheduleState.control.isHolidayMode = holidayOn;
+          this.scheduleState.control.isLongHoliday = holidayOn;
+          this.scheduleState.control.activeScheduleTable = activeTable;
+          this.scheduleState.isHolidayMode = holidayOn;
+          this.scheduleState.activeScheduleTable = activeTable;
+        }
+      }
       if (typeof snapshot.customModeName === 'string') {
         this.customModeName = snapshot.customModeName.trim().slice(0, 8) || '自定义';
         if (this.scheduleState) this.scheduleState.customModeName = this.customModeName;
@@ -806,7 +911,8 @@ function xuntingApp() {
         'lastAlert', 'nextTrigger', 'download', 'health', 'deviceEnv',
         'deviceNetworkLabel', 'currentWifiSsid', 'currentSubnet',
         'isHomeNetworkConfigured', 'audioOutputType', 'audioOutputLabel',
-        'audioOutputDeviceName', 'settings', 'roles', 'todayRoleMinutes', 'todayTotalSeconds', 'todayUnassignedSeconds', 'customModeName'
+        'audioOutputDeviceName', 'settings', 'roles', 'todayRoleMinutes', 'todayTotalSeconds', 'todayUnassignedSeconds', 'customModeName',
+        'scheduleSchemaVersion', 'isHolidayMode', 'activeScheduleTable'
       ];
       const out = {};
       keys.forEach((k) => {
@@ -841,7 +947,10 @@ function xuntingApp() {
             folders: d.folders || [],
             activeModeToday: d.activeModeToday || null,
             nextAlarmAt: d.nextAlarmAt || null,
-            customModeName: d.customModeName || this.customModeName || '自定义'
+            customModeName: d.customModeName || this.customModeName || '自定义',
+            scheduleSchemaVersion: Number(d.scheduleSchemaVersion || 0),
+            isHolidayMode: !!(d.control && d.control.isHolidayMode),
+            activeScheduleTable: (d.control && d.control.activeScheduleTable) || 'REGULAR'
           };
           localStorage.setItem('xunting_cached_schedules_v1', JSON.stringify(summary));
         } catch (_) {}
@@ -945,9 +1054,10 @@ function xuntingApp() {
       const cachedSchedules = this._readJsonStorage('xunting_cached_schedules_v1');
       if (cachedSchedules && typeof cachedSchedules === 'object' && !Array.isArray(cachedSchedules)) {
         try {
-          this.applyScheduleSnapshot(cachedSchedules, false);
-          // 允许首次实时快照按当天重新校准模式标签，避免缓存沿用昨日模式
+          this.applyScheduleSnapshot(cachedSchedules, false, true);
+          // 允许首次实时快照按当前生效课表与今天重新校准默认落位
           this.schedModeInitialized = false;
+          this.schedDayFilterInitialized = false;
           this.cacheHydrated = true;
         } catch (_) {}
       }
@@ -1688,8 +1798,29 @@ function xuntingApp() {
       if (!isReadOnly && this._blockWriteWithToast(silent)) {
         return null;
       }
+      const upperAction = String(action || '').trim().toUpperCase();
+      let sendPayload = payload;
+      if (SCHEDULE_WRITE_ACTIONS.has(upperAction)) {
+        if (upperAction === 'SET_WEEKDAYS' || upperAction === 'SET_CUSTOM_MODE_NAME') {
+          const err = new Error('网页端或 App 排课版本不一致，请刷新页面或更新 App 后再编辑排课');
+          err.errorCode = 'SCHEDULE_SCHEMA_MISMATCH';
+          this.lastCmdError = err;
+          if (!silent) this.toast(err.message);
+          return null;
+        }
+        if (this.isScheduleSchemaLegacy()) {
+          const err = new Error('当前设备端 App 版本过旧，请更新 App 后再编辑排课；播控、切音频与文件管理不受影响');
+          err.errorCode = 'SCHEDULE_SCHEMA_LEGACY';
+          this.lastCmdError = err;
+          if (!silent) this.toast(err.message);
+          return null;
+        }
+        sendPayload = Object.assign({}, payload && typeof payload === 'object' ? payload : {}, {
+          scheduleSchemaVersion: SCHEDULE_SCHEMA_VERSION_V2
+        });
+      }
       try {
-        const res = await this.transport.sendCommand(action, payload);
+        const res = await this.transport.sendCommand(action, sendPayload);
         if (this.transportMode === 'MQTT' && !this.deviceOnline) {
           this.deviceOnline = true;
           this._finishInitialProbeWindow();
@@ -1700,7 +1831,10 @@ function xuntingApp() {
         this.lastCmdError = e;
         if (!silent) {
           const errMsg = String((e && e.message) || '');
-          if (errMsg.includes('PIN_INVALID') || errMsg.includes('HTTP 401')) {
+          const errCode = String((e && e.errorCode) || '');
+          if (errCode === 'SCHEDULE_SCHEMA_MISMATCH') {
+            this.toast(errMsg || '网页端或 App 排课版本不一致，请刷新页面或更新 App 后再编辑排课');
+          } else if (errMsg.includes('PIN_INVALID') || errMsg.includes('HTTP 401')) {
             this.markLocalAuthFailed('PIN_INVALID');
             this.toast('PIN 码不匹配，请在配对页核对 PIN');
           } else if (errMsg.includes('该目录下暂无直属音视频')) {
@@ -1738,6 +1872,16 @@ function xuntingApp() {
       this.libOpenKey = '';
       const valid = ['player', 'schedules', 'library', 'stats'];
       this.tab = valid.includes(nextTab) ? nextTab : 'player';
+      if (this.tab === 'schedules') {
+        if (!this.schedModeInitialized) {
+          this.schedMode = this.activeScheduleTable();
+          this.schedModeInitialized = true;
+        }
+        if (!this.schedDayFilterInitialized) {
+          this.schedDayFilter = this.todayIsoWeekday();
+          this.schedDayFilterInitialized = true;
+        }
+      }
       this.persistActiveTab();
       try { window.scrollTo(0, 0); } catch (_) {}
       this._loadCurrentTabData();
@@ -2221,19 +2365,18 @@ function xuntingApp() {
       return [this.topbarAudioShort(), this.topbarNodeShort()].filter(Boolean).join(' · ');
     },
 
-    /** 播控首页顶部眉题：补全排课模式信息（如「已暂停 · 上学日 · 早起」） */
+    /** 播控首页顶部眉题：补全当前课表信息（如「已暂停 · 常规 · 早起」） */
     playerEyebrowText() {
       const parts = [this.tempPauseActive() ? '临时暂停中' : (this.status && this.status.playing ? '正在播放' : '已暂停')];
       const schedName = String((this.status && this.status.activeScheduleName) || '').trim();
       if (schedName) {
-        const ctrl = (this.scheduleState && this.scheduleState.control) || {};
         let modeName = '';
-        if (ctrl.isLongHoliday) {
-          modeName = this.modeLabel('LONG_HOLIDAY');
-        } else if (this.scheduleState && this.scheduleState.activeModeToday) {
-          modeName = this.modeLabel(this.scheduleState.activeModeToday);
+        if (this.isHolidayModeActive()) {
+          modeName = '假期';
         } else if (this.status && this.status.nextTrigger && this.status.nextTrigger.label) {
           modeName = String(this.status.nextTrigger.label).trim();
+        } else {
+          modeName = '常规';
         }
         if (modeName && schedName.indexOf(modeName) === -1) {
           parts.push(modeName);
@@ -3060,7 +3203,7 @@ function xuntingApp() {
      * 应用统一排课快照（GET_SCHEDULE_STATE 与 SSE/MQTT schedules 同构）。
      * 推送更新只做只读渲染，绝不回发写指令。
      */
-    applyScheduleSnapshot(d, fromPush) {
+    applyScheduleSnapshot(d, fromPush, fromCache) {
       if (!d) return;
       const ver = this._evaluateIncomingVersion('schedules', d);
       if (!ver.accept) return;
@@ -3068,6 +3211,15 @@ function xuntingApp() {
       this._lastScheduleAtMs = Date.now();
       if (this._scheduleFallbackTimer && (fromPush || curRev > (this._scheduleFallbackBaseRev || 0))) {
         this._clearScheduleFallbackTimer();
+      }
+      if (!fromCache) {
+        this._receivedLiveSnapshot = true;
+        if (Number(d.scheduleSchemaVersion) > 0) {
+          this.deviceScheduleSchemaVersion = Math.max(
+            Number(this.deviceScheduleSchemaVersion) || 0,
+            Number(d.scheduleSchemaVersion)
+          );
+        }
       }
       d.plans = d.plans || [];
       d.slots = d.slots || [];
@@ -3077,35 +3229,50 @@ function xuntingApp() {
       }
       d.customModeName = this.customModeName;
       if (this.status) this.status.customModeName = this.customModeName;
-      const rawWeekdays = d.weekdays || {};
-      d.weekdays = Object.assign({}, rawWeekdays, {
-        SCHOOL_DAY: (Number(rawWeekdays.SCHOOL_DAY) || 0) & 127,
-        REST_DAY: (Number(rawWeekdays.REST_DAY) || 0) & 127,
-        CUSTOM: (Number(rawWeekdays.CUSTOM) || 0) & 127,
-        LONG_HOLIDAY: rawWeekdays.LONG_HOLIDAY == null ? 127 : (Number(rawWeekdays.LONG_HOLIDAY) || 0) & 127
+
+      const rawCtrl = (d.control && typeof d.control === 'object') ? d.control : {};
+      const holidayOn = typeof d.isHolidayMode === 'boolean'
+        ? d.isHolidayMode
+        : (typeof rawCtrl.isHolidayMode === 'boolean' ? rawCtrl.isHolidayMode : !!rawCtrl.isLongHoliday);
+      const activeTable = holidayOn ? 'HOLIDAY' : 'REGULAR';
+      d.isHolidayMode = holidayOn;
+      d.activeScheduleTable = activeTable;
+      d.control = Object.assign({}, rawCtrl, {
+        isHolidayMode: holidayOn,
+        isLongHoliday: holidayOn,
+        activeScheduleTable: activeTable
       });
-      // 服务端步骤嵌套在时间槽里返回，补上父级 slotId 供保存/更新使用；roleIds 缺省回退 []
-      d.slots.forEach((slot) => {
-        if (Array.isArray(slot.steps)) {
-          slot.steps.forEach((step) => {
-            step.slotId = Number(slot.id);
-            step.roleIds = this.normalizeRoleIds(step.roleIds);
-          });
-        }
-      });
+      if (this.status) {
+        this.status.isHolidayMode = holidayOn;
+        this.status.activeScheduleTable = activeTable;
+      }
+
+      // v2 仅保留 REGULAR / HOLIDAY 双课表时段，补齐规范化 daysOfWeek 并统一稳定排序
+      d.slots = d.slots
+        .filter((slot) => slot && (slot.mode === 'REGULAR' || slot.mode === 'HOLIDAY'))
+        .map((slot) => {
+          slot.daysOfWeek = this.normalizeDaysWithFallback(slot.daysOfWeek);
+          if (Array.isArray(slot.steps)) {
+            slot.steps.forEach((step) => {
+              step.slotId = Number(slot.id);
+              step.roleIds = this.normalizeRoleIds(step.roleIds);
+            });
+          } else {
+            slot.steps = [];
+          }
+          return slot;
+        });
+      d.slots = this.sortSlotsV2(d.slots);
 
       if (!this.schedModeInitialized) {
-        let mode = d.activeModeToday;
-        if (!['SCHOOL_DAY', 'REST_DAY', 'CUSTOM', 'LONG_HOLIDAY'].includes(mode)) {
-          const dayBit = 1 << ((new Date().getDay() + 6) % 7);
-          if (d.control && d.control.isLongHoliday) mode = 'LONG_HOLIDAY';
-          else if (((d.weekdays.SCHOOL_DAY || 0) & dayBit) !== 0) mode = 'SCHOOL_DAY';
-          else if (((d.weekdays.REST_DAY || 0) & dayBit) !== 0) mode = 'REST_DAY';
-          else if (((d.weekdays.CUSTOM || 0) & dayBit) !== 0) mode = 'CUSTOM';
-          else mode = 'SCHOOL_DAY';
-        }
-        this.schedMode = mode;
+        this.schedMode = activeTable;
         this.schedModeInitialized = true;
+      } else if (this.schedMode !== 'REGULAR' && this.schedMode !== 'HOLIDAY') {
+        this.schedMode = activeTable;
+      }
+      if (!this.schedDayFilterInitialized) {
+        this.schedDayFilter = this.todayIsoWeekday();
+        this.schedDayFilterInitialized = true;
       }
 
       if (fromPush) {
@@ -3131,9 +3298,6 @@ function xuntingApp() {
         }
         if (this.planLibMenuTarget && !d.plans.some((p) => Number(p.id) === Number(this.planLibMenuTarget.id))) {
           this.planLibMenuTarget = null;
-        }
-        if (this.copySlotTarget && !hasSlot(this.copySlotTarget.id)) {
-          this.copySlotTarget = null;
         }
         if (this.planTrackPickerOpen && !d.plans.some((p) => Number(p.id) === Number(this.planTrackPickerPlanId))) {
           this.planTrackPickerOpen = false;
@@ -3279,18 +3443,190 @@ function xuntingApp() {
       if (!this.lastCmdError) this._schedulePostWriteFallback(baseRev);
     },
 
+    // ==================== 排课 v2 纯领域工具与跨版本降级判定 ====================
+
+    todayIsoWeekday() {
+      return ((new Date().getDay() + 6) % 7) + 1;
+    },
+
+    normalizeDaysOfWeek(days) {
+      if (!Array.isArray(days)) return [];
+      const set = new Set();
+      days.forEach((d) => {
+        const n = Number(d);
+        if (Number.isInteger(n) && n >= 1 && n <= 7) set.add(n);
+      });
+      return Array.from(set).sort((a, b) => a - b);
+    },
+
+    normalizeDaysWithFallback(days, fallback) {
+      const norm = this.normalizeDaysOfWeek(days);
+      if (norm.length > 0) return norm;
+      const fb = this.normalizeDaysOfWeek(fallback);
+      return fb.length > 0 ? fb : ALL_WEEKDAYS.slice();
+    },
+
+    defaultDaysForNewSlot(table) {
+      return table === 'HOLIDAY' ? ALL_WEEKDAYS.slice() : [];
+    },
+
+    weekdayShortName(day) {
+      const idx = Number(day) - 1;
+      return WEEKDAY_SHORT_NAMES[idx] || '?';
+    },
+
+    weekdayFullName(day) {
+      return '周' + this.weekdayShortName(day);
+    },
+
+    formatDaysBadge(days) {
+      const norm = this.normalizeDaysOfWeek(days);
+      if (norm.length === 0) return '未选星期';
+      if (norm.length === 7) return '每天';
+      if (norm.length === 5 && norm.every((d, i) => d === i + 1)) return '工作日';
+      if (norm.length === 2 && norm[0] === 6 && norm[1] === 7) return '周末';
+      if (norm.length === 1) return '仅周' + WEEKDAY_SHORT_NAMES[norm[0] - 1];
+      return '周' + norm.map((d) => WEEKDAY_SHORT_NAMES[d - 1]).join('、');
+    },
+
+    sortSlotsV2(slots) {
+      if (!Array.isArray(slots)) return [];
+      return slots.slice().sort((a, b) => {
+        const ta = this.normalizeSlotTimeKey(a && a.startTime);
+        const tb = this.normalizeSlotTimeKey(b && b.startTime);
+        if (ta !== tb) return ta.localeCompare(tb);
+        const da = this.normalizeDaysWithFallback(a && a.daysOfWeek);
+        const db = this.normalizeDaysWithFallback(b && b.daysOfWeek);
+        const minA = da[0] || 8;
+        const minB = db[0] || 8;
+        if (minA !== minB) return minA - minB;
+        return (Number(a && a.id) || 0) - (Number(b && b.id) || 0);
+      });
+    },
+
+    oppositeScheduleTable(table) {
+      return table === 'HOLIDAY' ? 'REGULAR' : 'HOLIDAY';
+    },
+
+    scheduleTableShortLabel(table) {
+      return table === 'HOLIDAY' ? '假期' : '常规';
+    },
+
+    scheduleTableFullLabel(table) {
+      return table === 'HOLIDAY' ? '假期课表' : '常规课表';
+    },
+
+    isScheduleSchemaLegacy() {
+      return !!this._receivedLiveSnapshot && Number(this.deviceScheduleSchemaVersion || 0) < SCHEDULE_SCHEMA_VERSION_V2;
+    },
+
+    isScheduleWriteDisabled() {
+      return this.isScheduleSchemaLegacy();
+    },
+
+    isHolidayModeActive() {
+      const ctrl = (this.scheduleState && this.scheduleState.control) || {};
+      if (typeof ctrl.isHolidayMode === 'boolean') return ctrl.isHolidayMode;
+      if (this.status && typeof this.status.isHolidayMode === 'boolean') return this.status.isHolidayMode;
+      return !!ctrl.isLongHoliday;
+    },
+
+    activeScheduleTable() {
+      return this.isHolidayModeActive() ? 'HOLIDAY' : 'REGULAR';
+    },
+
+    showHomeHolidayBanner() {
+      return !this.isScheduleSchemaLegacy() && this.isHolidayModeActive();
+    },
+
+    findSlotConflictsV2(targetTable, startTime, daysOfWeek, existingSlots, excludeSlotId) {
+      const normTime = this.normalizeSlotTimeKey(startTime);
+      const srcDays = this.normalizeDaysOfWeek(daysOfWeek);
+      if (!normTime || srcDays.length === 0) return null;
+      const srcSet = new Set(srcDays);
+      const overlaps = [];
+      const unionOverlap = new Set();
+      (existingSlots || []).forEach((slot) => {
+        if (!slot || slot.mode !== targetTable) return;
+        if (excludeSlotId && Number(slot.id) === Number(excludeSlotId)) return;
+        if (this.normalizeSlotTimeKey(slot.startTime) !== normTime) return;
+        const targetDays = this.normalizeDaysWithFallback(slot.daysOfWeek);
+        const hit = targetDays.filter((d) => srcSet.has(d));
+        if (hit.length === 0) return;
+        hit.forEach((d) => unionOverlap.add(d));
+        overlaps.push({
+          targetSlotId: Number(slot.id),
+          targetLabel: slot.label || '串播',
+          targetEnabled: slot.enabled !== false,
+          targetDays,
+          overlapDays: hit
+        });
+      });
+      if (overlaps.length === 0) return null;
+      return {
+        normalizedStartTime: normTime,
+        sourceDays: srcDays,
+        allOverlapDays: Array.from(unionOverlap).sort((a, b) => a - b),
+        overlaps
+      };
+    },
+
+    precheckDirectCopyV2(sourceTable, targetTable, selectedSlots) {
+      const sorted = this.sortSlotsV2(selectedSlots);
+      const existing = (this.scheduleState && this.scheduleState.slots) || [];
+      const conflicts = [];
+      sorted.forEach((slot) => {
+        const hit = this.findSlotConflictsV2(targetTable, slot.startTime, slot.daysOfWeek, existing, 0);
+        if (hit) {
+          hit.sourceSlotId = Number(slot.id);
+          hit.sourceLabel = slot.label || '串播';
+          conflicts.push(hit);
+        }
+      });
+      return {
+        sourceTable,
+        targetTable,
+        sourceSlotIds: sorted.map((s) => Number(s.id)),
+        conflicts,
+        hasConflicts: conflicts.length > 0
+      };
+    },
+
+    formatConflictLineV2(targetTable, conflict) {
+      if (!conflict) return '';
+      return conflict.normalizedStartTime + ' 与' + this.scheduleTableFullLabel(targetTable) +
+        '在' + this.formatDaysBadge(conflict.allOverlapDays) + '重叠';
+    },
+
+    formatCopyResultToastV2(targetTable, res) {
+      const targetName = this.scheduleTableFullLabel(targetTable);
+      if (!res || typeof res !== 'object') return '已复制到' + targetName;
+      const written = res.written != null
+        ? Number(res.written)
+        : (Number(res.copiedSlots || 0) + Number(res.replacedSlots || 0));
+      const skipped = res.skipped != null ? Number(res.skipped) : Number(res.skippedSlots || 0);
+      const shrunk = Number(res.shrunkExistingSlots || 0);
+      const deleted = Number(res.deletedExistingSlots || 0);
+      if (written === 0 && skipped > 0) {
+        return '已跳过 ' + skipped + ' 条冲突时段，' + targetName + '未变动';
+      }
+      if (written === 0) return '没有可复制的时段';
+      const parts = [];
+      if (skipped > 0) parts.push('跳过 ' + skipped + ' 条');
+      if (shrunk > 0) parts.push('缩减旧时段 ' + shrunk + ' 条');
+      if (deleted > 0) parts.push('替换旧时段 ' + deleted + ' 条');
+      const base = (written === 1 && parts.length === 0)
+        ? ('已复制到' + targetName)
+        : ('已复制 ' + written + ' 条时段到' + targetName);
+      return parts.length === 0 ? base : (base + '（' + parts.join('，') + '）');
+    },
+
     isSchedulePaused() { return !!this.scheduleState.control.isPaused; },
 
     scheduleBadge() {
       const c = this.scheduleState.control || {};
-      if (c.isPaused) return c.pausedUntilEpochSec ? '已暂停排课（到点自动恢复）' : '已暂停排课';
-      if (c.isLongHoliday) return '长假期接管中';
-      const m = this.scheduleState.activeModeToday;
-      if (m === 'SCHOOL_DAY' || m === 'REST_DAY' || m === 'CUSTOM') {
-        return '自动运行 · 今日' + this.modeLabel(m);
-      }
-      if (m === 'LONG_HOLIDAY') return '长假期接管中';
-      return '今日无排课';
+      if (c.isPaused) return c.pausedUntilEpochSec ? '已暂停排课 · 到点恢复' : '已暂停排课';
+      return this.isHolidayModeActive() ? '假期模式生效中' : '常规课表生效中';
     },
 
     scheduleNextLabel() {
@@ -3443,55 +3779,72 @@ function xuntingApp() {
       this.toast('排课耳机音量已设为 ' + vol + '%');
     },
 
-    async toggleLongHoliday() {
-      if (this.pending.longHoliday) return;
+    async setHolidayMode(enabled) {
+      const next = !!enabled;
+      if (this.pending.holidayMode) return;
       if (this._blockWriteWithToast()) return;
-      this.pending.longHoliday = true;
+      if (this.isScheduleWriteDisabled()) {
+        this.toast('当前设备端 App 版本过旧，请更新 App 后再编辑排课；播控、切音频与文件管理不受影响');
+        return;
+      }
+      this.pending.holidayMode = true;
       const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       const ctrl = this.scheduleState.control || (this.scheduleState.control = {});
-      const prev = !!ctrl.isLongHoliday;
-      const next = !prev;
-      // 乐观更新
+      const prevHoliday = this.isHolidayModeActive();
+      const prevTab = this.schedMode;
+      const nextTable = next ? 'HOLIDAY' : 'REGULAR';
+      // 乐观更新生效课表，并联动切换查看 Tab（保留当前星期筛选）
+      ctrl.isHolidayMode = next;
       ctrl.isLongHoliday = next;
+      ctrl.activeScheduleTable = nextTable;
+      this.scheduleState.isHolidayMode = next;
+      this.scheduleState.activeScheduleTable = nextTable;
+      if (this.status) {
+        this.status.isHolidayMode = next;
+        this.status.activeScheduleTable = nextTable;
+      }
+      this.schedMode = nextTable;
+      this.schedModeInitialized = true;
       try {
-        await this.cmd('SET_LONG_HOLIDAY', { enabled: next });
+        await this.cmd('SET_HOLIDAY_MODE', { isHolidayMode: next, enabled: next });
         if (this.lastCmdError) {
-          ctrl.isLongHoliday = prev;
+          const prevTable = prevHoliday ? 'HOLIDAY' : 'REGULAR';
+          ctrl.isHolidayMode = prevHoliday;
+          ctrl.isLongHoliday = prevHoliday;
+          ctrl.activeScheduleTable = prevTable;
+          this.scheduleState.isHolidayMode = prevHoliday;
+          this.scheduleState.activeScheduleTable = prevTable;
+          if (this.status) {
+            this.status.isHolidayMode = prevHoliday;
+            this.status.activeScheduleTable = prevTable;
+          }
+          this.schedMode = prevTab;
           return;
         }
         this._schedulePostWriteFallback(baseRev);
-        this.toast(next ? '已开启长假期模式' : '已关闭长假期模式');
+        this.toast(next ? '已开启假期模式' : '已切回常规课表');
       } finally {
-        this.pending.longHoliday = false;
+        this.pending.holidayMode = false;
       }
+    },
+
+    async toggleHolidayMode() {
+      return this.setHolidayMode(!this.isHolidayModeActive());
+    },
+
+    async toggleLongHoliday() {
+      return this.toggleHolidayMode();
     },
 
     modeLabel(m) {
       if (!m) return '无排课';
+      if (m === 'REGULAR') return '常规';
+      if (m === 'HOLIDAY') return '假期';
       if (m === 'SCHOOL_DAY') return '上学日';
       if (m === 'REST_DAY') return '休息日';
       if (m === 'CUSTOM') return String(this.customModeName || '').trim() || '自定义';
       if (m === 'LONG_HOLIDAY') return '长假期';
       return m;
-    },
-
-    isWeeklyMode(m) {
-      return m === 'SCHOOL_DAY' || m === 'REST_DAY' || m === 'CUSTOM';
-    },
-
-    weekdayActive(i) {
-      return (((this.scheduleState.weekdays || {})[this.schedMode] || 0) & (1 << i)) !== 0;
-    },
-
-    weekdayOwnerShort(i) {
-      const wd = this.scheduleState.weekdays || {};
-      const map = { SCHOOL_DAY: '学', REST_DAY: '休', CUSTOM: '自' };
-      const modes = ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM'];
-      for (const m of modes) {
-        if (m === this.schedMode) continue;
-        if (((wd[m] || 0) & (1 << i)) !== 0) return map[m] || '';
-      }
-      return '';
     },
 
     planCardModeIcon(plan) {
@@ -3573,79 +3926,28 @@ function xuntingApp() {
       return +(C * (1 - ratio)).toFixed(2);
     },
 
-    unassignedWeekdaysText() {
-      const wd = this.scheduleState.weekdays || {};
-      if (!('SCHOOL_DAY' in wd) && !('REST_DAY' in wd) && !('CUSTOM' in wd)) return '';
-      const combined = (wd.SCHOOL_DAY || 0) | (wd.REST_DAY || 0) | (wd.CUSTOM || 0);
-      const names = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
-      const missing = names.filter((_, i) => (combined & (1 << i)) === 0);
-      return missing.length ? ('未分配星期：' + missing.join('、') + '（当天无排课）') : '';
-    },
-
-    async toggleWeekday(i) {
-      if (this.pending.weekday) return;
-      if (!this.isWeeklyMode(this.schedMode)) return;
-      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
-      const mode = this.schedMode;
-      const bit = 1 << i;
-      const wd = this.scheduleState.weekdays || (this.scheduleState.weekdays = {});
-      const prevSnapshot = Object.assign({}, wd);
-      const wasActive = ((wd[mode] || 0) & bit) !== 0;
-      this.pending.weekday = true;
-      try {
-        // 乐观更新：勾选当前模式该天，并同步清除另外两个每周模式的冲突位
-        if (!wasActive) {
-          ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM'].forEach((other) => {
-            if (other !== mode) wd[other] = (wd[other] || 0) & ~bit;
-          });
-        }
-        wd[mode] = (wasActive ? ((wd[mode] || 0) & ~bit) : ((wd[mode] || 0) | bit)) & 127;
-        const mask = wd[mode];
-        await this.cmd('SET_WEEKDAYS', { mode, mask });
-        if (this.lastCmdError) {
-          this.scheduleState.weekdays = prevSnapshot;
-          return;
-        }
-        this._schedulePostWriteFallback(baseRev);
-      } finally {
-        this.pending.weekday = false;
+    selectScheduleDayFilter(day) {
+      if (day === null || day === undefined || day === '') {
+        this.schedDayFilter = null;
+      } else {
+        const n = Number(day);
+        this.schedDayFilter = (Number.isInteger(n) && n >= 1 && n <= 7) ? n : null;
       }
-    },
-
-    openCustomRename() {
-      this.customRenameDraft = this.customModeName || '自定义';
-      this.customRenameOpen = true;
-    },
-
-    closeCustomRename() {
-      this.customRenameOpen = false;
-    },
-
-    async saveCustomRename() {
-      if (this.pending.saveCustomName) return;
-      const name = String(this.customRenameDraft == null ? '' : this.customRenameDraft).trim().slice(0, 8) || '自定义';
-      this.pending.saveCustomName = true;
-      const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
-      try {
-        const res = await this.cmd('SET_CUSTOM_MODE_NAME', { name });
-        if (this.lastCmdError) return;
-        const saved = (res && typeof res.name === 'string' ? res.name.trim().slice(0, 8) : '') || name;
-        this.customModeName = saved;
-        if (this.scheduleState) this.scheduleState.customModeName = saved;
-        if (this.status) this.status.customModeName = saved;
-        this.customRenameOpen = false;
-        this.toast('已重命名为 ' + saved);
-        this._schedulePostWriteFallback(baseRev);
-      } finally {
-        this.pending.saveCustomName = false;
-      }
+      this.schedDayFilterInitialized = true;
     },
 
     modeSlots() {
-      const mode = this.selectionMode || this.schedMode;
-      return (this.scheduleState.slots || [])
-        .filter((s) => s.mode === mode)
-        .sort((a, b) => a.startTime.localeCompare(b.startTime));
+      if (this.selectionMode) {
+        return this.slotsOfMode(this.selectionMode);
+      }
+      const table = this.schedMode;
+      const day = this.schedDayFilter;
+      const matched = (this.scheduleState.slots || []).filter((s) => {
+        if (s.mode !== table) return false;
+        if (day == null) return true;
+        return this.normalizeDaysWithFallback(s.daysOfWeek).includes(Number(day));
+      });
+      return this.sortSlotsV2(matched);
     },
 
     planById(id) {
@@ -4585,48 +4887,102 @@ function xuntingApp() {
       if (item && typeof item.action === 'function') item.action();
     },
 
-    scheduleSlotTemplates() {
-      return SCHEDULE_SLOT_TEMPLATES;
+    scheduleSlotTemplates(table) {
+      const target = table || this.schedMode;
+      return target === 'HOLIDAY' ? SCHEDULE_HOLIDAY_TEMPLATES : SCHEDULE_REGULAR_TEMPLATES;
     },
 
     hasAnyScheduleSlots() {
       return ((this.scheduleState && this.scheduleState.slots) || []).length > 0;
     },
 
-    showEmptyScheduleTemplates() {
-      return !this.selectionMode && this.modeSlots().length === 0 && !this.hasAnyScheduleSlots();
+    scheduleEmptyState() {
+      if (this.selectionMode) return 'none';
+      if (this.slotsOfMode(this.schedMode).length === 0) return 'whole_empty';
+      if (this.modeSlots().length === 0) return 'day_empty';
+      return 'none';
     },
 
-    showEmptyCopyFromOther() {
-      return !this.selectionMode && this.modeSlots().length === 0 && this.hasAnyScheduleSlots();
+    showEmptyScheduleTemplates() {
+      return this.scheduleEmptyState() === 'whole_empty';
+    },
+
+    showEmptyDayHint() {
+      return this.scheduleEmptyState() === 'day_empty';
     },
 
     showHomeTemplateGuide() {
       return !this.isGloballyPaused() && !this.hasAnyScheduleSlots();
     },
 
-    /** 仅预填新建时段弹层，绝不自动向设备发送写库指令 */
+    /** 仅预填新建时段弹层（含样板 daysOfWeek），绝不自动向设备发送写库指令 */
     applyScheduleTemplate(tpl) {
       if (!tpl || !tpl.startTime || !tpl.name) return;
       this.newSlotTime = tpl.startTime;
       this.newSlotLabel = tpl.name;
+      this.newSlotDays = this.normalizeDaysWithFallback(tpl.daysOfWeek);
+      this.newSlotError = '';
       this.newSlotSpeakerVol = '';
       this.newSlotHeadsetVol = '';
-      this.newSlotTemplateHint = '已套用样板 · 建议 ' + tpl.startTime + ' - ' + tpl.endTime + '（添加后生效）';
+      const badge = this.formatDaysBadge(this.newSlotDays);
+      this.newSlotTemplateHint = '已套用样板 · 建议 ' + tpl.startTime + ' - ' + tpl.endTime + '（' + badge + '，添加后生效）';
       this.addSlotSheetOpen = true;
     },
 
     openAddSlotSheet() {
+      this.newSlotDays = this.defaultDaysForNewSlot(this.schedMode);
+      this.newSlotError = '';
       this.newSlotSpeakerVol = '';
       this.newSlotHeadsetVol = '';
       this.newSlotTemplateHint = '';
       this.addSlotSheetOpen = true;
     },
 
+    isSlotDraftDaySelected(target, day) {
+      const arr = target === 'add' ? this.newSlotDays : (this.slotEditDraft && this.slotEditDraft.daysOfWeek);
+      return this.normalizeDaysOfWeek(arr).includes(Number(day));
+    },
+
+    toggleSlotDraftDay(target, day) {
+      const n = Number(day);
+      if (!Number.isInteger(n) || n < 1 || n > 7) return;
+      const cur = this.normalizeDaysOfWeek(
+        target === 'add' ? this.newSlotDays : (this.slotEditDraft && this.slotEditDraft.daysOfWeek)
+      );
+      const next = cur.includes(n) ? cur.filter((x) => x !== n) : cur.concat(n).sort((a, b) => a - b);
+      if (target === 'add') {
+        this.newSlotDays = next;
+        this.newSlotError = '';
+      } else if (this.slotEditDraft) {
+        this.slotEditDraft.daysOfWeek = next;
+        this.slotEditError = '';
+      }
+    },
+
+    setSlotDraftDaysPreset(target, preset) {
+      let next = [];
+      if (preset === 'all') next = ALL_WEEKDAYS.slice();
+      else if (preset === 'weekdays') next = WORK_WEEKDAYS.slice();
+      else if (preset === 'weekend') next = WEEKEND_DAYS.slice();
+      if (target === 'add') {
+        this.newSlotDays = next;
+        this.newSlotError = '';
+      } else if (this.slotEditDraft) {
+        this.slotEditDraft.daysOfWeek = next;
+        this.slotEditError = '';
+      }
+    },
+
     async addSlot() {
       if (this.pending.addSlot) return;
       if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(this.newSlotTime || '')) {
-        this.toast('请先选择触发时间');
+        this.newSlotError = '请先选择触发时间';
+        this.toast(this.newSlotError);
+        return;
+      }
+      const daysOfWeek = this.normalizeDaysOfWeek(this.newSlotDays);
+      if (daysOfWeek.length === 0) {
+        this.newSlotError = '请至少选择一天';
         return;
       }
       const parseVol = (v, max) => {
@@ -4635,18 +4991,27 @@ function xuntingApp() {
         return Number.isFinite(n) ? Math.min(max, Math.max(0, Math.round(n))) : null;
       };
       const safetyCap = this.slotHeadsetSafetyCap();
+      this.newSlotError = '';
       this.pending.addSlot = true;
       try {
         const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
         const res = await this.cmd('UPSERT_SLOT', {
+          table: this.schedMode,
           mode: this.schedMode,
           startTime: this.newSlotTime,
+          daysOfWeek,
           label: this.newSlotLabel,
+          enabled: true,
           speakerVolOverride: parseVol(this.newSlotSpeakerVol, 100),
           headsetVolOverride: parseVol(this.newSlotHeadsetVol, safetyCap)
-        });
-        if (this.lastCmdError || !res) return;
+        }, true);
+        if (this.lastCmdError || !res) {
+          this.newSlotError = (this.lastCmdError && this.lastCmdError.message) || '添加失败，请检查时间和星期';
+          return;
+        }
         this.newSlotLabel = '';
+        this.newSlotDays = [];
+        this.newSlotError = '';
         this.newSlotSpeakerVol = '';
         this.newSlotHeadsetVol = '';
         this.newSlotTemplateHint = '';
@@ -4882,11 +5247,13 @@ function xuntingApp() {
         id: Number(slot.id),
         mode: slot.mode,
         startTime: slot.startTime,
+        daysOfWeek: this.normalizeDaysWithFallback(slot.daysOfWeek),
         label: slot.label || '',
         enabled: slot.enabled !== false,
         speakerVol: slot.speakerVolOverride == null ? '' : String(slot.speakerVolOverride),
         headsetVol: slot.headsetVolOverride == null ? '' : String(slot.headsetVolOverride)
       };
+      this.slotEditError = '';
       this.slotEditOpen = true;
     },
 
@@ -4894,9 +5261,15 @@ function xuntingApp() {
       if (this.pending.saveSlot) return;
       const d = this.slotEditDraft;
       if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(d.startTime || '')) {
-        this.toast('请选择触发时间');
+        this.slotEditError = '请选择触发时间';
         return;
       }
+      const daysOfWeek = this.normalizeDaysOfWeek(d.daysOfWeek);
+      if (daysOfWeek.length === 0) {
+        this.slotEditError = '请至少选择一天';
+        return;
+      }
+      this.slotEditError = '';
       this.pending.saveSlot = true;
       try {
         const parseVol = (v, max) => {
@@ -4907,15 +5280,21 @@ function xuntingApp() {
         const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
         await this.cmd('UPSERT_SLOT', {
           id: d.id,
+          table: d.mode,
           mode: d.mode,
           startTime: d.startTime,
+          daysOfWeek,
           label: d.label,
           enabled: d.enabled !== false,
           speakerVolOverride: parseVol(d.speakerVol, 100),
           headsetVolOverride: parseVol(d.headsetVol, this.slotHeadsetSafetyCap())
-        });
-        if (this.lastCmdError) return;
+        }, true);
+        if (this.lastCmdError) {
+          this.slotEditError = (this.lastCmdError && this.lastCmdError.message) || '保存失败，请检查时间和星期';
+          return;
+        }
         this.slotEditOpen = false;
+        this.slotEditError = '';
         this._schedulePostWriteFallback(baseRev);
         this.toast('时段已更新');
       } finally {
@@ -4946,102 +5325,135 @@ function xuntingApp() {
       });
     },
 
-    copySlot(slot) { this.copySlotTarget = slot; },
-
-    copySlotStepCount(slot) {
-      return ((slot && slot.steps) || []).length;
+    scheduleModeList() {
+      return ['REGULAR', 'HOLIDAY'];
     },
 
-    copySlotSubtitle() {
-      const slot = this.copySlotTarget;
-      if (!slot) return '';
-      const labelPart = slot.label ? (' · ' + slot.label) : '';
-      return '复制 ' + slot.startTime + labelPart + '（共 ' + this.copySlotStepCount(slot) + ' 个步骤），共用原计划学习进度。';
+    /** 单条时段直达复制：无冲突零弹窗直写，有冲突按需弹出精确重叠星期确认框 */
+    async directCopySingleSlot(slot) {
+      if (!slot) return;
+      const sourceTable = slot.mode === 'HOLIDAY' ? 'HOLIDAY' : 'REGULAR';
+      await this.triggerDirectCopy(sourceTable, [slot], false);
     },
 
-    copySlotTargetHasConflict(mode) {
-      const slot = this.copySlotTarget;
-      if (!slot || !mode) return false;
-      const key = this.normalizeSlotTimeKey(slot.startTime);
-      return (this.scheduleState.slots || []).some(
-        (s) => s.mode === mode && this.normalizeSlotTimeKey(s.startTime) === key
+    /** 批量底栏直达复制：无冲突零弹窗直写并退出选择，有冲突按需弹出确认框 */
+    async directCopyFromSelection() {
+      if (!this.selectionMode) return;
+      if (this.pending.bulkCopy || this.pending.batchDelete) return;
+      const sourceTable = this.selectionMode;
+      const selected = this.selectedSlotsInSelectionMode();
+      if (!selected.length) return;
+      await this.triggerDirectCopy(sourceTable, selected, true);
+    },
+
+    async triggerDirectCopy(sourceTable, slotsToCopy, exitSelectionAfter) {
+      if (!Array.isArray(slotsToCopy) || slotsToCopy.length === 0) return;
+      if (this._blockWriteWithToast()) return;
+      if (this.isScheduleWriteDisabled()) {
+        this.toast('当前设备端 App 版本过旧，请更新 App 后再编辑排课；播控、切音频与文件管理不受影响');
+        return;
+      }
+      const targetTable = this.oppositeScheduleTable(sourceTable);
+      const precheck = this.precheckDirectCopyV2(sourceTable, targetTable, slotsToCopy);
+      if (precheck.hasConflicts) {
+        this.directCopyPrecheck = precheck;
+        this.directCopyExitSelection = !!exitSelectionAfter;
+        this.directCopyConflictOpen = true;
+        return;
+      }
+      await this._executeCopyScheduleSlots(
+        sourceTable,
+        targetTable,
+        precheck.sourceSlotIds,
+        'MERGE',
+        'SKIP',
+        exitSelectionAfter
       );
     },
 
-    copySlotTargetMeta(mode) {
-      const count = this.slotsOfMode(mode).length;
-      if (this.copySlotTargetHasConflict(mode)) {
-        return '已有 ' + count + ' 个时段 · 同时间将覆盖';
-      }
-      return this.bulkSlotCountText(count);
+    closeDirectCopyConflict() {
+      this.directCopyConflictOpen = false;
+      this.directCopyPrecheck = null;
+      this.directCopyExitSelection = false;
     },
 
-    async doCopySlot(mode) {
-      const slot = this.copySlotTarget;
-      if (!slot) return;
-      const conflict = this.copySlotTargetHasConflict(mode);
-      const runCopy = async () => {
+    async confirmDirectCopyConflict(policy) {
+      const precheck = this.directCopyPrecheck;
+      const exitAfter = this.directCopyExitSelection;
+      this.closeDirectCopyConflict();
+      if (!precheck) return;
+      const safePolicy = policy === 'REPLACE' ? 'REPLACE' : 'SKIP';
+      await this._executeCopyScheduleSlots(
+        precheck.sourceTable,
+        precheck.targetTable,
+        precheck.sourceSlotIds,
+        'MERGE',
+        safePolicy,
+        exitAfter
+      );
+    },
+
+    async _executeCopyScheduleSlots(sourceTable, targetTable, slotIds, strategy, conflictPolicy, exitSelectionAfter) {
+      if (this.pending.bulkCopy) return;
+      this.pending.bulkCopy = true;
+      try {
+        const res = await this.cmd('COPY_SCHEDULE_SLOTS', {
+          sourceTable,
+          targetTable,
+          slotIds,
+          strategy,
+          conflictPolicy
+        }, true);
+        if (this.lastCmdError) {
+          this.toast('复制失败：' + ((this.lastCmdError && this.lastCmdError.message) || '通信失败'));
+          return;
+        }
+        if (res && (res.ok === false || res.error)) {
+          this.toast('复制失败：' + (res.error || '服务端拒绝复制'));
+          return;
+        }
         const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
-        this.copySlotTarget = null;
-        await this.cmd('COPY_SLOT', {
-          slotId: slot.id,
-          targetMode: mode,
-          overwrite: conflict
-        });
-        if (this.lastCmdError) return;
+        this.closeBulkCopyDialog();
+        if (exitSelectionAfter) this.exitSelectionMode();
         this._schedulePostWriteFallback(baseRev);
-        this.toast('已复制到' + this.modeLabel(mode));
-      };
-      if (conflict) {
-        this.openConfirmDialog({
-          title: '覆盖目标时段',
-          message: '目标模式「' + this.modeLabel(mode) + '」已有 ' + slot.startTime + ' 时段，确认覆盖其原有步骤？',
-          confirmText: '覆盖',
-          danger: true,
-          onConfirm: runCopy
-        });
+        this.toast(this.formatCopyResultToastV2(targetTable, res));
+      } finally {
+        this.pending.bulkCopy = false;
+      }
+    },
+
+    openCopyModeFromSource(sourceTable) {
+      const src = sourceTable === 'HOLIDAY' ? 'HOLIDAY' : 'REGULAR';
+      const tgt = this.oppositeScheduleTable(src);
+      const srcSlots = this.slotsOfMode(src);
+      this.closeModeMenu();
+      if (!srcSlots.length) {
+        this.toast(this.scheduleTableFullLabel(src) + '暂无排课');
         return;
       }
-      await runCopy();
-    },
-
-    scheduleModeList() {
-      return ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM', 'LONG_HOLIDAY'];
-    },
-
-    openCopyModeFromSource(mode) {
-      if (!mode) return;
-      this.closeModeMenu();
-      this.cancelModeLongPress();
-      this.bulkCopyStep = 1;
-      this.bulkCopyEntry = 'current';
-      this.bulkCopySource = mode;
-      this.bulkCopyTarget = this.scheduleModeList().find((m) => m !== mode) || '';
-      this.bulkCopySlotIds = this.slotsOfMode(mode).map((s) => Number(s.id));
-      this.bulkCopySlotsExpanded = false;
-      this.bulkCopyManualStrategy = '';
+      this.bulkCopyTitle = '复制到' + this.scheduleTableShortLabel(tgt);
+      this.bulkCopySource = src;
+      this.bulkCopyTarget = tgt;
+      this.bulkCopySlotIds = srcSlots.map((s) => Number(s.id));
+      this.bulkCopyStrategy = 'MERGE';
       this.bulkCopyConflictPolicy = 'SKIP';
       this.bulkCopyOpen = true;
     },
 
     openCopyModeFromEmpty() {
       this.closeModeMenu();
-      this.cancelModeLongPress();
-      const target = this.schedMode;
-      const others = this.scheduleModeList().filter((m) => m !== target);
-      const hasOther = others.some((m) => this.slotsOfMode(m).length > 0);
-      if (!hasOther) {
-        this.toast('其他模式暂无排课可导入');
+      const target = this.schedMode === 'HOLIDAY' ? 'HOLIDAY' : 'REGULAR';
+      const source = this.oppositeScheduleTable(target);
+      const srcSlots = this.slotsOfMode(source);
+      if (!srcSlots.length) {
+        this.toast(this.scheduleTableFullLabel(source) + '暂无排课');
         return;
       }
-      const source = others.find((m) => this.slotsOfMode(m).length > 0) || others[0] || '';
-      this.bulkCopyStep = 1;
-      this.bulkCopyEntry = 'import';
+      this.bulkCopyTitle = '从' + this.scheduleTableShortLabel(source) + '导入';
       this.bulkCopySource = source;
       this.bulkCopyTarget = target;
-      this.bulkCopySlotIds = this.slotsOfMode(source).map((s) => Number(s.id));
-      this.bulkCopySlotsExpanded = false;
-      this.bulkCopyManualStrategy = '';
+      this.bulkCopySlotIds = srcSlots.map((s) => Number(s.id));
+      this.bulkCopyStrategy = 'MERGE';
       this.bulkCopyConflictPolicy = 'SKIP';
       this.bulkCopyOpen = true;
     },
@@ -5050,36 +5462,13 @@ function xuntingApp() {
       this.openCopyModeFromSource(this.schedMode);
     },
 
-    openCopyModeFromSelection() {
-      if (!this.selectionMode) return;
-      this.closeModeMenu();
-      if (this.pending.bulkCopy || this.pending.batchDelete) return;
-      const mode = this.selectionMode;
-      const sourceIds = new Set(this.slotsOfMode(mode).map((s) => Number(s.id)));
-      const pre = (this.selectedSlotIds || [])
-        .map(Number)
-        .filter((id) => sourceIds.has(id));
-      if (!pre.length) return;
-      this.bulkCopyStep = 1;
-      this.bulkCopyEntry = 'selected';
-      this.bulkCopySource = mode;
-      this.bulkCopyTarget = this.scheduleModeList().find((m) => m !== mode) || '';
-      this.bulkCopySlotIds = pre;
-      this.bulkCopySlotsExpanded = false;
-      this.bulkCopyManualStrategy = '';
-      this.bulkCopyConflictPolicy = 'SKIP';
-      this.bulkCopyOpen = true;
-    },
-
     closeBulkCopyDialog() {
       this.bulkCopyOpen = false;
-      this.bulkCopyStep = 1;
-      this.bulkCopyEntry = '';
+      this.bulkCopyTitle = '';
       this.bulkCopySource = '';
       this.bulkCopyTarget = '';
       this.bulkCopySlotIds = [];
-      this.bulkCopySlotsExpanded = false;
-      this.bulkCopyManualStrategy = '';
+      this.bulkCopyStrategy = 'MERGE';
       this.bulkCopyConflictPolicy = 'SKIP';
     },
 
@@ -5092,10 +5481,8 @@ function xuntingApp() {
     },
 
     slotsOfMode(mode) {
-      return (this.scheduleState.slots || [])
-        .filter((s) => s.mode === mode)
-        .slice()
-        .sort((a, b) => a.startTime.localeCompare(b.startTime));
+      const target = mode === 'HOLIDAY' ? 'HOLIDAY' : 'REGULAR';
+      return this.sortSlotsV2((this.scheduleState.slots || []).filter((s) => s.mode === target));
     },
 
     normalizeSlotTimeKey(raw) {
@@ -5110,8 +5497,7 @@ function xuntingApp() {
 
     enterSelectionMode() {
       this.closeModeMenu();
-      this.cancelModeLongPress();
-      if (this.modeSlots().length === 0) return;
+      if (this.slotsOfMode(this.schedMode).length === 0) return;
       this.selectionMode = this.schedMode;
       this.selectedSlotIds = [];
       this.batchDeleteOpen = false;
@@ -5123,17 +5509,11 @@ function xuntingApp() {
       this.batchDeleteOpen = false;
     },
 
-    /** 跨页/切 Tab/模式切换/重新配对/重拉全量状态时立即退出批量选择并清空残留弹窗状态 */
+    /** 跨页/切 Tab/重新配对/重拉全量状态时立即退出批量选择并清空残留弹窗状态 */
     resetBatchSelectionState() {
       this.exitSelectionMode();
-      this.bulkCopyOpen = false;
-      this.bulkCopyEntry = '';
-      this.bulkCopySource = '';
-      this.bulkCopyTarget = '';
-      this.bulkCopySlotIds = [];
-      this.bulkCopySlotsExpanded = false;
-      this.bulkCopyManualStrategy = '';
-      this.bulkCopyConflictPolicy = 'SKIP';
+      this.closeBulkCopyDialog();
+      this.closeDirectCopyConflict();
       this.clearModeOpen = false;
       this.modeMenuOpen = false;
     },
@@ -5201,7 +5581,7 @@ function xuntingApp() {
       if (!mode) return;
       this.pending.clearMode = true;
       try {
-        const res = await this.cmd('CLEAR_MODE', { mode }, true);
+        const res = await this.cmd('CLEAR_SCHEDULE_TABLE', { table: mode, mode }, true);
         if (this.lastCmdError) {
           this.toast('清空失败：' + ((this.lastCmdError && this.lastCmdError.message) || '通信失败'));
           return;
@@ -5215,8 +5595,8 @@ function xuntingApp() {
         this.clearModeOpen = false;
         this._schedulePostWriteFallback(baseRev);
         this.toast(deleted > 0
-          ? ('已清空' + this.modeLabel(mode) + '：删除 ' + deleted + ' 个时段')
-          : (this.modeLabel(mode) + '没有时段'));
+          ? ('已清空' + this.scheduleTableFullLabel(mode) + '：删除 ' + deleted + ' 个时段')
+          : (this.scheduleTableFullLabel(mode) + '没有时段'));
       } finally {
         this.pending.clearMode = false;
       }
@@ -5266,22 +5646,6 @@ function xuntingApp() {
       }
     },
 
-    bulkSourceLocked() {
-      return this.bulkCopyEntry !== 'import';
-    },
-
-    bulkTargetLocked() {
-      return this.bulkCopyEntry === 'import';
-    },
-
-    bulkSourceOptions() {
-      return this.scheduleModeList().filter((m) => m !== this.bulkCopyTarget);
-    },
-
-    bulkTargetOptions() {
-      return this.scheduleModeList().filter((m) => m !== this.bulkCopySource);
-    },
-
     bulkSourceSlots() {
       return this.slotsOfMode(this.bulkCopySource);
     },
@@ -5292,15 +5656,6 @@ function xuntingApp() {
 
     bulkTargetEmpty() {
       return !this.bulkCopyTarget || this.bulkTargetSlots().length === 0;
-    },
-
-    bulkSlotCountText(count) {
-      return count > 0 ? ('已有 ' + count + ' 个时段') : '当前为空';
-    },
-
-    bulkModeOptionLabel(mode) {
-      const count = this.slotsOfMode(mode).length;
-      return this.modeLabel(mode) + '（' + this.bulkSlotCountText(count) + '）';
     },
 
     isBulkSlotSelected(id) {
@@ -5317,37 +5672,6 @@ function xuntingApp() {
       }
     },
 
-    selectAllBulkSourceSlots() {
-      this.bulkCopySlotIds = this.bulkSourceSlots().map((s) => Number(s.id));
-    },
-
-    clearBulkSelectedSlots() {
-      this.bulkCopySlotIds = [];
-    },
-
-    selectBulkCopySource(mode) {
-      if (!mode || mode === this.bulkCopyTarget) return;
-      this.bulkCopySource = mode;
-      this.bulkCopySlotIds = this.slotsOfMode(mode).map((s) => Number(s.id));
-      this.bulkCopyManualStrategy = '';
-      this.bulkCopyConflictPolicy = 'SKIP';
-    },
-
-    selectBulkCopyTarget(mode) {
-      if (!mode || mode === this.bulkCopySource) return;
-      this.bulkCopyTarget = mode;
-      if (this.bulkCopyEntry === 'current') {
-        this.bulkCopySlotIds = this.bulkSourceSlots().map((s) => Number(s.id));
-      }
-      this.bulkCopyManualStrategy = '';
-      this.bulkCopyConflictPolicy = 'SKIP';
-    },
-
-    bulkSelectedSourceSlots() {
-      const ids = new Set((this.bulkCopySlotIds || []).map(Number));
-      return this.bulkSourceSlots().filter((s) => ids.has(Number(s.id)));
-    },
-
     bulkAllSourceSelected() {
       const source = this.bulkSourceSlots();
       if (!source.length) return false;
@@ -5355,340 +5679,58 @@ function xuntingApp() {
       return selected.length === source.length;
     },
 
-    bulkEffectiveStrategy() {
-      if (this.bulkCopyManualStrategy === 'MERGE' || this.bulkCopyManualStrategy === 'OVERWRITE') {
-        return this.bulkCopyManualStrategy;
+    toggleAllBulkSourceSlots() {
+      if (this.bulkAllSourceSelected()) {
+        this.bulkCopySlotIds = [];
+      } else {
+        this.bulkCopySlotIds = this.bulkSourceSlots().map((s) => Number(s.id));
       }
-      return (this.bulkTargetEmpty() || this.bulkAllSourceSelected()) ? 'OVERWRITE' : 'MERGE';
     },
 
-    bulkConflictTimes() {
-      if (this.bulkTargetEmpty()) return [];
-      const selected = this.bulkSelectedSourceSlots();
-      if (!selected.length) return [];
-      const targetKeys = new Set(this.bulkTargetSlots().map((s) => this.normalizeSlotTimeKey(s.startTime)));
-      const out = [];
-      selected.forEach((s) => {
-        const key = this.normalizeSlotTimeKey(s.startTime);
-        if (targetKeys.has(key) && !out.includes(key)) out.push(key);
-      });
-      return out.sort();
+    bulkSelectedSourceSlots() {
+      const ids = new Set((this.bulkCopySlotIds || []).map(Number));
+      return this.bulkSourceSlots().filter((s) => ids.has(Number(s.id)));
+    },
+
+    bulkCopyPrecheck() {
+      return this.precheckDirectCopyV2(
+        this.bulkCopySource,
+        this.bulkCopyTarget,
+        this.bulkSelectedSourceSlots()
+      );
     },
 
     bulkShowConflictBlock() {
-      return this.bulkEffectiveStrategy() === 'MERGE' &&
-        this.bulkConflictTimes().length > 0;
-    },
-
-    bulkEffectiveConflictPolicy() {
-      return this.bulkShowConflictBlock() ? this.bulkCopyConflictPolicy : 'SKIP';
-    },
-
-    bulkCopyStepSubtitle() {
-      return '第 ' + this.bulkCopyStep + '/3 步 · ' + this.modeLabel(this.bulkCopySource) + ' → ' + this.modeLabel(this.bulkCopyTarget);
-    },
-
-    bulkModePillLabel(mode) {
-      const count = this.slotsOfMode(mode).length;
-      return this.modeLabel(mode) + '(' + (count > 0 ? count : '空') + ')';
-    },
-
-    canProceedBulkCopyStep1() {
-      return this.bulkSelectedSourceSlots().length > 0 &&
-        !!this.bulkCopySource &&
-        !!this.bulkCopyTarget &&
-        this.bulkCopySource !== this.bulkCopyTarget;
-    },
-
-    goBulkCopyStep(next) {
-      const step = Number(next);
-      if (step < 1 || step > 3) return;
-      if (step > 1 && !this.canProceedBulkCopyStep1()) return;
-      this.bulkCopyStep = step;
-      if (this.$nextTick) {
-        this.$nextTick(() => {
-          const el = this.$refs && this.$refs.bulkCopyBody;
-          if (el) el.scrollTop = 0;
-        });
-      }
-    },
-
-    bulkCopyResultPlan() {
-      const targetLabel = this.modeLabel(this.bulkCopyTarget);
-      const selectedSlots = this.bulkSelectedSourceSlots();
-      const targetSlots = this.bulkTargetSlots();
-      const strategy = this.bulkEffectiveStrategy();
-      const conflictPolicy = this.bulkEffectiveConflictPolicy();
-
-      if (strategy === 'OVERWRITE') {
-        const items = selectedSlots
-          .slice()
-          .sort((a, b) => this.normalizeSlotTimeKey(a.startTime).localeCompare(this.normalizeSlotTimeKey(b.startTime)))
-          .map((slot) => ({
-            time: slot.startTime,
-            sortKey: this.normalizeSlotTimeKey(slot.startTime),
-            title: slot.label || '串播',
-            subtitle: ((slot.steps || []).length) + ' 步',
-            badgeText: '写入',
-            badgeKind: 'add'
-          }));
-        const isDestructive = targetSlots.length > 0;
-        const summaryText = isDestructive
-          ? ('清空「' + targetLabel + '」原有 ' + targetSlots.length + ' 个时段，写入 ' + selectedSlots.length + ' 个')
-          : ('将写入 ' + selectedSlots.length + ' 个时段到「' + targetLabel + '」');
-        return {
-          summaryText,
-          summaryTone: isDestructive ? 'danger' : 'calm',
-          isDestructiveOverwrite: isDestructive,
-          addedCount: selectedSlots.length,
-          replacedCount: 0,
-          appendedCount: 0,
-          keptCount: 0,
-          targetOriginalCount: targetSlots.length,
-          selectedCount: selectedSlots.length,
-          items
-        };
-      }
-
-      const sourceByKey = new Map();
-      selectedSlots.forEach((s) => sourceByKey.set(this.normalizeSlotTimeKey(s.startTime), s));
-      const targetByKey = new Map();
-      targetSlots.forEach((s) => targetByKey.set(this.normalizeSlotTimeKey(s.startTime), s));
-      const allKeys = Array.from(new Set([...sourceByKey.keys(), ...targetByKey.keys()])).sort();
-
-      let addedCount = 0;
-      let replacedCount = 0;
-      let appendedCount = 0;
-      let keptCount = 0;
-      const items = [];
-
-      allKeys.forEach((key) => {
-        const src = sourceByKey.get(key) || null;
-        const tgt = targetByKey.get(key) || null;
-        if (src && !tgt) {
-          addedCount++;
-          items.push({
-            time: src.startTime,
-            sortKey: key,
-            title: src.label || '串播',
-            subtitle: ((src.steps || []).length) + ' 步',
-            badgeText: '新增',
-            badgeKind: 'add'
-          });
-        } else if (!src && tgt) {
-          keptCount++;
-          items.push({
-            time: tgt.startTime,
-            sortKey: key,
-            title: tgt.label || '串播',
-            subtitle: '保留原时段',
-            badgeText: '保留',
-            badgeKind: 'keep'
-          });
-        } else if (src && tgt) {
-          const srcSteps = (src.steps || []).length;
-          const tgtSteps = (tgt.steps || []).length;
-          if (conflictPolicy === 'SKIP') {
-            keptCount++;
-            items.push({
-              time: tgt.startTime,
-              sortKey: key,
-              title: tgt.label || '串播',
-              subtitle: '保留原时段',
-              badgeText: '保留',
-              badgeKind: 'keep'
-            });
-          } else if (conflictPolicy === 'REPLACE') {
-            replacedCount++;
-            const oldName = tgt.label || '串播';
-            items.push({
-              time: src.startTime,
-              sortKey: key,
-              title: src.label || '串播',
-              subtitle: '替换原「' + oldName + '」',
-              badgeText: '替换',
-              badgeKind: 'replace'
-            });
-          } else {
-            appendedCount++;
-            items.push({
-              time: tgt.startTime,
-              sortKey: key,
-              title: tgt.label || '串播',
-              subtitle: '原 ' + tgtSteps + ' 步 + 新 ' + srcSteps + ' 步',
-              badgeText: '追加',
-              badgeKind: 'append'
-            });
-          }
-        }
-      });
-
-      const parts = [];
-      if (addedCount > 0) parts.push('新增 ' + addedCount);
-      if (replacedCount > 0) parts.push('替换 ' + replacedCount);
-      if (appendedCount > 0) parts.push('追加 ' + appendedCount);
-      if (keptCount > 0) parts.push('保留 ' + keptCount);
-      const summaryText = '合入「' + targetLabel + '」：' + parts.join(' · ');
-
-      return {
-        summaryText,
-        summaryTone: 'calm',
-        isDestructiveOverwrite: false,
-        addedCount,
-        replacedCount,
-        appendedCount,
-        keptCount,
-        targetOriginalCount: targetSlots.length,
-        selectedCount: selectedSlots.length,
-        items
-      };
-    },
-
-    bulkCopyConfirmLabel() {
-      if (this.isPending('bulkCopy')) return '复制中…';
-      const prefix = this.bulkCopyResultPlan().isDestructiveOverwrite ? '确认覆盖 (' : '确认复制 (';
-      return prefix + this.bulkSelectedSourceSlots().length + ')';
+      return !this.bulkTargetEmpty() &&
+        this.bulkCopyStrategy === 'MERGE' &&
+        this.bulkCopyPrecheck().hasConflicts;
     },
 
     canConfirmBulkCopy() {
-      return !this.isPending('bulkCopy') && this.canProceedBulkCopyStep1();
+      return !this.isPending('bulkCopy') && this.bulkSelectedSourceSlots().length > 0;
     },
 
     async submitBulkCopy() {
-      if (this.pending.bulkCopy) return;
       if (!this.canConfirmBulkCopy()) return;
-      const sourceMode = this.bulkCopySource;
-      const targetMode = this.bulkCopyTarget;
       const selected = this.bulkSelectedSourceSlots();
-      if (!selected.length) return;
-      const slotIds = selected.map((s) => Number(s.id));
-      const strategy = this.bulkEffectiveStrategy();
-      const conflictPolicy = this.bulkEffectiveConflictPolicy();
-      const wasSelection = this.bulkCopyEntry === 'selected';
-      this.pending.bulkCopy = true;
-      try {
-        const res = await this.cmd('COPY_MODE', {
-          sourceMode,
-          targetMode,
-          slotIds,
-          strategy,
-          conflictPolicy
-        }, true);
-        if (this.lastCmdError) {
-          this.toast('复制失败：' + ((this.lastCmdError && this.lastCmdError.message) || '通信失败'));
-          return;
-        }
-        if (res && (res.ok === false || res.error)) {
-          this.toast('复制失败：' + (res.error || '服务端拒绝复制'));
-          return;
-        }
-        if (res == null) {
-          this.toast('复制失败：设备未返回结果');
-          return;
-        }
-        const fallbackCopied = res && res.slotIds
-          ? String(res.slotIds).split(',').filter((x) => x !== '').length
-          : slotIds.length;
-        const copiedSlots = res && res.copiedSlots != null ? Number(res.copiedSlots) : fallbackCopied;
-        const replacedSlots = res && res.replacedSlots != null ? Number(res.replacedSlots) : 0;
-        const appendedSlots = res && res.appendedSlots != null ? Number(res.appendedSlots) : 0;
-        const skippedSlots = res && res.skippedSlots != null ? Number(res.skippedSlots) : 0;
-        const copiedSteps = res && res.copiedSteps != null ? Number(res.copiedSteps) : 0;
-        const parts = [];
-        if (copiedSlots > 0) parts.push('复制 ' + copiedSlots + ' 个时段');
-        if (replacedSlots > 0) parts.push('替换 ' + replacedSlots + ' 个');
-        if (appendedSlots > 0) parts.push('追加 ' + appendedSlots + ' 个');
-        if (skippedSlots > 0) parts.push('跳过 ' + skippedSlots + ' 个');
-        const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
-        this.closeBulkCopyDialog();
-        if (wasSelection) this.exitSelectionMode();
-        this._schedulePostWriteFallback(baseRev);
-        this.toast(parts.length > 0
-          ? ('已复制排课：' + parts.join('，') + '（共 ' + copiedSteps + ' 个步骤）')
-          : ('已复制排课，无变化（共 ' + copiedSteps + ' 个步骤）'));
-      } finally {
-        this.pending.bulkCopy = false;
-      }
+      const strategy = this.bulkTargetEmpty() ? 'MERGE' : this.bulkCopyStrategy;
+      const conflictPolicy = strategy === 'MERGE' ? this.bulkCopyConflictPolicy : 'SKIP';
+      await this._executeCopyScheduleSlots(
+        this.bulkCopySource,
+        this.bulkCopyTarget,
+        selected.map((s) => Number(s.id)),
+        strategy,
+        conflictPolicy,
+        false
+      );
     },
 
-    switchScheduleMode(mode) {
+    /** 纯切查看/编辑视图，绝不改动假期模式开关，且保留当前星期筛选 */
+    switchScheduleMode(table) {
       if (this.selectionMode) return;
       this.modeMenuOpen = false;
+      this.schedMode = table === 'HOLIDAY' ? 'HOLIDAY' : 'REGULAR';
       this.schedModeInitialized = true;
-      if (this.modeLongPressTriggered) {
-        this.modeLongPressTriggered = false;
-        clearTimeout(this._modeLongPressClickTimer);
-        this._modeLongPressClickTimer = null;
-        return;
-      }
-      this.schedMode = mode;
-    },
-
-    onModePointerDown(mode, event) {
-      if (event) {
-        if (event.pointerType === 'mouse' && event.button !== 0) return;
-        try {
-          if (event.currentTarget && event.currentTarget.setPointerCapture && event.pointerId != null) {
-            event.currentTarget.setPointerCapture(event.pointerId);
-          }
-        } catch (_) {}
-      }
-      this.startModeLongPress(mode);
-    },
-
-    onModeContextMenu(mode) {
-      if (this.bulkCopyOpen) return;
-      this.modeLongPressTriggered = true;
-      clearTimeout(this._modeLongPressClickTimer);
-      this._modeLongPressClickTimer = setTimeout(() => {
-        this._modeLongPressClickTimer = null;
-        this.modeLongPressTriggered = false;
-      }, 600);
-      this.openCopyModeFromSource(mode);
-    },
-
-    onModeTouchStart(mode) {
-      if (typeof window !== 'undefined' && 'PointerEvent' in window) return;
-      this.startModeLongPress(mode);
-    },
-
-    onModeTouchEnd() {
-      if (typeof window !== 'undefined' && 'PointerEvent' in window) return;
-      this.endModeLongPress();
-    },
-
-    onModeTouchCancel() {
-      if (typeof window !== 'undefined' && 'PointerEvent' in window) return;
-      this.cancelModeLongPress();
-    },
-
-    startModeLongPress(mode) {
-      this.cancelModeLongPress();
-      this.modeLongPressTriggered = false;
-      this.modeLongPressTimer = setTimeout(() => {
-        this.modeLongPressTimer = null;
-        this.modeLongPressTriggered = true;
-        this.openCopyModeFromSource(mode);
-        clearTimeout(this._modeLongPressClickTimer);
-        this._modeLongPressClickTimer = setTimeout(() => {
-          this._modeLongPressClickTimer = null;
-          this.modeLongPressTriggered = false;
-        }, 600);
-      }, 500);
-    },
-
-    endModeLongPress() {
-      if (this.modeLongPressTimer) {
-        clearTimeout(this.modeLongPressTimer);
-        this.modeLongPressTimer = null;
-      }
-    },
-
-    cancelModeLongPress() {
-      if (this.modeLongPressTimer) {
-        clearTimeout(this.modeLongPressTimer);
-        this.modeLongPressTimer = null;
-      }
     },
 
     planUsageCount(planId) {

@@ -24,9 +24,9 @@ const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 
 // 0. 版本号三处同步 v244
-assert.ok(html.includes('css/style.css?v=244') && html.includes('js/app.js?v=244'));
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v244'"));
-assert.ok(appSource.includes("webShellVersion: 'v244'"));
+assert.ok(html.includes('css/style.css?v=245') && html.includes('js/app.js?v=245'));
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v245'"));
+assert.ok(appSource.includes("webShellVersion: 'v245'"));
 
 // 1. 计划 Hero 音量胶囊补齐耳机图标与文字
 assert.ok(html.includes('<symbol id="i-headphones" viewBox="0 0 24 24">'), '缺少 #i-headphones SVG 图标');
@@ -78,7 +78,7 @@ const libNoticeBlock = html.match(/<div class="notice-pill single-line" style="m
 assert.ok(libNotice && libNoticeBlock && libNoticeBlock[0].includes('#i-info'), '资源库外出提示左侧应为 #i-info 图标');
 
 // 7. 全站空状态精简与防孤字/单行省略规则
-assert.ok(html.includes('点「+ 加时段」新建，或从其他模式导入'), '排课空状态应使用统一精简模板');
+assert.ok(html.includes('点「+ 加时段」新建，或一键套用常用排课样板') && html.includes('可新增此时段，或切到全部查看整套课表'), '排课空状态应使用统一精简双空态模板');
 assert.ok(css.includes('.empty p { font-size: 13.5px; color: var(--ink-3); }'), '空状态副文案应恢复自然换行（移除 text-wrap: balance;）');
 assert.ok(!css.includes('text-wrap: balance'), '全站样式不应再包含 text-wrap: balance');
 assert.ok(html.includes('<h2>跨时段共享进度</h2>'), '计划库副标应更新为「跨时段共享进度」');

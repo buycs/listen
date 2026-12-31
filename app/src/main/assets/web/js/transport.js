@@ -1034,6 +1034,9 @@
         action,
         payload: payload || null
       };
+      if (payload && typeof payload === 'object' && payload.scheduleSchemaVersion != null) {
+        req.scheduleSchemaVersion = Number(payload.scheduleSchemaVersion);
+      }
       const notifyAuth = (ok, error) => {
         if (this.cb && typeof this.cb.onLocalAuthResult === 'function') {
           try { this.cb.onLocalAuthResult(!!ok, error || ''); } catch (_) {}
@@ -1062,7 +1065,10 @@
           if (code === 'PIN_INVALID' || code === 'HTTP_401' || code === '401') {
             notifyAuth(false, 'PIN_INVALID');
           }
-          throw new Error(code);
+          const err = new Error(code);
+          err.errorCode = data.errorCode || '';
+          err.data = data.data != null ? data.data : null;
+          throw err;
         }
         notifyAuth(true, '');
         return data.data;
@@ -1771,7 +1777,12 @@
           clearTimeout(waiter.timer);
           this.pending.delete(reqId);
           if (parsed.ok) waiter.resolve(parsed.data);
-          else waiter.reject(new Error(parsed.error || '设备返回错误'));
+          else {
+            const err = new Error(parsed.error || '设备返回错误');
+            err.errorCode = parsed.errorCode || '';
+            err.data = parsed.data != null ? parsed.data : null;
+            waiter.reject(err);
+          }
         }
       }
     }
@@ -1836,12 +1847,16 @@
           return;
         }
         const reqId = genReqId();
-        const plainBody = JSON.stringify({
+        const reqObj = {
           reqId,
           pin: this.cfg.pin || '',
           action,
           payload: payload || null
-        });
+        };
+        if (payload && typeof payload === 'object' && payload.scheduleSchemaVersion != null) {
+          reqObj.scheduleSchemaVersion = Number(payload.scheduleSchemaVersion);
+        }
+        const plainBody = JSON.stringify(reqObj);
 
         let encryptedBody;
         try {

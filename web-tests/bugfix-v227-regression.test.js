@@ -17,14 +17,14 @@ const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 
 // 1. 三处版本号同步为 v234
-assert.ok(html.includes('css/style.css?v=244'), 'index.html style.css 版本应为 v234');
-assert.ok(html.includes('js/crypto.js?v=244'), 'index.html crypto.js 版本应为 v234');
-assert.ok(html.includes('js/transport.js?v=244'), 'index.html transport.js 版本应为 v234');
-assert.ok(html.includes('js/qr-decoder.js?v=244'), 'index.html qr-decoder.js 版本应为 v234');
-assert.ok(html.includes('js/app.js?v=244'), 'index.html app.js 版本应为 v234');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v244';"), 'sw.js CACHE_NAME 应为 xunting-shell-v244');
-assert.ok(sw.includes('./js/app.js?v=244'), 'sw.js SHELL_ASSETS 应为 v234');
-assert.ok(appSource.includes("webShellVersion: 'v244'"), 'app.js webShellVersion 应为 v234');
+assert.ok(html.includes('css/style.css?v=245'), 'index.html style.css 版本应为 v234');
+assert.ok(html.includes('js/crypto.js?v=245'), 'index.html crypto.js 版本应为 v234');
+assert.ok(html.includes('js/transport.js?v=245'), 'index.html transport.js 版本应为 v234');
+assert.ok(html.includes('js/qr-decoder.js?v=245'), 'index.html qr-decoder.js 版本应为 v234');
+assert.ok(html.includes('js/app.js?v=245'), 'index.html app.js 版本应为 v234');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v245';"), 'sw.js CACHE_NAME 应为 xunting-shell-v245');
+assert.ok(sw.includes('./js/app.js?v=245'), 'sw.js SHELL_ASSETS 应为 v234');
+assert.ok(appSource.includes("webShellVersion: 'v245'"), 'app.js webShellVersion 应为 v234');
 
 // 2. Bug 2 HTML 结构与层级断言
 const cameraInputMatch = html.match(/<input[^>]*x-ref="qrCameraInput"[^>]*>/);
@@ -45,22 +45,18 @@ assert.ok(
   `actionMenuOpen z-index(${actionMenuBackdrop[1]}) 必须高于 pairingOpen z-index(${pairingBackdrop[1]})`
 );
 
-// 3. Bug 3 HTML 文案与状态绑定断言
+// 3. Bug 3 HTML 文案与状态绑定断言（v245 升级为常驻「假期模式」开关 + 首页防忘条）
 assert.ok(
-  html.includes("scheduleState.control.isLongHoliday ? '长假期接管中，当前全周正按此模式执行' : '开启「长假期接管」后，全周按此模式执行'"),
-  '长假期 Tab 提示横幅应根据 isLongHoliday 动态切换文案'
+  html.includes("isHolidayModeActive() ? '假期模式 · 开' : '假期模式'"),
+  '排课页 Hero 应使用常驻「假期模式」开关'
 );
 assert.ok(
-  !html.includes('打开上方「长假期接管」后，全周按此模式执行。'),
-  '不应再残留写死的旧长假期提示文案'
+  html.includes('x-show="showHomeHolidayBanner()"') && html.includes('当前为假期模式') && html.includes('切回常规'),
+  '首页应包含轻量假期防忘提醒条与一键切回常规按钮'
 );
 assert.ok(
-  html.includes('x-show="scheduleState.control.isLongHoliday"'),
-  '非长假期 Tab 提示横幅应仅在 isLongHoliday 开启时显示'
-);
-assert.ok(
-  html.includes('长假期接管中，全周排课优先按长假期执行'),
-  '非长假期 Tab 已开启接管时应显示精简单行文案'
+  !html.includes('长假期接管'),
+  '不应再残留旧版「长假期接管」文案'
 );
 
 // 4. Bug 2 运行时行为断言：打开操作菜单并在点击菜单项时同步清空 value 并调用 click()
@@ -97,7 +93,7 @@ const sandbox = {
 };
 vm.runInNewContext(appSource, sandbox);
 const app = sandbox.xuntingApp();
-assert.equal(app.webShellVersion, 'v244');
+assert.equal(app.webShellVersion, 'v245');
 
 const calls = [];
 app.$refs = {

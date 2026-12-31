@@ -27,14 +27,14 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=244" />
+  <link rel="stylesheet" href="css/style.css?v=245" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=244"></script>
-  <script src="js/transport.js?v=244"></script>
-  <script src="js/qr-decoder.js?v=244"></script>
-  <script src="js/qr-encoder.js?v=244"></script>
-  <script src="js/app.js?v=244"></script>
+  <script src="js/crypto.js?v=245"></script>
+  <script src="js/transport.js?v=245"></script>
+  <script src="js/qr-decoder.js?v=245"></script>
+  <script src="js/qr-encoder.js?v=245"></script>
+  <script src="js/app.js?v=245"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -174,6 +174,13 @@
         <span x-text="expiredCloudAlertText()"></span>
         <span class="n-sub" x-show="!!expiredCloudReasonText()" x-text="expiredCloudReasonText()"></span>
       </div>
+    </div>
+
+    <!-- 假期模式轻量防忘提醒（仅 v2 且开启假期模式时显示） -->
+    <div class="notice-pill single-line holiday-banner" x-show="showHomeHolidayBanner()" x-cloak @click="switchTab('schedules')">
+      <svg class="i sm" aria-hidden="true"><use href="#i-sun"/></svg>
+      <div class="n-body"><span class="ellipsis">当前为假期模式</span></div>
+      <button type="button" class="n-act" :disabled="isPending('holidayMode')" @click.stop="setHolidayMode(false)">切回常规</button>
     </div>
 
     <!-- 无框声学主角区 -->
@@ -413,6 +420,12 @@
 
   <!-- ==================== TAB 2: 播放计划 ==================== -->
   <main class="page" x-show="tab === 'schedules'" x-cloak>
+    <!-- 旧版 APK 跨版本降级保护条 -->
+    <div class="notice-pill warn schema-legacy-banner" x-show="isScheduleSchemaLegacy()" x-cloak role="alert">
+      <svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg>
+      <div class="n-body"><span>当前设备端 App 版本过旧，请更新 App 后再编辑排课；播控、切音频与文件管理不受影响</span></div>
+    </div>
+
     <!-- 无框 Hero -->
     <div class="hero">
       <div class="hero-eye">
@@ -439,9 +452,12 @@
         </button>
       </div>
       <div class="chips hero-chips">
-        <button type="button" class="chip" :class="scheduleState.control.isLongHoliday ? 'on' : 'surface'" @click="toggleLongHoliday()">
-          <svg class="i xs" aria-hidden="true"><use :href="scheduleState.control.isLongHoliday ? '#i-check' : '#i-sun'"/></svg>
-          <span>长假期接管</span>
+        <button type="button" class="chip"
+                :class="isHolidayModeActive() ? 'on' : 'surface'"
+                :disabled="isScheduleWriteDisabled() || isPending('holidayMode')"
+                @click="toggleHolidayMode()">
+          <svg class="i xs" aria-hidden="true"><use :href="isHolidayModeActive() ? '#i-check' : '#i-sun'"/></svg>
+          <span x-text="isHolidayModeActive() ? '假期模式 · 开' : '假期模式'"></span>
         </button>
         <button type="button" class="chip surface hero-vol-chip" @click="schedVolSheetOpen = true">
           <svg class="i xs" aria-hidden="true"><use href="#i-speaker"/></svg>
@@ -468,55 +484,39 @@
           <button type="button" @click="toggleSelectAllModeSlots()" x-text="allModeSlotsSelected() ? '取消全选' : '全选'"></button>
         </div>
 
-        <div class="modes" x-show="!selectionMode">
-          <template x-for="m in ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM', 'LONG_HOLIDAY']" :key="m">
-            <button type="button" class="mode"
-                    :data-mode="m"
-                    :title="'长按/右键复制「' + modeLabel(m) + '」排课'"
-                    :class="schedMode === m ? 'on' : ''"
-                    @click="switchScheduleMode(m)"
-                    @pointerdown="onModePointerDown(m, $event)"
-                    @pointerup="endModeLongPress()"
-                    @pointerleave="cancelModeLongPress()"
-                    @pointercancel="cancelModeLongPress()"
-                    @touchstart.passive="onModeTouchStart(m)"
-                    @touchend="onModeTouchEnd()"
-                    @touchcancel="onModeTouchCancel()"
-                    @contextmenu.prevent="onModeContextMenu(m)">
-              <i class="dot" style="background:currentColor" x-show="m === 'LONG_HOLIDAY' && scheduleState.control.isLongHoliday"></i>
-              <span x-text="modeLabel(m)"></span>
+        <!-- 等宽双 Tab：常规 | 假期（纯查看/编辑切换，零长按，生效中挂小绿点） -->
+        <div class="dual-tabs" x-show="!selectionMode">
+          <template x-for="t in ['REGULAR', 'HOLIDAY']" :key="t">
+            <button type="button" class="dual-tab"
+                    :data-table="t"
+                    :class="schedMode === t ? 'on' : ''"
+                    @click="switchScheduleMode(t)">
+              <i class="active-dot" x-show="activeScheduleTable() === t" aria-hidden="true"></i>
+              <span x-text="scheduleTableShortLabel(t)"></span>
             </button>
           </template>
         </div>
 
-        <div style="padding:12px var(--px) 0" x-show="schedMode === 'LONG_HOLIDAY' && !selectionMode">
-          <div class="info calm" style="align-items:center"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span x-text="scheduleState.control.isLongHoliday ? '长假期接管中，当前全周正按此模式执行' : '开启「长假期接管」后，全周按此模式执行'"></span></div>
+        <!-- 紧凑星期筛选胶囊条：全部 / 一..日（今天带轻圆点） -->
+        <div class="wd-filter" x-show="!selectionMode">
+          <button type="button" class="wf-pill wf-all" :class="schedDayFilter === null ? 'on' : ''" @click="selectScheduleDayFilter(null)">全部</button>
+          <template x-for="d in [1, 2, 3, 4, 5, 6, 7]" :key="'wdf_' + d">
+            <button type="button" class="wf-pill" :class="schedDayFilter === d ? 'on' : ''" @click="selectScheduleDayFilter(d)">
+              <span x-text="weekdayShortName(d)"></span>
+              <i class="today-dot" x-show="d === todayIsoWeekday()" aria-hidden="true"></i>
+            </button>
+          </template>
         </div>
 
-        <div x-show="schedMode !== 'LONG_HOLIDAY' && !selectionMode">
-          <div class="week">
-            <template x-for="(d, i) in ['一', '二', '三', '四', '五', '六', '日']" :key="'wd_' + i">
-              <button type="button" class="wd" :class="weekdayActive(i) ? 'on' : ''" @click="toggleWeekday(i)">
-                <span x-text="d"></span>
-                <small x-show="!!weekdayOwnerShort(i)" x-text="weekdayOwnerShort(i)"></small>
-              </button>
-            </template>
-          </div>
-          <div class="cap faint" style="padding:6px var(--px) 0" x-show="unassignedWeekdaysText()" x-text="unassignedWeekdaysText()"></div>
-          <div style="padding:8px var(--px) 0" x-show="scheduleState.control.isLongHoliday">
-            <div class="info calm" style="align-items:center"><svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg><span>长假期接管中，全周排课优先按长假期执行</span></div>
-          </div>
-        </div>
-
-        <div class="sec" style="margin-top:22px">
+        <div class="sec" style="margin-top:18px">
           <div class="sec-h">
-            <h2 x-text="modeLabel(schedMode) + ' · ' + modeSlots().length + ' 个时段'"></h2>
+            <h2 x-text="!selectionMode && schedDayFilter !== null ? (scheduleTableFullLabel(schedMode) + ' · ' + weekdayFullName(schedDayFilter) + ' ' + modeSlots().length + ' 个') : (scheduleTableFullLabel(selectionMode || schedMode) + ' · ' + slotsOfMode(selectionMode || schedMode).length + ' 个时段')"></h2>
             <div class="sec-h-acts" x-show="!selectionMode">
-              <button type="button" class="btn ghost sm" style="height:28px" @click="openAddSlotSheet()">
+              <button type="button" class="btn ghost sm" style="height:28px" :disabled="isScheduleWriteDisabled()" @click="openAddSlotSheet()">
                 <svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg>加时段
               </button>
               <button type="button" class="ibtn faint mode-more-btn"
-                      title="更多模式操作" aria-label="更多模式操作"
+                      title="更多课表操作" aria-label="更多课表操作"
                       :aria-expanded="modeMenuOpen ? 'true' : 'false'"
                       @click="toggleModeMenu()">
                 <svg class="i sm" aria-hidden="true"><use href="#i-more"/></svg>
@@ -525,34 +525,43 @@
           </div>
         </div>
 
+        <!-- 空态 1：整套课表为空（展示对应课表推荐样板 + 按需从对方课表导入） -->
         <div class="tpl-guide" x-show="showEmptyScheduleTemplates()">
           <div class="tpl-empty-head">
             <div class="e-ic"><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg></div>
-            <b>暂无时段</b>
+            <b>当前课表暂无时段</b>
             <p>点「+ 加时段」新建，或一键套用常用排课样板</p>
+            <button type="button" class="btn tonal sm" style="margin-top:10px"
+                    x-show="slotsOfMode(oppositeScheduleTable(schedMode)).length > 0"
+                    :disabled="isScheduleWriteDisabled()"
+                    @click="openCopyModeFromEmpty()"
+                    x-text="'从' + scheduleTableShortLabel(oppositeScheduleTable(schedMode)) + '导入'"></button>
           </div>
           <div class="sec-h" style="margin-bottom:8px"><h2>常用排课样板</h2></div>
           <div class="group tpl-list">
-            <template x-for="tpl in scheduleSlotTemplates()" :key="'tpl_' + tpl.id">
+            <template x-for="tpl in scheduleSlotTemplates(schedMode)" :key="'tpl_' + tpl.id">
               <div class="row tpl-row">
                 <div class="r-main">
                   <div class="tpl-title-row">
                     <span class="r-t ellipsis" x-text="tpl.name"></span>
                     <span class="tpl-time num" x-text="tpl.startTime + ' - ' + tpl.endTime"></span>
                   </div>
-                  <div class="r-s ellipsis" x-text="tpl.subtitle"></div>
+                  <div class="r-s ellipsis" x-text="formatDaysBadge(tpl.daysOfWeek) + ' · ' + tpl.subtitle"></div>
                 </div>
-                <button type="button" class="btn tonal sm tpl-apply-btn" @click="applyScheduleTemplate(tpl)">套用</button>
+                <button type="button" class="btn tonal sm tpl-apply-btn" :disabled="isScheduleWriteDisabled()" @click="applyScheduleTemplate(tpl)">套用</button>
               </div>
             </template>
           </div>
         </div>
 
-        <div class="empty" x-show="showEmptyCopyFromOther()">
-          <div class="e-ic"><svg class="i" aria-hidden="true"><use href="#i-calendar"/></svg></div>
-          <b>暂无时段</b>
-          <p>点「+ 加时段」新建，或从其他模式导入</p>
-          <button type="button" class="btn tonal sm" style="margin-top:14px" @click="openCopyModeFromEmpty()">从其他模式复制排课</button>
+        <!-- 空态 2：仅当前筛选星期无排课（不展示模板，仅提供添加时段与查看全部） -->
+        <div class="day-empty-box" x-show="showEmptyDayHint()">
+          <b x-text="weekdayFullName(schedDayFilter || todayIsoWeekday()) + '暂无排课'"></b>
+          <p>可新增此时段，或切到全部查看整套课表</p>
+          <div class="day-empty-acts">
+            <button type="button" class="btn primary sm" :disabled="isScheduleWriteDisabled()" @click="openAddSlotSheet()">添加时段</button>
+            <button type="button" class="btn tonal sm" @click="selectScheduleDayFilter(null)">查看全部</button>
+          </div>
         </div>
 
         <div class="tl" x-show="modeSlots().length > 0">
@@ -568,7 +577,7 @@
                 <div class="s-head">
                   <button type="button" class="s-name ellipsis" @click.stop="selectionMode ? toggleSlotSelected(slot.id) : openSlotEditor(slot)" x-text="slot.label || '串播'"></button>
                   <label class="sw" x-show="!selectionMode" @click.stop title="启用时段">
-                    <input type="checkbox" :checked="slot.enabled" @change="toggleSlotEnabled(slot, $event.target.checked)" />
+                    <input type="checkbox" :disabled="isScheduleWriteDisabled()" :checked="slot.enabled" @change="toggleSlotEnabled(slot, $event.target.checked)" />
                   </label>
                   <button type="button" class="ibtn faint" style="width:34px;height:34px" x-show="!selectionMode"
                           @click.stop="openSchedSlotMenu(slot)" aria-label="时段操作">
@@ -576,6 +585,7 @@
                   </button>
                 </div>
                 <div class="s-meta">
+                  <span class="slot-days-badge" x-text="formatDaysBadge(slot.daysOfWeek)"></span>
                   <span x-show="slot.enabled === false">已停用</span>
                   <span x-show="slot.speakerVolOverride != null" x-text="'外放 ' + slot.speakerVolOverride + '%'"></span>
                   <span x-show="slot.headsetVolOverride != null" x-text="'耳机 ' + slot.headsetVolOverride + '%'"></span>
@@ -655,33 +665,10 @@
       </div>
     </template>
 
-    <!-- 复制单时段到 -->
-    <div class="modal-backdrop" x-show="copySlotTarget !== null" :hidden="!(copySlotTarget !== null)" hidden @click.self="copySlotTarget = null" style="z-index:65;" x-cloak>
-      <div class="modal-sheet copy-slot-sheet">
-        <div class="grab"></div>
-        <div class="sh-h"><h3>复制时段到…</h3><button type="button" class="ibtn faint" @click="copySlotTarget = null" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-        <div class="sh-sub" x-text="copySlotSubtitle()"></div>
-        <div class="sh-b">
-          <div class="group plain">
-            <template x-for="m in ['SCHOOL_DAY', 'REST_DAY', 'CUSTOM', 'LONG_HOLIDAY']" :key="'cs_' + m">
-              <button type="button" class="row cs-target-row" x-show="copySlotTarget && m !== copySlotTarget.mode" @click="doCopySlot(m)">
-                <div class="r-main">
-                  <div class="r-t" x-text="modeLabel(m)"></div>
-                  <div class="r-s num" x-text="copySlotTargetMeta(m)"></div>
-                </div>
-                <span class="cs-conflict-pill" x-show="copySlotTargetHasConflict(m)">同时间将覆盖</span>
-                <svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg>
-              </button>
-            </template>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- 清空当前模式确认（居中对话框） -->
+    <!-- 清空当前课表确认（居中对话框） -->
     <div class="dialog-wrap" x-show="clearModeOpen" :hidden="!clearModeOpen" hidden @click.self="closeClearModeConfirm()" style="z-index:90;" x-cloak>
       <div class="dialog" role="alertdialog" aria-modal="true">
-        <h4>清空当前模式</h4>
+        <h4>清空当前课表</h4>
         <p x-text="clearModeConfirmText()"></p>
         <div class="d-acts">
           <button type="button" class="btn" @click="closeClearModeConfirm()">取消</button>
@@ -702,136 +689,96 @@
       </div>
     </div>
 
-    <!-- 统一复制配置弹窗 -->
+    <!-- 直达复制按需冲突确认框（仅存在 HH:mm + 星期重叠时弹出） -->
+    <div class="dialog-wrap" x-show="directCopyConflictOpen" :hidden="!directCopyConflictOpen" hidden @click.self="closeDirectCopyConflict()" style="z-index:90;" x-cloak>
+      <div class="dialog" role="alertdialog" aria-modal="true">
+        <h4 x-text="directCopyPrecheck ? ('与' + scheduleTableFullLabel(directCopyPrecheck.targetTable) + '有时间重叠') : '发现时间重叠'"></h4>
+        <div class="dc-conflict-list" x-show="directCopyPrecheck && directCopyPrecheck.conflicts.length > 0">
+          <template x-for="(c, idx) in (directCopyPrecheck ? directCopyPrecheck.conflicts.slice(0, 6) : [])" :key="'dcc_' + idx">
+            <p class="num" style="margin:0" x-text="'• ' + formatConflictLineV2(directCopyPrecheck.targetTable, c)"></p>
+          </template>
+          <p class="cap faint" style="margin:4px 0 0" x-show="directCopyPrecheck && directCopyPrecheck.conflicts.length > 6" x-text="'等共 ' + (directCopyPrecheck ? directCopyPrecheck.conflicts.length : 0) + ' 处冲突'"></p>
+        </div>
+        <div class="modal-actions-stack">
+          <button type="button" class="btn primary block" @click="confirmDirectCopyConflict('REPLACE')">覆盖替换（仅替换重叠星期）</button>
+          <button type="button" class="btn tonal block" @click="confirmDirectCopyConflict('SKIP')">跳过冲突</button>
+          <button type="button" class="btn block" @click="closeDirectCopyConflict()">取消</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 瘦身统一勾选弹窗（无源/目标模式选择区，原样带星期） -->
     <div class="modal-backdrop" x-show="bulkCopyOpen" :hidden="!bulkCopyOpen" hidden @click.self="closeBulkCopyDialog()" style="z-index:67;" x-cloak>
       <div class="modal-sheet bulk-copy-sheet">
         <div class="grab"></div>
-        <div class="sh-h"><h3>跨模式复制排课</h3><button type="button" class="ibtn faint" @click="closeBulkCopyDialog()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-        <div class="sh-sub ellipsis num" x-text="bulkCopyStepSubtitle()"></div>
-        <div class="bc-progress" aria-hidden="true">
-          <i :class="bulkCopyStep >= 1 ? 'on' : ''"></i>
-          <i :class="bulkCopyStep >= 2 ? 'on' : ''"></i>
-          <i :class="bulkCopyStep >= 3 ? 'on' : ''"></i>
-        </div>
-        <div class="sh-b" x-ref="bulkCopyBody">
-          <!-- 第 1/3 步：选模式与时段 -->
-          <div class="bc-step-pane" x-show="bulkCopyStep === 1">
-            <div class="bc-sec">
-              <div class="sh-label" x-text="bulkTargetLocked() ? '从哪个模式导入' : '复制到哪个模式'"></div>
-              <div class="bc-mode-grid" x-show="!bulkTargetLocked()">
-                <template x-for="m in bulkTargetOptions()" :key="'bct_' + m">
-                  <button type="button" class="bc-mode-pill num" :class="bulkCopyTarget === m ? 'on' : ''" @click="selectBulkCopyTarget(m)" x-text="bulkModePillLabel(m)"></button>
-                </template>
-              </div>
-              <div class="bc-mode-grid" x-show="bulkTargetLocked()">
-                <template x-for="m in bulkSourceOptions()" :key="'bcs_' + m">
-                  <button type="button" class="bc-mode-pill num" :class="bulkCopySource === m ? 'on' : ''" @click="selectBulkCopySource(m)" x-text="bulkModePillLabel(m)"></button>
-                </template>
-              </div>
+        <div class="sh-h"><h3 x-text="bulkCopyTitle || '复制排课'"></h3><button type="button" class="ibtn faint" @click="closeBulkCopyDialog()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+        <div class="sh-sub ellipsis num" x-text="'已选 ' + bulkSelectedSourceSlots().length + '/' + bulkSourceSlots().length + ' 条 · 原样保留每条时段的星期'"></div>
+        <div class="sh-b">
+          <div class="bc-sec">
+            <div class="bc-sec-head">
+              <span class="sh-label" x-text="scheduleTableFullLabel(bulkCopySource) + '时段'"></span>
+              <button type="button" class="bc-link-btn primary" x-show="bulkSourceSlots().length > 0" @click="toggleAllBulkSourceSlots()" x-text="bulkAllSourceSelected() ? '取消全选' : '全选'"></button>
             </div>
-
-            <div class="bc-sec">
-              <div class="bc-sec-head">
-                <span class="sh-label num" x-text="'选择时段（已选 ' + bulkSelectedSourceSlots().length + '/' + bulkSourceSlots().length + '）'"></span>
-                <div class="bc-text-acts" x-show="bulkSourceSlots().length > 0">
-                  <button type="button" class="bc-link-btn primary" @click="selectAllBulkSourceSlots()">全选</button>
-                  <button type="button" class="bc-link-btn" @click="clearBulkSelectedSlots()">清空</button>
-                </div>
-              </div>
-              <div class="group plain bc-slots-card">
-                <div class="bc-empty-tip" x-show="bulkSourceSlots().length === 0">该模式暂无可复制时段</div>
-                <template x-for="slot in bulkSourceSlots()" :key="'bcslot_' + slot.id">
-                  <label class="row bc-slot-row">
-                    <input class="bc-sr-input" type="checkbox" :checked="isBulkSlotSelected(slot.id)" @change="toggleBulkSlotSelected(slot.id)" />
-                    <span class="bc-chk" :class="isBulkSlotSelected(slot.id) ? 'on' : ''" aria-hidden="true">
-                      <svg class="i xs" aria-hidden="true"><use href="#i-check"/></svg>
-                    </span>
-                    <span class="bc-slot-title ellipsis num" :class="isBulkSlotSelected(slot.id) ? 'on' : ''" x-text="slot.startTime + (slot.label ? ' · ' + slot.label : '')"></span>
-                    <span class="cap faint nowrap num" x-text="(slot.steps || []).length + ' 步'"></span>
-                  </label>
-                </template>
-              </div>
-            </div>
-          </div>
-
-          <!-- 第 2/3 步：竖排定规则 -->
-          <div class="bc-step-pane" x-show="bulkCopyStep === 2">
-            <div class="bc-sec">
-              <div class="sh-label">写入方式</div>
-              <div class="group plain">
-                <div class="opt-wrap">
-                  <label class="opt bc-opt">
-                    <input class="bc-sr-input" type="radio" name="bulkStrategy" value="MERGE" :checked="bulkEffectiveStrategy() === 'MERGE'" @change="bulkCopyManualStrategy = 'MERGE'" />
-                    <span class="bc-radio" :class="bulkEffectiveStrategy() === 'MERGE' ? 'on' : ''" aria-hidden="true"></span>
-                    <span class="ot"><b>合并到目标模式</b><span>保留原排课，按冲突策略合入</span></span>
-                  </label>
-                </div>
-                <div class="opt-wrap">
-                  <label class="opt bc-opt">
-                    <input class="bc-sr-input" type="radio" name="bulkStrategy" value="OVERWRITE" :checked="bulkEffectiveStrategy() === 'OVERWRITE'" @change="bulkCopyManualStrategy = 'OVERWRITE'" />
-                    <span class="bc-radio" :class="bulkEffectiveStrategy() === 'OVERWRITE' ? 'on' : ''" aria-hidden="true"></span>
-                    <span class="ot"><b>覆盖目标模式</b><span>清空目标原有排课后写入</span></span>
-                  </label>
-                </div>
-              </div>
-            </div>
-
-            <template x-if="bulkShowConflictBlock()">
-              <div class="bc-sec">
-                <div class="sh-label num" x-text="'同时段冲突（' + bulkConflictTimes().length + ' 处）'"></div>
-                <div class="group plain">
-                  <div class="opt-wrap">
-                    <label class="opt bc-opt">
-                      <input class="bc-sr-input" type="radio" name="bulkConflict" value="SKIP" :checked="bulkCopyConflictPolicy === 'SKIP'" @change="bulkCopyConflictPolicy = 'SKIP'" />
-                      <span class="bc-radio" :class="bulkCopyConflictPolicy === 'SKIP' ? 'on' : ''" aria-hidden="true"></span>
-                      <span class="ot"><b>跳过同时段</b><span>保留目标原时段</span></span>
-                    </label>
+            <div class="group plain bc-slots-card">
+              <div class="bc-empty-tip" x-show="bulkSourceSlots().length === 0">暂无可复制时段</div>
+              <template x-for="slot in bulkSourceSlots()" :key="'bcslot_' + slot.id">
+                <label class="row bc-slot-row">
+                  <input class="bc-sr-input" type="checkbox" :checked="isBulkSlotSelected(slot.id)" @change="toggleBulkSlotSelected(slot.id)" />
+                  <span class="bc-chk" :class="isBulkSlotSelected(slot.id) ? 'on' : ''" aria-hidden="true">
+                    <svg class="i xs" aria-hidden="true"><use href="#i-check"/></svg>
+                  </span>
+                  <div class="r-main" style="min-width:0">
+                    <div class="bc-slot-title ellipsis num" :class="isBulkSlotSelected(slot.id) ? 'on' : ''" x-text="slot.startTime + ' · ' + (slot.label || '串播')"></div>
+                    <div class="cap faint ellipsis num" x-text="formatDaysBadge(slot.daysOfWeek) + ' · ' + ((slot.steps || []).length) + ' 个步骤' + (slot.enabled === false ? ' · 已停用' : '')"></div>
                   </div>
-                  <div class="opt-wrap">
-                    <label class="opt bc-opt">
-                      <input class="bc-sr-input" type="radio" name="bulkConflict" value="REPLACE" :checked="bulkCopyConflictPolicy === 'REPLACE'" @change="bulkCopyConflictPolicy = 'REPLACE'" />
-                      <span class="bc-radio" :class="bulkCopyConflictPolicy === 'REPLACE' ? 'on' : ''" aria-hidden="true"></span>
-                      <span class="ot"><b>替换同时段</b><span>用来源时段覆盖目标</span></span>
-                    </label>
-                  </div>
-                  <div class="opt-wrap">
-                    <label class="opt bc-opt">
-                      <input class="bc-sr-input" type="radio" name="bulkConflict" value="APPEND_STEPS" :checked="bulkCopyConflictPolicy === 'APPEND_STEPS'" @change="bulkCopyConflictPolicy = 'APPEND_STEPS'" />
-                      <span class="bc-radio" :class="bulkCopyConflictPolicy === 'APPEND_STEPS' ? 'on' : ''" aria-hidden="true"></span>
-                      <span class="ot"><b>追加步骤</b><span>追加到目标同时段末尾</span></span>
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </template>
-          </div>
-
-          <!-- 第 3/3 步：纯结果预览（无任何单选/切换控件） -->
-          <div class="bc-step-pane" x-show="bulkCopyStep === 3">
-            <div class="bc-summary" :class="bulkCopyResultPlan().summaryTone === 'danger' ? 'is-danger' : 'is-calm'">
-              <svg class="i sm" x-show="bulkCopyResultPlan().summaryTone === 'danger'" aria-hidden="true"><use href="#i-alert"/></svg>
-              <span class="num" x-text="bulkCopyResultPlan().summaryText"></span>
-            </div>
-            <div class="group plain bc-result-list">
-              <template x-for="(item, idx) in bulkCopyResultPlan().items" :key="'bcres_' + item.sortKey + '_' + idx">
-                <div class="bc-result-row">
-                  <span class="bc-res-time num" :class="item.badgeKind === 'keep' ? 'is-keep' : ''" x-text="item.time"></span>
-                  <div class="bc-res-main">
-                    <b class="ellipsis" :class="item.badgeKind === 'keep' ? 'is-keep' : ''" x-text="item.title"></b>
-                    <span class="ellipsis num" x-text="item.subtitle"></span>
-                  </div>
-                  <span class="bc-badge" :class="'is-' + item.badgeKind" x-text="item.badgeText"></span>
-                </div>
+                </label>
               </template>
             </div>
-            <div class="bc-foot-note">共用原计划进度</div>
+          </div>
+
+          <div class="bc-sec" x-show="!bulkTargetEmpty()">
+            <div class="sh-label">写入方式</div>
+            <div class="group plain">
+              <div class="opt-wrap">
+                <label class="opt bc-opt">
+                  <input class="bc-sr-input" type="radio" name="bulkStrategy" value="MERGE" :checked="bulkCopyStrategy === 'MERGE'" @change="bulkCopyStrategy = 'MERGE'" />
+                  <span class="bc-radio" :class="bulkCopyStrategy === 'MERGE' ? 'on' : ''" aria-hidden="true"></span>
+                  <span class="ot"><b x-text="'合并到' + scheduleTableFullLabel(bulkCopyTarget)"></b><span>保留对方已有不冲突排课</span></span>
+                </label>
+              </div>
+              <div class="opt-wrap">
+                <label class="opt bc-opt">
+                  <input class="bc-sr-input" type="radio" name="bulkStrategy" value="OVERWRITE_TARGET" :checked="bulkCopyStrategy === 'OVERWRITE_TARGET'" @change="bulkCopyStrategy = 'OVERWRITE_TARGET'" />
+                  <span class="bc-radio" :class="bulkCopyStrategy === 'OVERWRITE_TARGET' ? 'on' : ''" aria-hidden="true"></span>
+                  <span class="ot"><b>覆盖目标课表</b><span x-text="'清空' + scheduleTableFullLabel(bulkCopyTarget) + '原有全部时段后写入'"></span></span>
+                </label>
+              </div>
+            </div>
+          </div>
+
+          <div class="bc-sec" x-show="bulkShowConflictBlock()">
+            <div class="sh-label num" style="color:var(--amber)" x-text="'检测到 ' + bulkCopyPrecheck().conflicts.length + ' 处时间重叠'"></div>
+            <div class="group plain">
+              <div class="opt-wrap">
+                <label class="opt bc-opt">
+                  <input class="bc-sr-input" type="radio" name="bulkConflict" value="SKIP" :checked="bulkCopyConflictPolicy === 'SKIP'" @change="bulkCopyConflictPolicy = 'SKIP'" />
+                  <span class="bc-radio" :class="bulkCopyConflictPolicy === 'SKIP' ? 'on' : ''" aria-hidden="true"></span>
+                  <span class="ot"><b>跳过冲突</b><span>保留对方原有排课不动，仅写入不冲突部分</span></span>
+                </label>
+              </div>
+              <div class="opt-wrap">
+                <label class="opt bc-opt">
+                  <input class="bc-sr-input" type="radio" name="bulkConflict" value="REPLACE" :checked="bulkCopyConflictPolicy === 'REPLACE'" @change="bulkCopyConflictPolicy = 'REPLACE'" />
+                  <span class="bc-radio" :class="bulkCopyConflictPolicy === 'REPLACE' ? 'on' : ''" aria-hidden="true"></span>
+                  <span class="ot"><b>覆盖替换（仅替换重叠星期）</b><span>按重叠星期精准替换，保留未冲突星期</span></span>
+                </label>
+              </div>
+            </div>
           </div>
         </div>
         <div class="sh-f">
-          <button type="button" class="btn" x-show="bulkCopyStep === 1" @click="closeBulkCopyDialog()">取消</button>
-          <button type="button" class="btn" x-show="bulkCopyStep > 1" @click="goBulkCopyStep(bulkCopyStep - 1)">上一步</button>
-          <button type="button" class="btn primary" x-show="bulkCopyStep < 3" :disabled="!canProceedBulkCopyStep1()" @click="goBulkCopyStep(bulkCopyStep + 1)">下一步</button>
-          <button type="button" class="btn" x-show="bulkCopyStep === 3" :class="bulkCopyResultPlan().isDestructiveOverwrite ? 'danger' : 'primary'" :disabled="!canConfirmBulkCopy()" @click="submitBulkCopy()" x-text="bulkCopyConfirmLabel()"></button>
+          <button type="button" class="btn" @click="closeBulkCopyDialog()">取消</button>
+          <button type="button" class="btn primary" :disabled="!canConfirmBulkCopy()" @click="submitBulkCopy()" x-text="isPending('bulkCopy') ? '写入中…' : ('确认 (' + bulkSelectedSourceSlots().length + ')')"></button>
         </div>
       </div>
     </div>
@@ -842,8 +789,8 @@
         <div class="batchbar">
           <button type="button" class="btn ghost sm" @click="exitSelectionMode()">取消</button>
           <b x-text="'已选 ' + selectedSlotIds.length"></b>
-          <button type="button" class="btn" :disabled="selectedSlotIds.length === 0 || isPending('bulkCopy') || isPending('batchDelete')" @click="openCopyModeFromSelection()">复制</button>
-          <button type="button" class="btn danger" :disabled="selectedSlotIds.length === 0 || isPending('bulkCopy') || isPending('batchDelete')" @click="openBatchDeleteConfirm()">删除</button>
+          <button type="button" class="btn primary" :disabled="selectedSlotIds.length === 0 || isPending('bulkCopy') || isPending('batchDelete') || isScheduleWriteDisabled()" @click="directCopyFromSelection()" x-text="'复制到' + scheduleTableShortLabel(oppositeScheduleTable(selectionMode))"></button>
+          <button type="button" class="btn danger" :disabled="selectedSlotIds.length === 0 || isPending('bulkCopy') || isPending('batchDelete') || isScheduleWriteDisabled()" @click="openBatchDeleteConfirm()">删除</button>
         </div>
       </div>
     </template>
@@ -1568,6 +1515,10 @@
           <svg class="i xs" aria-hidden="true"><use href="#i-timer"/></svg>
           <span class="ellipsis" x-text="newSlotTemplateHint"></span>
         </div>
+        <div class="slot-inline-err" x-show="!!newSlotError" role="alert">
+          <svg class="i xs" aria-hidden="true"><use href="#i-alert"/></svg>
+          <span x-text="newSlotError"></span>
+        </div>
         <div class="sh-label">触发时间</div>
         <button type="button" class="slot-time-box num" @click="openSlotTimeWheel()">
           <span x-text="newSlotTime || '16:25'"></span>
@@ -1575,6 +1526,21 @@
         </button>
         <div class="sh-label">时段名称</div>
         <input id="newSlotLabelInput" type="text" class="slot-name-in" x-model="newSlotLabel" maxlength="16" placeholder="如：放学磨耳朵" />
+        <div class="slot-wd-sec">
+          <div class="slot-wd-head">
+            <span class="sh-label" style="margin:0">选择星期</span>
+            <div class="slot-wd-presets">
+              <button type="button" class="slot-wd-chip" @click="setSlotDraftDaysPreset('add', 'all')">每天</button>
+              <button type="button" class="slot-wd-chip" @click="setSlotDraftDaysPreset('add', 'weekdays')">工作日</button>
+              <button type="button" class="slot-wd-chip" @click="setSlotDraftDaysPreset('add', 'weekend')">周末</button>
+            </div>
+          </div>
+          <div class="slot-wd-grid">
+            <template x-for="d in [1, 2, 3, 4, 5, 6, 7]" :key="'nwd_' + d">
+              <button type="button" class="slot-wd-btn" :class="isSlotDraftDaySelected('add', d) ? 'on' : ''" @click="toggleSlotDraftDay('add', d)" x-text="weekdayShortName(d)"></button>
+            </template>
+          </div>
+        </div>
         <div class="sh-label">本场音量</div>
         <div class="seg">
           <button type="button" :class="!isSlotVolumeCustom('add') ? 'on' : ''" @click="setSlotVolumeGlobal('add')">跟随全局</button>
@@ -1613,10 +1579,10 @@
       <div class="sh-b">
         <div class="group" x-show="!!schedSlotMenuSlot">
           <button type="button" class="row" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); startSlot(s)"><span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-play-o"/></svg></span><div class="r-main"><div class="r-t">立即播放本时段</div></div></button>
-          <button type="button" class="row" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); openSlotEditor(s)"><span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-edit"/></svg></span><div class="r-main"><div class="r-t">编辑时段与步骤</div></div><svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
+          <button type="button" class="row" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); openSlotEditor(s)"><span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-edit"/></svg></span><div class="r-main"><div class="r-t">编辑</div></div><svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
           <button type="button" class="row" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); packSlot(s)"><span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-download"/></svg></span><div class="r-main"><div class="r-t">离线预缓存</div></div></button>
-          <button type="button" class="row" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); copySlot(s)"><span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-copy"/></svg></span><div class="r-main"><div class="r-t">复制到其他模式</div></div></button>
-          <button type="button" class="row" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); deleteSlot(s)"><span class="r-ic" style="color:var(--danger)"><svg class="i sm" aria-hidden="true"><use href="#i-trash"/></svg></span><div class="r-main"><div class="r-t" style="color:var(--danger)">删除此时段</div></div></button>
+          <button type="button" class="row" :disabled="isScheduleWriteDisabled()" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); directCopySingleSlot(s)"><span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-copy"/></svg></span><div class="r-main"><div class="r-t" x-text="schedSlotMenuSlot ? ('复制到' + scheduleTableShortLabel(oppositeScheduleTable(schedSlotMenuSlot.mode))) : '复制'"></div></div></button>
+          <button type="button" class="row" :disabled="isScheduleWriteDisabled()" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); deleteSlot(s)"><span class="r-ic" style="color:var(--danger)"><svg class="i sm" aria-hidden="true"><use href="#i-trash"/></svg></span><div class="r-main"><div class="r-t" style="color:var(--danger)">删除</div></div></button>
         </div>
       </div>
     </div>
@@ -1901,6 +1867,10 @@
       <div class="grab"></div>
       <div class="sh-h"><h3 class="num" x-text="(slotEditDraft.startTime || '08:00') + ' · ' + ((slotEditDraft.label || '').trim() || '编辑时段')"></h3><button type="button" class="ibtn faint" @click="slotEditOpen = false" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
       <div class="sh-b">
+        <div class="slot-inline-err" x-show="!!slotEditError" role="alert">
+          <svg class="i xs" aria-hidden="true"><use href="#i-alert"/></svg>
+          <span x-text="slotEditError"></span>
+        </div>
         <div class="sh-label">时间与名称</div>
         <div class="slot-inline-row">
           <button type="button" class="slot-time-box num" @click="openSlotTimeWheel(slotEditDraft.startTime, (v) => { slotEditDraft.startTime = v; })">
@@ -1908,6 +1878,21 @@
             <svg class="i xs faint" aria-hidden="true"><use href="#i-timer"/></svg>
           </button>
           <input id="editSlotLabelInput" type="text" class="slot-name-in" x-model="slotEditDraft.label" maxlength="16" placeholder="名称（可选）" />
+        </div>
+        <div class="slot-wd-sec">
+          <div class="slot-wd-head">
+            <span class="sh-label" style="margin:0">选择星期</span>
+            <div class="slot-wd-presets">
+              <button type="button" class="slot-wd-chip" @click="setSlotDraftDaysPreset('edit', 'all')">每天</button>
+              <button type="button" class="slot-wd-chip" @click="setSlotDraftDaysPreset('edit', 'weekdays')">工作日</button>
+              <button type="button" class="slot-wd-chip" @click="setSlotDraftDaysPreset('edit', 'weekend')">周末</button>
+            </div>
+          </div>
+          <div class="slot-wd-grid">
+            <template x-for="d in [1, 2, 3, 4, 5, 6, 7]" :key="'ewd_' + d">
+              <button type="button" class="slot-wd-btn" :class="isSlotDraftDaySelected('edit', d) ? 'on' : ''" @click="toggleSlotDraftDay('edit', d)" x-text="weekdayShortName(d)"></button>
+            </template>
+          </div>
         </div>
         <div class="sh-label">本场音量</div>
         <div class="seg">
@@ -2255,52 +2240,31 @@
     </div>
   </div>
 
-  <!-- 重命名自定义模式弹窗 -->
-  <div class="modal-backdrop" x-show="customRenameOpen" :hidden="!customRenameOpen" hidden @click.self="closeCustomRename()" style="z-index:72;" x-cloak>
-    <div class="modal-sheet">
-      <div class="grab"></div>
-      <div class="sh-h"><h3>重命名自定义模式</h3><button type="button" class="ibtn faint" @click="closeCustomRename()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
-      <div class="sh-b">
-        <input type="text" class="h-in" x-model="customRenameDraft" maxlength="8" placeholder="名称（最多 8 个字）" @keydown.enter.prevent="saveCustomRename()" />
-        <div class="cap faint">留空保存将恢复为“自定义”。</div>
-      </div>
-      <div class="sh-f">
-        <button type="button" class="btn" @click="closeCustomRename()">取消</button>
-        <button type="button" class="btn primary" :disabled="isPending('saveCustomName')" @click="saveCustomRename()" x-text="isPending('saveCustomName') ? '保存中…' : '保存'"></button>
-      </div>
-    </div>
-  </div>
-
-  <!-- 播放计划模式更多操作底部 Sheet（根级挂载，避免被内容遮挡） -->
+  <!-- 播放计划课表更多操作底部 Sheet（精确 4 项） -->
   <div class="modal-backdrop" x-show="modeMenuOpen" :hidden="!modeMenuOpen" hidden @click.self="closeModeMenu()" style="z-index:76;" x-cloak>
     <div class="modal-sheet">
       <div class="grab"></div>
-      <div class="sh-h"><h3 x-text="modeLabel(schedMode) + ' · 更多操作'"></h3><button type="button" class="ibtn faint" @click="closeModeMenu()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-h"><h3 x-text="scheduleTableFullLabel(schedMode) + ' · 更多操作'"></h3><button type="button" class="ibtn faint" @click="closeModeMenu()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
       <div class="sh-b">
         <div class="group">
-          <button type="button" class="row" x-show="schedMode === 'CUSTOM'" @click="closeModeMenu(); openCustomRename()">
-            <span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-edit"/></svg></span>
-            <div class="r-main"><div class="r-t">重命名自定义模式</div><div class="r-s">最多 8 字，双端同步</div></div>
-            <svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg>
-          </button>
-          <button type="button" class="row" :disabled="modeSlots().length === 0" @click="closeModeMenu(); enterSelectionMode()">
+          <button type="button" class="row" :disabled="slotsOfMode(schedMode).length === 0 || isScheduleWriteDisabled()" @click="closeModeMenu(); enterSelectionMode()">
             <span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-list-check"/></svg></span>
-            <div class="r-main"><div class="r-t">批量选择…</div></div>
+            <div class="r-main"><div class="r-t">批量选择</div></div>
             <svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg>
           </button>
-          <button type="button" class="row" :disabled="modeSlots().length === 0" @click="closeModeMenu(); openCopyModeFromCurrent()">
+          <button type="button" class="row" :disabled="isScheduleWriteDisabled()" @click="closeModeMenu(); openCopyModeFromCurrent()">
             <span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-copy"/></svg></span>
-            <div class="r-main"><div class="r-t">复制到其他模式…</div></div>
+            <div class="r-main"><div class="r-t" x-text="'复制到' + scheduleTableShortLabel(oppositeScheduleTable(schedMode))"></div></div>
             <svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg>
           </button>
-          <button type="button" class="row" @click="closeModeMenu(); openCopyModeFromEmpty()">
+          <button type="button" class="row" :disabled="isScheduleWriteDisabled()" @click="closeModeMenu(); openCopyModeFromEmpty()">
             <span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-download"/></svg></span>
-            <div class="r-main"><div class="r-t">从其他模式导入…</div></div>
+            <div class="r-main"><div class="r-t" x-text="'从' + scheduleTableShortLabel(oppositeScheduleTable(schedMode)) + '导入'"></div></div>
             <svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg>
           </button>
-          <button type="button" class="row" :disabled="modeSlots().length === 0" @click="closeModeMenu(); openClearModeConfirm()">
+          <button type="button" class="row" :disabled="slotsOfMode(schedMode).length === 0 || isScheduleWriteDisabled()" @click="closeModeMenu(); openClearModeConfirm()">
             <span class="r-ic" style="color:var(--danger)"><svg class="i sm" aria-hidden="true"><use href="#i-trash"/></svg></span>
-            <div class="r-main"><div class="r-t" style="color:var(--danger)">清空当前模式</div></div>
+            <div class="r-main"><div class="r-t" style="color:var(--danger)">清空当前课表</div></div>
           </button>
         </div>
       </div>

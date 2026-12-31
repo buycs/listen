@@ -17,7 +17,7 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 版本锁定 v234 与原型骨架红线检查
-assert.ok(html.includes('js/app.js?v=244') && sw.includes('xunting-shell-v244') && js.includes("webShellVersion: 'v244'"));
+assert.ok(html.includes('js/app.js?v=245') && sw.includes('xunting-shell-v245') && js.includes("webShellVersion: 'v245'"));
 
 const stepStart = html.indexOf('<!-- 编辑播放步骤弹窗');
 const stepEnd = html.indexOf('<!-- ', stepStart + 10);
@@ -134,7 +134,7 @@ app.scheduleStepPreview = () => {};
     { id: 12, name: '章节书', playMode: 'SLIDING_WINDOW', trackCount: 15, windowSize: 3, stepSize: 1 }
   ];
   app.scheduleState.slots = [
-    { id: 5, mode: 'SCHOOL_DAY', startTime: '18:00', steps: [] }
+    { id: 5, mode: 'REGULAR', startTime: '18:00', daysOfWeek: [1, 2, 3, 4, 5], steps: [] }
   ];
   app.status.roles = [
     { id: 'r1', name: '大宝', colorHex: '#3B6E8C' },

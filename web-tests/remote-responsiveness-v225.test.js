@@ -23,11 +23,11 @@ const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 
 // 1. 三处版本号同步为 v234
-assert.ok(html.includes('js/app.js?v=244'), 'index.html app.js 版本应为 v234');
-assert.ok(html.includes('js/transport.js?v=244'), 'index.html transport.js 版本应为 v234');
-assert.ok(html.includes('js/crypto.js?v=244'), 'index.html crypto.js 版本应为 v234');
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v244'"), 'sw.js CACHE_NAME 应为 xunting-shell-v244');
-assert.ok(appSource.includes("webShellVersion: 'v244'"), 'app.js webShellVersion 应为 v234');
+assert.ok(html.includes('js/app.js?v=245'), 'index.html app.js 版本应为 v234');
+assert.ok(html.includes('js/transport.js?v=245'), 'index.html transport.js 版本应为 v234');
+assert.ok(html.includes('js/crypto.js?v=245'), 'index.html crypto.js 版本应为 v234');
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v245'"), 'sw.js CACHE_NAME 应为 xunting-shell-v245');
+assert.ok(appSource.includes("webShellVersion: 'v245'"), 'app.js webShellVersion 应为 v234');
 
 // 运行环境桩
 global.crypto = webcrypto;
@@ -100,7 +100,7 @@ async function flush(n = 10) {
   // 3. queueUnchanged 空队列与哈希不匹配防重入兜底
   const sent = [];
   const app = xuntingApp();
-  assert.equal(app.webShellVersion, 'v244');
+  assert.equal(app.webShellVersion, 'v245');
   app.transport = {
     async sendCommand(action, payload) {
       sent.push({ action, payload });
@@ -277,7 +277,7 @@ async function flush(n = 10) {
       return {};
     }
   };
-  schApp.applyScheduleSnapshot({ bootId: 'b1', rev: 5, tsMs: Date.now(), plans: [], slots: [{ id: 1, mode: 'SCHOOL_DAY', startTime: '08:00', enabled: true, steps: [] }], folders: [], weekdays: {} }, true);
+  schApp.applyScheduleSnapshot({ bootId: 'b1', rev: 5, tsMs: Date.now(), scheduleSchemaVersion: 2, plans: [], slots: [{ id: 1, mode: 'REGULAR', startTime: '08:00', daysOfWeek: [1, 2, 3, 4, 5], enabled: true, steps: [] }], folders: [], weekdays: {} }, true);
   const slot = schApp.scheduleState.slots[0];
   timers.length = 0;
   await schApp.toggleSlotEnabled(slot, false);
@@ -286,7 +286,7 @@ async function flush(n = 10) {
   const fbTimer1 = timers.find((t) => t.ms === 2000 && !t.cleared);
   assert.ok(fbTimer1, '写排课成功后应注册 2s 兜底定时器');
   // 模拟 2s 内收到更高 rev 推送 → 自动取消兜底
-  schApp.applyScheduleSnapshot({ bootId: 'b1', rev: 6, tsMs: Date.now(), plans: [], slots: [{ id: 1, mode: 'SCHOOL_DAY', startTime: '08:00', enabled: false, steps: [] }], folders: [], weekdays: {} }, true);
+  schApp.applyScheduleSnapshot({ bootId: 'b1', rev: 6, tsMs: Date.now(), scheduleSchemaVersion: 2, plans: [], slots: [{ id: 1, mode: 'REGULAR', startTime: '08:00', daysOfWeek: [1, 2, 3, 4, 5], enabled: false, steps: [] }], folders: [], weekdays: {} }, true);
   assert.equal(fbTimer1.cleared, true, '收到新 rev 推送后应取消 2s 兜底定时器');
 
   // 模拟 2s 内未收到新 rev → 到点自动补拉

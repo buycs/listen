@@ -27,12 +27,12 @@ const transport = require(path.join(webRoot, 'js/transport.js'));
 const qrEncoder = require(path.join(webRoot, 'js/qr-encoder.js'));
 
 // 1. 壳版本号同步 v243
-assert.ok(html.includes('css/style.css?v=244'), 'index.html style.css 应为 v244');
-assert.ok(html.includes('js/qr-encoder.js?v=244'), 'index.html 应引入 qr-encoder.js?v=244');
-assert.ok(html.includes('js/app.js?v=244'), 'index.html app.js 应为 v244');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v244';"), 'sw.js CACHE_NAME 应为 xunting-shell-v244');
-assert.ok(sw.includes('./js/qr-encoder.js?v=244'), 'sw.js 应预缓存 qr-encoder.js?v=244');
-assert.ok(appSource.includes("webShellVersion: 'v244'"), 'app.js webShellVersion 应为 v244');
+assert.ok(html.includes('css/style.css?v=245'), 'index.html style.css 应为 v244');
+assert.ok(html.includes('js/qr-encoder.js?v=245'), 'index.html 应引入 qr-encoder.js?v=245');
+assert.ok(html.includes('js/app.js?v=245'), 'index.html app.js 应为 v244');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v245';"), 'sw.js CACHE_NAME 应为 xunting-shell-v245');
+assert.ok(sw.includes('./js/qr-encoder.js?v=245'), 'sw.js 应预缓存 qr-encoder.js?v=245');
+assert.ok(appSource.includes("webShellVersion: 'v245'"), 'app.js webShellVersion 应为 v244');
 
 // 2. UI 结构与去黑话断言
 const headerMatch = html.match(/<header class="topbar"[\s\S]*?<\/header>/);

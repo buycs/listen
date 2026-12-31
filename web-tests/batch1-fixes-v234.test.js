@@ -23,7 +23,7 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 assert.ok(!/\bconfirm\s*\(/.test(js), 'app.js 不得残留任何原生 confirm() 调用');
 assert.ok(css.includes('.dialog-wrap') && css.includes('.dialog .d-acts'), 'style.css 缺少居中确认框样式');
 assert.ok(html.includes('x-show="confirmDialog.open"'), 'index.html 缺少全局通用确认框 confirmDialog');
-assert.ok(html.includes('x-show="schedMode === \'CUSTOM\'" @click="closeModeMenu(); openCustomRename()"'), '重命名自定义模式入口仅应在 CUSTOM 模式显示');
+assert.ok(!html.includes('customRenameOpen'), 'v245 应已下线旧版「重命名自定义模式」弹层');
 assert.ok(html.includes('r="39.25"') && html.includes('stroke-dasharray="246.615"'), 'Web 大播放键外圈细环半径与周长应收紧为 r=39.25 / 246.615');
 assert.ok(css.includes('stroke-width: 1.75;'), 'Web 大播放键外圈细环线宽应为 1.75');
 assert.ok(js.includes('const C = 246.615;') && !js.includes('251.327'), 'app.js 进度环周长应统一为 246.615');
@@ -127,12 +127,9 @@ app.toast = () => {};
   const summary = app.healthSummaryLine();
   assert.ok(summary.includes('31℃') && summary.includes('充电中'), '摘要应含 ℃ 与充电中');
 
-  // 7. 星期角标保持原样（学 / 休 / 自）
-  app.customModeName = '假期班';
-  app.schedMode = 'REST_DAY';
-  app.scheduleState.weekdays = { SCHOOL_DAY: 1, REST_DAY: 0, CUSTOM: 2 };
-  assert.equal(app.weekdayOwnerShort(0), '学');
-  assert.equal(app.weekdayOwnerShort(1), '自');
+  // 7. v245 已彻底下线旧星期角标与旧周映射写入
+  assert.equal(typeof app.toggleWeekday, 'undefined', 'v245 不应再暴露 toggleWeekday');
+  assert.equal(typeof app.weekdayOwnerShort, 'undefined', 'v245 不应再暴露 weekdayOwnerShort');
 
   console.log('PASS batch1 fixes v234 regression');
 })().catch((err) => {

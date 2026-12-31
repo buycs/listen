@@ -18,7 +18,7 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 版本锁定 v234 与 HTML 结构核验
-assert.ok(html.includes('js/app.js?v=244') && sw.includes('xunting-shell-v244') && js.includes("webShellVersion: 'v244'"));
+assert.ok(html.includes('js/app.js?v=245') && sw.includes('xunting-shell-v245') && js.includes("webShellVersion: 'v245'"));
 
 const addStart = html.indexOf('<!-- 添加时段弹窗 -->');
 const addEnd = html.indexOf('<!-- 时段更多操作弹层 -->', addStart);
@@ -92,10 +92,17 @@ vm.runInNewContext(js, ctx, { filename: 'app.js' });
 
 const app = ctx.xuntingApp();
 const sent = [];
-app.cmd = async (name, payload) => {
-  sent.push({ name, payload });
-  app.lastCmdError = null;
-  return { ok: true, id: 101 };
+let mockSendError = null;
+app.transport = {
+  async sendCommand(name, payload) {
+    sent.push({ name, payload });
+    if (mockSendError) {
+      const err = mockSendError;
+      mockSendError = null;
+      throw err;
+    }
+    return { ok: true, id: 101 };
+  }
 };
 app.$nextTick = () => {};
 app.$refs = {};
@@ -104,23 +111,35 @@ app.toast = () => {};
 
 (async () => {
   app.status.settings = { speakerDefaultVol: 50, scheduleHeadsetVol: 45, headsetMaxVol: 48 };
-  app.schedMode = 'SCHOOL_DAY';
+  app.schedMode = 'REGULAR';
 
-  // 新增态默认跟随全局
+  // 新增态常规课表默认星期为空，保存时必须拦截并内联提示
   app.openAddSlotSheet();
   assert.equal(app.addSlotSheetOpen, true);
   assert.equal(app.isSlotVolumeCustom('add'), false);
+  assert.deepEqual(JSON.parse(JSON.stringify(app.newSlotDays)), []);
   app.newSlotTime = '07:30';
   app.newSlotLabel = '晨读';
   await app.addSlot();
+  assert.equal(sent.length, 0, '未选择星期时应拦截保存');
+  assert.equal(app.newSlotError, '请至少选择一天');
+
+  // 勾选工作日后正常保存并携带 scheduleSchemaVersion: 2
+  app.setSlotDraftDaysPreset('add', 'weekdays');
+  await app.addSlot();
   assert.equal(sent[0].name, 'UPSERT_SLOT');
+  assert.equal(sent[0].payload.table, 'REGULAR');
+  assert.deepEqual(JSON.parse(JSON.stringify(sent[0].payload.daysOfWeek)), [1, 2, 3, 4, 5]);
+  assert.equal(sent[0].payload.scheduleSchemaVersion, 2);
   assert.equal(sent[0].payload.speakerVolOverride, null);
   assert.equal(sent[0].payload.headsetVolOverride, null);
   assert.equal(app.addSlotSheetOpen, false);
 
-  // 新增态自定义音量 + 行内步进 + 安全上限夹紧 + 滚轮回调
+  // 新增态假期课表默认全选星期 + 自定义音量 + 行内步进 + 安全上限夹紧 + 滚轮回调
   sent.length = 0;
+  app.schedMode = 'HOLIDAY';
   app.openAddSlotSheet();
+  assert.deepEqual(JSON.parse(JSON.stringify(app.newSlotDays)), [1, 2, 3, 4, 5, 6, 7]);
   app.setSlotVolumeCustom('add');
   assert.equal(app.newSlotSpeakerVol, 50);
   assert.equal(app.newSlotHeadsetVol, 45);
@@ -137,17 +156,19 @@ app.toast = () => {};
   assert.equal(app.newSlotSpeakerVol, '');
   assert.equal(app.newSlotHeadsetVol, '');
 
-  // 编辑态保留停用状态与音量覆写
+  // 编辑态回填 daysOfWeek 并保留停用状态与音量覆写
   sent.length = 0;
   app.openSlotEditor({
     id: 9,
-    mode: 'REST_DAY',
+    mode: 'HOLIDAY',
     startTime: '09:15',
+    daysOfWeek: [6, 7],
     label: '周六故事',
     enabled: false,
     speakerVolOverride: 40,
     headsetVolOverride: 30
   });
+  assert.deepEqual(JSON.parse(JSON.stringify(app.slotEditDraft.daysOfWeek)), [6, 7]);
   app.stepSlotVolume('edit', 'speaker', -5);
   assert.equal(app.slotEditDraft.speakerVol, 35);
   app.stepSlotVolume('edit', 'headset', 30);
@@ -156,8 +177,19 @@ app.toast = () => {};
   assert.equal(sent[0].name, 'UPSERT_SLOT');
   assert.equal(sent[0].payload.id, 9);
   assert.equal(sent[0].payload.enabled, false, '编辑停用时段不得误置为启用');
+  assert.deepEqual(JSON.parse(JSON.stringify(sent[0].payload.daysOfWeek)), [6, 7]);
+  assert.equal(sent[0].payload.scheduleSchemaVersion, 2);
   assert.equal(sent[0].payload.speakerVolOverride, 35);
   assert.equal(sent[0].payload.headsetVolOverride, 48);
+
+  // 编辑态命中冲突内联展示错误且不关窗
+  app.openSlotEditor({ id: 10, mode: 'REGULAR', startTime: '08:30', daysOfWeek: [2, 4], label: '撞车', enabled: true });
+  const conflictErr = new Error('08:30 在周二、四已有排课');
+  conflictErr.errorCode = 'SCHEDULE_SLOT_CONFLICT';
+  mockSendError = conflictErr;
+  await app.saveSlotEdit();
+  assert.equal(app.slotEditOpen, true, '撞车时应保持编辑弹层不关闭');
+  assert.equal(app.slotEditError, '08:30 在周二、四已有排课');
 
   console.log('PASS slot editor batch2 v234 regression');
 })().catch((err) => {

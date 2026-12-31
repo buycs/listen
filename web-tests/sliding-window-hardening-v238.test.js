@@ -13,9 +13,9 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 三处版本同步递增至 v238 且镜像一致
-assert.ok(html.includes('css/style.css?v=244') && html.includes('js/app.js?v=244'), 'index.html 未递增至 v238');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v244';") && sw.includes('./js/app.js?v=244'), 'sw.js 未递增至 v238');
-assert.ok(js.includes("webShellVersion: 'v244'"), 'app.js webShellVersion 未递增至 v238');
+assert.ok(html.includes('css/style.css?v=245') && html.includes('js/app.js?v=245'), 'index.html 未递增至 v238');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v245';") && sw.includes('./js/app.js?v=245'), 'sw.js 未递增至 v238');
+assert.ok(js.includes("webShellVersion: 'v245'"), 'app.js webShellVersion 未递增至 v238');
 
 // 2. HTML 只读「本窗已播天数」、重新计天提示与上界禁用
 assert.ok(html.includes('本窗已播天数'), 'index.html 缺少只读本窗已播天数文案');

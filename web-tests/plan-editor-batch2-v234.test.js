@@ -18,7 +18,7 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 版本锁定 v238
-assert.ok(html.includes('js/app.js?v=244') && sw.includes('xunting-shell-v244') && js.includes("webShellVersion: 'v244'"));
+assert.ok(html.includes('js/app.js?v=245') && sw.includes('xunting-shell-v245') && js.includes("webShellVersion: 'v245'"));
 
 // 2. 全局弹层位置与层级关系
 const slotMenuPos = html.indexOf('<!-- 时段更多操作弹层 -->');
@@ -194,8 +194,8 @@ app.loadScheduleState = async () => {};
   app.scheduleState = {
     plans: [samplePlan, seqPlan],
     slots: [
-      { id: 1, mode: 'SCHOOL_DAY', startTime: '07:30', steps: [{ id: 11, planId: 12 }] },
-      { id: 2, mode: 'REST_DAY', startTime: '09:00', steps: [{ id: 12, planId: 12 }] }
+      { id: 1, mode: 'REGULAR', startTime: '07:30', daysOfWeek: [1, 2, 3, 4, 5], steps: [{ id: 11, planId: 12 }] },
+      { id: 2, mode: 'HOLIDAY', startTime: '09:00', daysOfWeek: [1, 2, 3, 4, 5, 6, 7], steps: [{ id: 12, planId: 12 }] }
     ],
     folders: []
   };
