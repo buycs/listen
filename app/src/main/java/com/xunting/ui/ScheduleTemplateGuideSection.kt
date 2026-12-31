@@ -34,6 +34,8 @@ import com.xunting.ui.theme.LocalHearthColors
 internal fun ScheduleEmptyTemplateGuide(
     templates: List<ScheduleSlotTemplate>,
     onApplyTemplate: (ScheduleSlotTemplate) -> Unit,
+    importFromOtherLabel: String? = null,
+    onImportFromOther: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
@@ -65,7 +67,7 @@ internal fun ScheduleEmptyTemplateGuide(
                 )
             }
             Text(
-                text = "暂无时段",
+                text = "当前课表暂无时段",
                 fontSize = 15.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colors.onSurface
@@ -77,6 +79,17 @@ internal fun ScheduleEmptyTemplateGuide(
                 color = extended.ink3,
                 textAlign = TextAlign.Center
             )
+            if (!importFromOtherLabel.isNullOrBlank() && onImportFromOther != null) {
+                HearthPillButton(
+                    text = importFromOtherLabel,
+                    onClick = onImportFromOther,
+                    variant = HearthButtonVariant.Tonal,
+                    height = 34.dp,
+                    fontSize = 12.5f,
+                    horizontalPadding = 14.dp,
+                    modifier = Modifier.padding(top = 4.dp)
+                )
+            }
         }
 
         HearthSectionHeader(title = "常用排课样板")
@@ -98,7 +111,7 @@ internal fun ScheduleEmptyTemplateGuide(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
                                 text = template.name,
@@ -122,7 +135,7 @@ internal fun ScheduleEmptyTemplateGuide(
                             )
                         }
                         Text(
-                            text = template.subtitle,
+                            text = "${template.daysBadgeText} · ${template.subtitle}",
                             fontSize = 12.5.sp,
                             lineHeight = 17.sp,
                             color = extended.ink3,

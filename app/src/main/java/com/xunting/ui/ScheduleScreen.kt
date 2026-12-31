@@ -12,7 +12,6 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -92,10 +91,13 @@ import com.xunting.domain.compiler.PlanModeParams
 import com.xunting.domain.compiler.PlanTrackSelection
 import com.xunting.domain.compiler.StepPreviewCalculator
 import com.xunting.domain.schedule.CrossDayPreview
-import com.xunting.domain.schedule.ScheduleEmptyGuideMode
+import com.xunting.domain.schedule.ScheduleDaysOfWeek
+import com.xunting.domain.schedule.ScheduleMergeConflictPolicy
 import com.xunting.domain.schedule.ScheduleModeResolver
 import com.xunting.domain.schedule.ScheduleSlotTemplate
 import com.xunting.domain.schedule.ScheduleSlotTemplatePolicy
+import com.xunting.domain.schedule.ScheduleTable
+import com.xunting.domain.schedule.ScheduleWriteStrategy
 import com.xunting.domain.schedule.SlidingRoundsRuntime
 import com.xunting.domain.schedule.SlidingWindowCalculator
 import com.xunting.ui.theme.LocalHearthColors
@@ -110,10 +112,19 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/** 双课表极简复制/导入勾选弹窗请求（彻底移除源/目标模式选择区） */
+private data class DualTableCopySheetRequest(
+    val title: String,
+    val sourceTable: ScheduleTable,
+    val targetTable: ScheduleTable
+)
+
 /**
- * 四模式排课页（炉边 Hearth 旗舰版，对齐 Web v230）：
- * 顶栏固定不透明吸顶（无 ···）、严格 4 行无框 Hero、日程时间线/计划库双段切换、
- * 4dp 呼吸断触竖向时间线、右缘对齐模式与时段 ···、全部弹层与弹窗 100% 换用 Hearth 基础件。
+ * 双课表排课页（炉边 Hearth 旗舰版，v2：常规/假期双表 + daysOfWeek）：
+ * - 顶部常驻「假期模式」开关管控实际生效课表，拨动同步切换查看 Tab；
+ * - 下方「常规 | 假期」等宽双 Tab 纯切查看/编辑视图，彻底去除长按与旧星期绑定模式；
+ * - 紧凑星期筛选胶囊条（全部/一..日）+ 区分「整表空」与「仅当天无排课」双空态；
+ * - 极简复制/导入流：单条与批量无冲突直达写入，有冲突按需确认精确重叠星期扣减。
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -143,26 +154,26 @@ fun ScheduleScreen(
         }
     }
 
-    // 空字符串表示尚未手动选择；首帧直接用今天实际生效的模式，避免先闪一下上学日
-    var selectedModeName by rememberSaveable { mutableStateOf("") }
-    val todayMode = remember(ui.configs, ui.control) {
-        if (ui.configs.isEmpty()) {
-            ScheduleMode.SCHOOL_DAY
-        } else {
-            val nowSec = System.currentTimeMillis() / 1000L
-            val todayBit = ScheduleModeResolver.dayOfWeekBit(LocalDate.now())
-            ScheduleModeResolver.resolveModeForDay(
-                control = ui.control.copy(isPaused = false, pausedUntilEpochSec = null),
-                configs = ui.configs,
-                dayOfWeekBit = todayBit,
-                nowEpochSec = nowSec
-            ) ?: if (ui.control.isLongHoliday) ScheduleMode.LONG_HOLIDAY else ScheduleMode.SCHOOL_DAY
-        }
+    val todayIsoDay = nowMinute.toLocalDate().dayOfWeek.value
+    val activeTable = if (ui.control.isHolidayMode) ScheduleTable.HOLIDAY else ScheduleTable.REGULAR
+
+    // 默认落位：当前生效课表 + 今天对应 ISO 星期；viewingTable 仅作查看/编辑视图
+    var viewingTableName by rememberSaveable { mutableStateOf("") }
+    // 0=未初始化（落今天），-1=全部，1..7=ISO 星期
+    var selectedDayCode by rememberSaveable { mutableIntStateOf(0) }
+    val viewingTable = runCatching { ScheduleTable.valueOf(viewingTableName) }.getOrNull() ?: activeTable
+    val selectedDay: Int? = when {
+        selectedDayCode == -1 -> null
+        selectedDayCode in 1..7 -> selectedDayCode
+        else -> todayIsoDay
     }
-    val selectedMode = runCatching { ScheduleMode.valueOf(selectedModeName) }.getOrNull() ?: todayMode
-    LaunchedEffect(ui.configs, ui.control, todayMode) {
-        if (selectedModeName.isNotEmpty() || ui.configs.isEmpty()) return@LaunchedEffect
-        selectedModeName = todayMode.name
+    LaunchedEffect(ui.control.isHolidayMode, ui.slots.isNotEmpty(), ui.configs.isNotEmpty()) {
+        if (viewingTableName.isEmpty()) {
+            viewingTableName = activeTable.name
+        }
+        if (selectedDayCode == 0) {
+            selectedDayCode = todayIsoDay
+        }
     }
 
     var showPauseDialog by remember { mutableStateOf(false) }
@@ -177,11 +188,10 @@ fun ScheduleScreen(
     var changeSourcePlanId by remember { mutableStateOf<Long?>(null) }
     var addStepSlotId by remember { mutableStateOf<Long?>(null) }
     var newPlanSlotId by remember { mutableStateOf<Long?>(null) }
-    var copySlotTarget by remember { mutableStateOf<ScheduleSlotEntity?>(null) }
-    var copyOverwriteTarget by remember { mutableStateOf<Pair<ScheduleSlotEntity, ScheduleMode>?>(null) }
-    var bulkCopyRequest by remember { mutableStateOf<BulkCopyDialogRequest?>(null) }
-    var showClearModeConfirm by remember { mutableStateOf<ScheduleMode?>(null) }
-    var selectionMode by remember { mutableStateOf<ScheduleMode?>(null) }
+    var dualCopyRequest by remember { mutableStateOf<DualTableCopySheetRequest?>(null) }
+    var directCopyConflict by remember { mutableStateOf<Pair<DirectCopyPrecheckResult, Boolean>?>(null) }
+    var showClearTableConfirm by remember { mutableStateOf<ScheduleTable?>(null) }
+    var selectionTable by remember { mutableStateOf<ScheduleTable?>(null) }
     // 批量选择状态严格收口在播放计划页内部：离开计划 Tab 时本页退出组合，状态自动销毁清零
     var selectedSlotIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
@@ -250,28 +260,87 @@ fun ScheduleScreen(
         viewModel.consumePendingStepEdit()
     }
 
-    val isSelectionMode = selectionMode != null
+    val isSelectionMode = selectionTable != null
     val exitSelectionMode: () -> Unit = {
-        selectionMode = null
+        selectionTable = null
         selectedSlotIds = emptySet()
         showBatchDeleteConfirm = false
     }
-    val openImportFromOther: (ScheduleMode) -> Unit = { mode ->
-        if (ui.slots.none { it.mode != mode }) {
-            viewModel.showToast("其他模式暂无排课可导入")
+
+    val displayedTable = selectionTable ?: viewingTable
+    val oppositeTable = ScheduleV2UiStatePolicy.oppositeTable(displayedTable)
+    val tableAllSlots = remember(ui.slots, displayedTable) {
+        ScheduleV2UiStatePolicy.filterTableSlots(displayedTable, null, ui.slots)
+    }
+    val otherTableAllSlots = remember(ui.slots, oppositeTable) {
+        ScheduleV2UiStatePolicy.filterTableSlots(oppositeTable, null, ui.slots)
+    }
+    // 批量选择模式下展示当前课表全部时段，正常浏览按星期筛选
+    val displayedSlots = remember(ui.slots, displayedTable, selectedDay, isSelectionMode) {
+        ScheduleV2UiStatePolicy.filterTableSlots(
+            table = displayedTable,
+            selectedDay = if (isSelectionMode) null else selectedDay,
+            allSlots = ui.slots
+        )
+    }
+    val emptyState = remember(isSelectionMode, tableAllSlots.size, displayedSlots.size) {
+        if (isSelectionMode) ScheduleV2EmptyState.NONE
+        else ScheduleV2UiStatePolicy.resolveEmptyState(tableAllSlots.size, displayedSlots.size)
+    }
+
+    val openCopyFromCurrent: (ScheduleTable) -> Unit = { srcTable ->
+        val tgtTable = ScheduleV2UiStatePolicy.oppositeTable(srcTable)
+        val hasSrc = ui.slots.any { it.mode == srcTable.toScheduleMode() }
+        if (!hasSrc) {
+            viewModel.showToast("${ScheduleV2UiStatePolicy.tableFullLabel(srcTable)}暂无排课")
         } else {
-            bulkCopyRequest = BulkCopyDialogRequest(
-                entry = BulkCopyDialogEntry.IMPORT_TO_CURRENT,
-                currentMode = mode
+            dualCopyRequest = DualTableCopySheetRequest(
+                title = "复制到${ScheduleV2UiStatePolicy.tableShortLabel(tgtTable)}",
+                sourceTable = srcTable,
+                targetTable = tgtTable
             )
         }
     }
-    val selectionSlots = selectionMode?.let { mode ->
-        ui.slots.filter { it.mode == mode }.sortedBy { it.startTime }
-    }.orEmpty()
-    val selectedModeSlots = ui.slots.filter { it.mode == selectedMode }.sortedBy { it.startTime }
-    val displayedMode = selectionMode ?: selectedMode
-    val displayedSlots = ui.slots.filter { it.mode == displayedMode }.sortedBy { it.startTime }
+    val openImportFromOther: (ScheduleTable) -> Unit = { tgtTable ->
+        val srcTable = ScheduleV2UiStatePolicy.oppositeTable(tgtTable)
+        val hasSrc = ui.slots.any { it.mode == srcTable.toScheduleMode() }
+        if (!hasSrc) {
+            viewModel.showToast("${ScheduleV2UiStatePolicy.tableFullLabel(srcTable)}暂无排课")
+        } else {
+            dualCopyRequest = DualTableCopySheetRequest(
+                title = "从${ScheduleV2UiStatePolicy.tableShortLabel(srcTable)}导入",
+                sourceTable = srcTable,
+                targetTable = tgtTable
+            )
+        }
+    }
+    /** 单条 & 批量直达复制：无冲突零弹窗直写，有冲突按需弹出精确星期确认框 */
+    val triggerDirectCopy: (ScheduleTable, List<ScheduleSlotEntity>, Boolean) -> Unit =
+        { srcTable, slotsToCopy, exitSelectionAfter ->
+            if (slotsToCopy.isNotEmpty()) {
+                val tgtTable = ScheduleV2UiStatePolicy.oppositeTable(srcTable)
+                val precheck = ScheduleV2UiStatePolicy.precheckDirectCopy(
+                    sourceTable = srcTable,
+                    targetTable = tgtTable,
+                    selectedSlots = slotsToCopy,
+                    allSlots = ui.slots
+                )
+                if (precheck.hasConflicts) {
+                    directCopyConflict = precheck to exitSelectionAfter
+                } else {
+                    viewModel.copyTableSlots(
+                        sourceTable = srcTable,
+                        targetTable = tgtTable,
+                        slotIds = precheck.sourceSlotIds,
+                        strategy = ScheduleWriteStrategy.MERGE,
+                        conflictPolicy = ScheduleMergeConflictPolicy.SKIP,
+                        onCompleted = {
+                            if (exitSelectionAfter) exitSelectionMode()
+                        }
+                    )
+                }
+            }
+        }
 
     // 选择态下系统返回键优先退出选择，不触发 MainActivity 切回首页；并同步给 MainActivity 隐藏全局悬浮底栏
     BackHandler(enabled = isSelectionMode) { exitSelectionMode() }
@@ -280,10 +349,10 @@ fun ScheduleScreen(
         onDispose { onSelectionModeChange(false) }
     }
 
-    // 数据刷新时自动与当前模式现有槽 ID 取交集，避免残留已删 ID
-    LaunchedEffect(selectionMode, selectionSlots.map { it.id }) {
-        if (selectionMode == null) return@LaunchedEffect
-        val validIds = selectionSlots.map { it.id }.toSet()
+    // 数据刷新时自动与当前课表现有槽 ID 取交集，避免残留已删 ID
+    LaunchedEffect(selectionTable, tableAllSlots.map { it.id }) {
+        if (selectionTable == null) return@LaunchedEffect
+        val validIds = tableAllSlots.map { it.id }.toSet()
         val filtered = selectedSlotIds.intersect(validIds)
         if (filtered != selectedSlotIds) selectedSlotIds = filtered
     }
@@ -292,25 +361,14 @@ fun ScheduleScreen(
     val schedulePaused = ui.control.isEffectivelyPaused(scheduleNowSec)
     val nextSlot = ui.slots.firstOrNull { it.id == ui.nextSlotId }
     val nextAt = ui.nextTriggerAt
-    val effectiveTodayMode = ScheduleModeResolver.resolveModeForDay(
-        ui.control,
-        ui.configs,
-        ScheduleModeResolver.dayOfWeekBit(LocalDate.now()),
-        scheduleNowSec
-    )
     val heroStatusText = when {
         schedulePaused && ui.control.pausedUntilEpochSec != null -> "已暂停排课 · 到点恢复"
         schedulePaused -> "已暂停排课"
-        ui.control.isLongHoliday -> "长假期接管中"
-        effectiveTodayMode == ScheduleMode.SCHOOL_DAY -> "自动运行 · 今日上学日"
-        effectiveTodayMode == ScheduleMode.REST_DAY -> "自动运行 · 今日休息日"
-        effectiveTodayMode == ScheduleMode.CUSTOM -> "自动运行 · 今日$customModeName"
-        effectiveTodayMode == ScheduleMode.LONG_HOLIDAY -> "长假期接管中"
-        else -> "今日无排课"
+        ui.control.isHolidayMode -> "假期模式生效中"
+        else -> "常规课表生效中"
     }
     val heroStatusDot = when {
         schedulePaused -> colors.tertiary
-        effectiveTodayMode == null -> extended.offline
         else -> colors.primary
     }
     val offlineBadge = if (!schedulePaused) {
@@ -342,16 +400,27 @@ fun ScheduleScreen(
                 planSeg = index
                 if (index == 1 && isSelectionMode) exitSelectionMode()
             },
-            selectedMode = selectedMode,
-            displayedMode = displayedMode,
+            activeTable = activeTable,
+            viewingTable = viewingTable,
+            displayedTable = displayedTable,
+            selectedDay = selectedDay,
+            todayIsoDay = todayIsoDay,
+            tableAllSlotCount = tableAllSlots.size,
+            otherTableHasSlots = otherTableAllSlots.isNotEmpty(),
             displayedSlots = displayedSlots,
+            emptyState = emptyState,
             isSelectionMode = isSelectionMode,
             selectedSlotIds = selectedSlotIds,
             onTogglePause = {
                 if (schedulePaused) viewModel.setSchedulePaused(false, null)
                 else showPauseDialog = true
             },
-            onToggleLongHoliday = { viewModel.setLongHoliday(!ui.control.isLongHoliday) },
+            onToggleHolidayMode = {
+                val nextHoliday = !ui.control.isHolidayMode
+                viewModel.setHolidayMode(nextHoliday)
+                // 拨动开关联动切换查看 Tab，保持星期筛选不变
+                viewingTableName = if (nextHoliday) ScheduleTable.HOLIDAY.name else ScheduleTable.REGULAR.name
+            },
             onOpenSchedVolSheet = { showSchedVolSheet = true },
             onExitSelectionMode = exitSelectionMode,
             onToggleSelectAll = {
@@ -362,14 +431,13 @@ fun ScheduleScreen(
                     allIds
                 }
             },
-            onSelectMode = { selectedModeName = it.name },
-            onLongPressMode = { mode ->
-                bulkCopyRequest = BulkCopyDialogRequest(
-                    entry = BulkCopyDialogEntry.COPY_FROM_CURRENT,
-                    currentMode = mode
-                )
+            onSelectTableTab = { table ->
+                // 纯切查看/编辑视图，绝不改动假期模式开关，且保留当前星期筛选
+                viewingTableName = table.name
             },
-            onToggleWeekday = { viewModel.toggleWeekday(selectedMode, it) },
+            onSelectDayFilter = { day ->
+                selectedDayCode = day ?: -1
+            },
             onAddSlot = {
                 addSlotTemplate = null
                 showAddSlot = true
@@ -379,7 +447,7 @@ fun ScheduleScreen(
                 showAddSlot = true
             },
             onOpenModeMenu = { showModeMenuSheet = true },
-            onImportFromOther = { openImportFromOther(selectedMode) },
+            onImportFromOther = { openImportFromOther(viewingTable) },
             onToggleSlotSelected = { slotId ->
                 selectedSlotIds = if (slotId in selectedSlotIds) {
                     selectedSlotIds - slotId
@@ -405,18 +473,16 @@ fun ScheduleScreen(
         )
 
         // 批量选择操作栏严格作为「播放计划」页内部底部局部组件渲染，不挂载到全局 Scaffold
-        selectionMode?.let { activeMode ->
-            val activeIds = selectionSlots.map { it.id }.toSet()
+        selectionTable?.let { activeSelTable ->
+            val activeTarget = ScheduleV2UiStatePolicy.oppositeTable(activeSelTable)
+            val activeIds = tableAllSlots.map { it.id }.toSet()
+            val chosenSlots = tableAllSlots.filter { it.id in selectedSlotIds }
             ScheduleSelectionBottomBar(
+                targetShortLabel = ScheduleV2UiStatePolicy.tableShortLabel(activeTarget),
                 state = ScheduleSelectionBarState(
                     selectedCount = selectedSlotIds.count { it in activeIds },
                     onCopyToOther = {
-                        bulkCopyRequest = BulkCopyDialogRequest(
-                            entry = BulkCopyDialogEntry.COPY_SELECTED,
-                            currentMode = activeMode,
-                            preselectedSlotIds = selectedSlotIds.intersect(activeIds),
-                            exitSelectionOnConfirm = true
-                        )
+                        triggerDirectCopy(activeSelTable, chosenSlots, true)
                     },
                     onDelete = { showBatchDeleteConfirm = true }
                 ),
@@ -429,9 +495,8 @@ fun ScheduleScreen(
     ScheduleOverlayMenus(
         ui = ui,
         settings = settings,
-        customModeName = customModeName,
-        selectedMode = selectedMode,
-        selectedModeHasSlots = selectedModeSlots.isNotEmpty(),
+        viewingTable = viewingTable,
+        viewingTableHasSlots = tableAllSlots.isNotEmpty(),
         showSchedVolSheet = showSchedVolSheet,
         onDismissSchedVolSheet = { showSchedVolSheet = false },
         onSaveSchedVol = { speakerVol, headsetVol ->
@@ -443,24 +508,21 @@ fun ScheduleScreen(
         onDismissModeMenuSheet = { showModeMenuSheet = false },
         onBatchSelectMode = {
             showModeMenuSheet = false
-            selectionMode = selectedMode
+            selectionTable = viewingTable
             selectedSlotIds = emptySet()
             showBatchDeleteConfirm = false
         },
         onCopyModeToOther = {
             showModeMenuSheet = false
-            bulkCopyRequest = BulkCopyDialogRequest(
-                entry = BulkCopyDialogEntry.COPY_FROM_CURRENT,
-                currentMode = selectedMode
-            )
+            openCopyFromCurrent(viewingTable)
         },
         onImportModeFromOther = {
             showModeMenuSheet = false
-            openImportFromOther(selectedMode)
+            openImportFromOther(viewingTable)
         },
         onClearMode = {
             showModeMenuSheet = false
-            showClearModeConfirm = selectedMode
+            showClearTableConfirm = viewingTable
         },
         slotMenuTarget = slotMenuTarget,
         onDismissSlotMenu = { slotMenuTarget = null },
@@ -478,7 +540,8 @@ fun ScheduleScreen(
         },
         onCopySlotFromMenu = { slot ->
             slotMenuTarget = null
-            copySlotTarget = slot
+            val srcTable = if (slot.mode == ScheduleMode.HOLIDAY) ScheduleTable.HOLIDAY else ScheduleTable.REGULAR
+            triggerDirectCopy(srcTable, listOf(slot), false)
         },
         onDeleteSlotFromMenu = { slot ->
             slotMenuTarget = null
@@ -511,8 +574,8 @@ fun ScheduleScreen(
         settings = settings,
         allFolders = allFolders,
         customModeName = customModeName,
-        selectedMode = selectedMode,
-        selectionMode = selectionMode,
+        viewingTable = viewingTable,
+        selectionTable = selectionTable,
         selectedSlotIds = selectedSlotIds,
         viewModel = viewModel,
         showAddSlot = showAddSlot,
@@ -556,10 +619,6 @@ fun ScheduleScreen(
             editingPlanId = null
             resettingEbbinghausPlanId = planId
         },
-        copySlotTarget = copySlotTarget,
-        onCopySlotTargetChange = { copySlotTarget = it },
-        copyOverwriteTarget = copyOverwriteTarget,
-        onCopyOverwriteTargetChange = { copyOverwriteTarget = it },
         deletingPlan = deletingPlan,
         onDeletingPlanChange = { deletingPlan = it },
         deletingSlot = deletingSlot,
@@ -575,12 +634,14 @@ fun ScheduleScreen(
             showFolderPicker = true
         },
         onPendingGlobalSourceDismiss = { pendingGlobalSourcePlanId = null },
-        showClearModeConfirm = showClearModeConfirm,
-        onClearModeConfirmChange = { showClearModeConfirm = it },
+        showClearTableConfirm = showClearTableConfirm,
+        onClearTableConfirmChange = { showClearTableConfirm = it },
         showBatchDeleteConfirm = showBatchDeleteConfirm,
         onDismissBatchDeleteConfirm = { showBatchDeleteConfirm = false },
-        bulkCopyRequest = bulkCopyRequest,
-        onDismissBulkCopyRequest = { bulkCopyRequest = null },
+        dualCopyRequest = dualCopyRequest,
+        onDismissDualCopyRequest = { dualCopyRequest = null },
+        directCopyConflict = directCopyConflict,
+        onDismissDirectCopyConflict = { directCopyConflict = null },
         onExitSelectionMode = exitSelectionMode
     )
 }
@@ -602,19 +663,24 @@ private fun ScheduleMainContent(
     onToggleTheme: () -> Unit,
     planSeg: Int,
     onSelectPlanSeg: (Int) -> Unit,
-    selectedMode: ScheduleMode,
-    displayedMode: ScheduleMode,
+    activeTable: ScheduleTable,
+    viewingTable: ScheduleTable,
+    displayedTable: ScheduleTable,
+    selectedDay: Int?,
+    todayIsoDay: Int,
+    tableAllSlotCount: Int,
+    otherTableHasSlots: Boolean,
     displayedSlots: List<ScheduleSlotEntity>,
+    emptyState: ScheduleV2EmptyState,
     isSelectionMode: Boolean,
     selectedSlotIds: Set<Long>,
     onTogglePause: () -> Unit,
-    onToggleLongHoliday: () -> Unit,
+    onToggleHolidayMode: () -> Unit,
     onOpenSchedVolSheet: () -> Unit,
     onExitSelectionMode: () -> Unit,
     onToggleSelectAll: () -> Unit,
-    onSelectMode: (ScheduleMode) -> Unit,
-    onLongPressMode: (ScheduleMode) -> Unit,
-    onToggleWeekday: (Int) -> Unit,
+    onSelectTableTab: (ScheduleTable) -> Unit,
+    onSelectDayFilter: (Int?) -> Unit,
     onAddSlot: () -> Unit,
     onApplyTemplate: (ScheduleSlotTemplate) -> Unit,
     onOpenModeMenu: () -> Unit,
@@ -662,11 +728,11 @@ private fun ScheduleMainContent(
                     nowMinute = nowMinute,
                     customModeName = customModeName,
                     offlineBadge = offlineBadge,
-                    isLongHoliday = ui.control.isLongHoliday,
+                    isHolidayMode = ui.control.isHolidayMode,
                     speakerDefaultVolPercent = settings.speakerDefaultVolPercent,
                     scheduleHeadsetVolPercent = settings.scheduleHeadsetVolPercent,
                     onTogglePause = onTogglePause,
-                    onToggleLongHoliday = onToggleLongHoliday,
+                    onToggleHolidayMode = onToggleHolidayMode,
                     onOpenSchedVolSheet = onOpenSchedVolSheet
                 )
 
@@ -687,18 +753,22 @@ private fun ScheduleMainContent(
                     ScheduleTimelineSubpage(
                         ui = ui,
                         settings = settings,
-                        customModeName = customModeName,
-                        selectedMode = selectedMode,
-                        displayedMode = displayedMode,
+                        activeTable = activeTable,
+                        viewingTable = viewingTable,
+                        displayedTable = displayedTable,
+                        selectedDay = selectedDay,
+                        todayIsoDay = todayIsoDay,
+                        tableAllSlotCount = tableAllSlotCount,
+                        otherTableHasSlots = otherTableHasSlots,
                         displayedSlots = displayedSlots,
+                        emptyState = emptyState,
                         isSelectionMode = isSelectionMode,
                         selectedSlotIds = selectedSlotIds,
                         schedulePaused = schedulePaused,
                         onExitSelectionMode = onExitSelectionMode,
                         onToggleSelectAll = onToggleSelectAll,
-                        onSelectMode = onSelectMode,
-                        onLongPressMode = onLongPressMode,
-                        onToggleWeekday = onToggleWeekday,
+                        onSelectTableTab = onSelectTableTab,
+                        onSelectDayFilter = onSelectDayFilter,
                         onAddSlot = onAddSlot,
                         onApplyTemplate = onApplyTemplate,
                         onOpenModeMenu = onOpenModeMenu,
@@ -731,9 +801,8 @@ private fun ScheduleMainContent(
 private fun ScheduleOverlayMenus(
     ui: ScheduleUiState,
     settings: com.xunting.data.prefs.AppSettings,
-    customModeName: String,
-    selectedMode: ScheduleMode,
-    selectedModeHasSlots: Boolean,
+    viewingTable: ScheduleTable,
+    viewingTableHasSlots: Boolean,
     showSchedVolSheet: Boolean,
     onDismissSchedVolSheet: () -> Unit,
     onSaveSchedVol: (Int, Int) -> Unit,
@@ -770,20 +839,25 @@ private fun ScheduleOverlayMenus(
     }
 
     if (showModeMenuSheet) {
+        val otherShort = ScheduleV2UiStatePolicy.tableShortLabel(ScheduleV2UiStatePolicy.oppositeTable(viewingTable))
         ScheduleModeMenuSheet(
-            modeLabel = modeLabel(selectedMode, customModeName),
-            hasSlots = selectedModeHasSlots,
+            tableLabel = ScheduleV2UiStatePolicy.tableFullLabel(viewingTable),
+            otherShortLabel = otherShort,
+            hasSlots = viewingTableHasSlots,
             onDismiss = onDismissModeMenuSheet,
             onBatchSelect = onBatchSelectMode,
             onCopyToOther = onCopyModeToOther,
             onImportFromOther = onImportModeFromOther,
-            onClearMode = onClearMode
+            onClearTable = onClearMode
         )
     }
 
     slotMenuTarget?.let { slot ->
+        val slotTable = if (slot.mode == ScheduleMode.HOLIDAY) ScheduleTable.HOLIDAY else ScheduleTable.REGULAR
+        val otherShort = ScheduleV2UiStatePolicy.tableShortLabel(ScheduleV2UiStatePolicy.oppositeTable(slotTable))
         ScheduleSlotMenuSheet(
             slot = slot,
+            otherShortLabel = otherShort,
             hasSteps = ui.stepsBySlot[slot.id].orEmpty().isNotEmpty(),
             onDismiss = onDismissSlotMenu,
             onPlayNow = { onPlaySlotNow(slot.id) },
@@ -820,8 +894,8 @@ private fun ScheduleOverlayEditors(
     settings: com.xunting.data.prefs.AppSettings,
     allFolders: List<FolderEntity>,
     customModeName: String,
-    selectedMode: ScheduleMode,
-    selectionMode: ScheduleMode?,
+    viewingTable: ScheduleTable,
+    selectionTable: ScheduleTable?,
     selectedSlotIds: Set<Long>,
     viewModel: MainViewModel,
     showAddSlot: Boolean,
@@ -846,10 +920,6 @@ private fun ScheduleOverlayEditors(
     onDismissEditingPlan: () -> Unit,
     onChangeSourceFromPlanEditor: (Long) -> Unit,
     onResetEbbinghausFromPlanEditor: (Long) -> Unit,
-    copySlotTarget: ScheduleSlotEntity?,
-    onCopySlotTargetChange: (ScheduleSlotEntity?) -> Unit,
-    copyOverwriteTarget: Pair<ScheduleSlotEntity, ScheduleMode>?,
-    onCopyOverwriteTargetChange: (Pair<ScheduleSlotEntity, ScheduleMode>?) -> Unit,
     deletingPlan: ListeningPlanEntity?,
     onDeletingPlanChange: (ListeningPlanEntity?) -> Unit,
     deletingSlot: ScheduleSlotEntity?,
@@ -861,33 +931,42 @@ private fun ScheduleOverlayEditors(
     pendingGlobalSourcePlanId: Long?,
     onPendingGlobalSourceConfirmed: (Long) -> Unit,
     onPendingGlobalSourceDismiss: () -> Unit,
-    showClearModeConfirm: ScheduleMode?,
-    onClearModeConfirmChange: (ScheduleMode?) -> Unit,
+    showClearTableConfirm: ScheduleTable?,
+    onClearTableConfirmChange: (ScheduleTable?) -> Unit,
     showBatchDeleteConfirm: Boolean,
     onDismissBatchDeleteConfirm: () -> Unit,
-    bulkCopyRequest: BulkCopyDialogRequest?,
-    onDismissBulkCopyRequest: () -> Unit,
+    dualCopyRequest: DualTableCopySheetRequest?,
+    onDismissDualCopyRequest: () -> Unit,
+    directCopyConflict: Pair<DirectCopyPrecheckResult, Boolean>?,
+    onDismissDirectCopyConflict: () -> Unit,
     onExitSelectionMode: () -> Unit
 ) {
     if (showAddSlot) {
         AddOrEditSlotSheet(
-            mode = selectedMode,
-            customModeName = customModeName,
+            table = viewingTable,
             prefillTemplate = addSlotTemplate,
             speakerGlobalVol = settings.speakerDefaultVolPercent,
             headsetGlobalVol = settings.scheduleHeadsetVolPercent,
             headsetSafetyCap = settings.headsetMaxVolPercent,
             onDismiss = onDismissAddSlot,
-            onConfirm = { time, label, speakerVol, headsetVol ->
-                onDismissAddSlot()
-                viewModel.addSlot(selectedMode, time, label, speakerVol, headsetVol)
+            onConfirm = { time, label, daysOfWeek, speakerVol, headsetVol ->
+                viewModel.upsertSlotWithValidation(
+                    slotId = 0L,
+                    table = viewingTable,
+                    startTime = time,
+                    daysOfWeek = daysOfWeek,
+                    label = label,
+                    enabled = true,
+                    speakerVolOverride = speakerVol,
+                    headsetVolOverride = headsetVol
+                )
             }
         )
     }
     editingSlot?.let { slot ->
+        val slotTable = if (slot.mode == ScheduleMode.HOLIDAY) ScheduleTable.HOLIDAY else ScheduleTable.REGULAR
         AddOrEditSlotSheet(
-            mode = slot.mode,
-            customModeName = customModeName,
+            table = slotTable,
             initial = slot,
             steps = ui.stepsBySlot[slot.id].orEmpty().sortedBy { it.orderIndex },
             plans = ui.plans,
@@ -897,9 +976,17 @@ private fun ScheduleOverlayEditors(
             headsetGlobalVol = settings.scheduleHeadsetVolPercent,
             headsetSafetyCap = settings.headsetMaxVolPercent,
             onDismiss = onDismissEditingSlot,
-            onConfirm = { time, label, speakerVol, headsetVol ->
-                onDismissEditingSlot()
-                viewModel.updateSlot(slot.id, time, label, speakerVol, headsetVol)
+            onConfirm = { time, label, daysOfWeek, speakerVol, headsetVol ->
+                viewModel.upsertSlotWithValidation(
+                    slotId = slot.id,
+                    table = slotTable,
+                    startTime = time,
+                    daysOfWeek = daysOfWeek,
+                    label = label,
+                    enabled = slot.enabled,
+                    speakerVolOverride = speakerVol,
+                    headsetVolOverride = headsetVol
+                )
             },
             onAddStep = { onRequestAddStepFromSlotEditor(slot.id) },
             onEditStep = onEditStepFromSlotEditor,
@@ -1058,34 +1145,13 @@ private fun ScheduleOverlayEditors(
         )
     }
 
-    copySlotTarget?.let { slot ->
-        ScheduleCopySlotSheet(
-            slot = slot,
-            allSlots = ui.slots,
-            stepCount = ui.stepsBySlot[slot.id].orEmpty().size,
-            customModeName = customModeName,
-            onDismiss = { onCopySlotTargetChange(null) },
-            onSelectMode = { mode ->
-                onCopySlotTargetChange(null)
-                val conflict = hasSingleSlotTimeConflict(slot, mode, ui.slots)
-                if (conflict) {
-                    onCopyOverwriteTargetChange(slot to mode)
-                } else {
-                    viewModel.copySlotToMode(slot.id, mode, false)
-                }
-            }
-        )
-    }
-
     ScheduleConfirmDialogs(
         ui = ui,
-        customModeName = customModeName,
         deletingPlan = deletingPlan,
         deletingSlot = deletingSlot,
         deletingStep = deletingStep,
         resettingEbbinghausPlanId = resettingEbbinghausPlanId,
         pendingGlobalSourcePlanId = pendingGlobalSourcePlanId,
-        copyOverwriteTarget = copyOverwriteTarget,
         onDismissDeletePlan = { onDeletingPlanChange(null) },
         onConfirmDeletePlan = { planId ->
             onDeletingPlanChange(null)
@@ -1107,30 +1173,27 @@ private fun ScheduleOverlayEditors(
             viewModel.resetEbbinghausProgress(planId)
         },
         onDismissPendingGlobalSource = onPendingGlobalSourceDismiss,
-        onConfirmPendingGlobalSource = onPendingGlobalSourceConfirmed,
-        onDismissCopyOverwrite = { onCopyOverwriteTargetChange(null) },
-        onConfirmCopyOverwrite = { slotId, mode ->
-            onCopyOverwriteTargetChange(null)
-            viewModel.copySlotToMode(slotId, mode, true)
-        }
+        onConfirmPendingGlobalSource = onPendingGlobalSourceConfirmed
     )
 
-    showClearModeConfirm?.let { mode ->
+    showClearTableConfirm?.let { table ->
+        val mode = table.toScheduleMode()
         val slots = ui.slots.filter { it.mode == mode }
         val stepCount = slots.sumOf { ui.stepsBySlot[it.id].orEmpty().size }
         ClearModeConfirmDialog(
-            modeLabel = modeLabel(mode, customModeName),
+            modeLabel = ScheduleV2UiStatePolicy.tableFullLabel(table),
             slotCount = slots.size,
             stepCount = stepCount,
-            onDismiss = { onClearModeConfirmChange(null) },
+            onDismiss = { onClearTableConfirmChange(null) },
             onConfirm = {
-                onClearModeConfirmChange(null)
+                onClearTableConfirmChange(null)
                 viewModel.clearMode(mode)
             }
         )
     }
-    selectionMode?.let { activeMode ->
+    selectionTable?.let { activeTable ->
         if (showBatchDeleteConfirm) {
+            val activeMode = activeTable.toScheduleMode()
             val selectedSlots = ui.slots.filter { it.mode == activeMode && it.id in selectedSlotIds }
             val stepCount = selectedSlots.sumOf { ui.stepsBySlot[it.id].orEmpty().size }
             BatchDeleteSlotsConfirmDialog(
@@ -1145,17 +1208,54 @@ private fun ScheduleOverlayEditors(
             )
         }
     }
-    bulkCopyRequest?.let { request ->
-        UnifiedCopySlotsDialog(
-            request = request,
-            allSlots = ui.slots,
+    dualCopyRequest?.let { request ->
+        val sourceSlots = ui.slots.filter { it.mode == request.sourceTable.toScheduleMode() }
+        val targetSlots = ui.slots.filter { it.mode == request.targetTable.toScheduleMode() }
+        DualTableCopySheet(
+            title = request.title,
+            sourceTable = request.sourceTable,
+            targetTable = request.targetTable,
+            sourceSlots = sourceSlots,
+            targetSlots = targetSlots,
             stepsBySlot = ui.stepsBySlot,
-            customModeName = customModeName,
-            onDismiss = onDismissBulkCopyRequest,
-            onConfirm = { source, target, slotIds, strategy, conflictPolicy ->
-                onDismissBulkCopyRequest()
-                viewModel.copySlots(source, target, slotIds, strategy, conflictPolicy)
-                if (request.exitSelectionOnConfirm) onExitSelectionMode()
+            onDismiss = onDismissDualCopyRequest,
+            onConfirm = { slotIds, strategy, conflictPolicy ->
+                onDismissDualCopyRequest()
+                viewModel.copyTableSlots(
+                    sourceTable = request.sourceTable,
+                    targetTable = request.targetTable,
+                    slotIds = slotIds,
+                    strategy = strategy,
+                    conflictPolicy = conflictPolicy
+                )
+            }
+        )
+    }
+    directCopyConflict?.let { (precheck, exitAfter) ->
+        DirectCopyConflictDialog(
+            precheck = precheck,
+            onDismiss = onDismissDirectCopyConflict,
+            onSkipConflicts = {
+                onDismissDirectCopyConflict()
+                viewModel.copyTableSlots(
+                    sourceTable = precheck.sourceTable,
+                    targetTable = precheck.targetTable,
+                    slotIds = precheck.sourceSlotIds,
+                    strategy = ScheduleWriteStrategy.MERGE,
+                    conflictPolicy = ScheduleMergeConflictPolicy.SKIP,
+                    onCompleted = { if (exitAfter) onExitSelectionMode() }
+                )
+            },
+            onReplaceOverlaps = {
+                onDismissDirectCopyConflict()
+                viewModel.copyTableSlots(
+                    sourceTable = precheck.sourceTable,
+                    targetTable = precheck.targetTable,
+                    slotIds = precheck.sourceSlotIds,
+                    strategy = ScheduleWriteStrategy.MERGE,
+                    conflictPolicy = ScheduleMergeConflictPolicy.REPLACE,
+                    onCompleted = { if (exitAfter) onExitSelectionMode() }
+                )
             }
         )
     }
@@ -1172,11 +1272,11 @@ private fun ScheduleHeroSection(
     nowMinute: LocalDateTime,
     customModeName: String,
     offlineBadge: String?,
-    isLongHoliday: Boolean,
+    isHolidayMode: Boolean,
     speakerDefaultVolPercent: Int,
     scheduleHeadsetVolPercent: Int,
     onTogglePause: () -> Unit,
-    onToggleLongHoliday: () -> Unit,
+    onToggleHolidayMode: () -> Unit,
     onOpenSchedVolSheet: () -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
@@ -1330,7 +1430,7 @@ private fun ScheduleHeroSection(
             }
         }
 
-        // 第 4 行：快捷胶囊行（长假期接管 + 通栏 [喇叭] 外放 XX% / [耳机] 耳机 XX%，360dp 单行不折行）
+        // 第 4 行：快捷胶囊行（常驻「假期模式」开关 + 通栏 [喇叭] 外放 XX% / [耳机] 耳机 XX%，360dp 单行不折行）
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1339,13 +1439,13 @@ private fun ScheduleHeroSection(
             verticalAlignment = Alignment.CenterVertically
         ) {
             HearthChip(
-                text = "长假期接管",
-                icon = if (isLongHoliday) HearthIcons.Check else HearthIcons.Sun,
-                tone = if (isLongHoliday) HearthChipTone.AccentSoft else HearthChipTone.Surface,
+                text = if (isHolidayMode) "假期模式 · 开" else "假期模式",
+                icon = if (isHolidayMode) HearthIcons.Check else HearthIcons.Sun,
+                tone = if (isHolidayMode) HearthChipTone.AccentSoft else HearthChipTone.Surface,
                 height = 32.dp,
                 horizontalPadding = 11.dp,
                 fontSize = 12f,
-                onClick = onToggleLongHoliday
+                onClick = onToggleHolidayMode
             )
             HearthCompactPill(
                 modifier = Modifier.weight(1f),
@@ -1400,23 +1500,27 @@ private fun ScheduleHeroSection(
     }
 }
 
-/** 子页 1：日程时间线 */
+/** 子页 1：日程时间线（常规/假期双 Tab + 紧凑星期筛选条 + 双空态） */
 @Composable
 private fun ScheduleTimelineSubpage(
     ui: ScheduleUiState,
     settings: com.xunting.data.prefs.AppSettings,
-    customModeName: String,
-    selectedMode: ScheduleMode,
-    displayedMode: ScheduleMode,
+    activeTable: ScheduleTable,
+    viewingTable: ScheduleTable,
+    displayedTable: ScheduleTable,
+    selectedDay: Int?,
+    todayIsoDay: Int,
+    tableAllSlotCount: Int,
+    otherTableHasSlots: Boolean,
     displayedSlots: List<ScheduleSlotEntity>,
+    emptyState: ScheduleV2EmptyState,
     isSelectionMode: Boolean,
     selectedSlotIds: Set<Long>,
     schedulePaused: Boolean,
     onExitSelectionMode: () -> Unit,
     onToggleSelectAll: () -> Unit,
-    onSelectMode: (ScheduleMode) -> Unit,
-    onLongPressMode: (ScheduleMode) -> Unit,
-    onToggleWeekday: (Int) -> Unit,
+    onSelectTableTab: (ScheduleTable) -> Unit,
+    onSelectDayFilter: (Int?) -> Unit,
     onAddSlot: () -> Unit,
     onApplyTemplate: (ScheduleSlotTemplate) -> Unit,
     onOpenModeMenu: () -> Unit,
@@ -1447,70 +1551,39 @@ private fun ScheduleTimelineSubpage(
             )
         }
     } else {
-        // 4 模式深墨色胶囊条
-        HearthModePillStrip(
-            selected = selectedMode,
-            customModeName = customModeName,
-            longHolidayActive = ui.control.isLongHoliday,
-            onSelect = onSelectMode,
-            onLongPress = onLongPressMode,
+        // 等宽双 Tab：常规 | 假期（纯视图切换，零长按，生效中 Tab 旁挂极轻圆点）
+        ScheduleDualTableStrip(
+            viewingTable = viewingTable,
+            activeTable = activeTable,
+            onSelect = onSelectTableTab,
             modifier = Modifier.padding(top = 16.dp)
         )
-
-        if (selectedMode == ScheduleMode.LONG_HOLIDAY) {
-            HearthModeBanner(
-                text = if (ui.control.isLongHoliday) {
-                    "长假期接管中，当前全周正按此模式执行"
-                } else {
-                    "开启「长假期接管」后，全周按此模式执行"
-                },
-                modifier = Modifier
-                    .padding(horizontal = XuntingDimens.PageHorizontal)
-                    .padding(top = 12.dp)
-            )
-        } else {
-            HearthWeekdayDots(
-                configs = ui.configs,
-                activeMode = selectedMode,
-                customModeName = customModeName,
-                onToggle = onToggleWeekday,
-                modifier = Modifier
-                    .padding(horizontal = XuntingDimens.PageHorizontal)
-                    .padding(top = 18.dp)
-            )
-            if (ui.configs.isNotEmpty()) {
-                unassignedWeekdayHint(ui.configs)?.let { hint ->
-                    Text(
-                        text = hint,
-                        modifier = Modifier
-                            .padding(horizontal = XuntingDimens.PageHorizontal)
-                            .padding(top = 6.dp),
-                        fontSize = 11.5.sp,
-                        color = extended.ink3
-                    )
-                }
-            }
-            if (ui.control.isLongHoliday) {
-                HearthModeBanner(
-                    text = "长假期接管中，全周排课优先按长假期执行",
-                    modifier = Modifier
-                        .padding(horizontal = XuntingDimens.PageHorizontal)
-                        .padding(top = 10.dp)
-                )
-            }
-        }
+        // 紧贴双 Tab 下方的紧凑星期筛选条：全部 / 一 二 三 四 五 六 日（今天带轻圆点）
+        ScheduleWeekdayFilterStrip(
+            selectedDay = selectedDay,
+            todayIsoDay = todayIsoDay,
+            onSelect = onSelectDayFilter,
+            modifier = Modifier
+                .padding(horizontal = XuntingDimens.PageHorizontal)
+                .padding(top = 12.dp)
+        )
     }
 
-    // 时间线小标题行（右缘 + 加时段 + 6dp + 34dp 模式 ···，与下方各时段卡 34dp ··· 右缘严格对齐）
+    // 时间线小标题行（右缘 + 加时段 + 6dp + 34dp 课表 ···，与下方各时段卡 34dp ··· 右缘严格对齐）
+    val headerLabel = if (!isSelectionMode && selectedDay != null) {
+        "${ScheduleV2UiStatePolicy.tableFullLabel(displayedTable)} · ${ScheduleV2UiStatePolicy.weekdayFullName(selectedDay)} ${displayedSlots.size} 个"
+    } else {
+        "${ScheduleV2UiStatePolicy.tableFullLabel(displayedTable)} · ${tableAllSlotCount} 个时段"
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = XuntingDimens.PageHorizontal)
-            .padding(top = 20.dp, bottom = 6.dp),
+            .padding(top = 18.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = "${modeLabel(displayedMode, customModeName)} · ${displayedSlots.size} 个时段",
+            text = headerLabel,
             modifier = Modifier.weight(1f),
             fontSize = 12.sp,
             lineHeight = 16.sp,
@@ -1555,7 +1628,7 @@ private fun ScheduleTimelineSubpage(
             ) {
                 Icon(
                     imageVector = HearthIcons.MoreHorizontal,
-                    contentDescription = "更多模式操作",
+                    contentDescription = "更多课表操作",
                     tint = colors.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
@@ -1563,27 +1636,28 @@ private fun ScheduleTimelineSubpage(
         }
     }
 
-    // 四模式共用空状态：全空态展示常用排课样板并隐藏无意义的复制入口；仅当前模式为空时保留复制入口
+    // 区分「整套课表为空」与「仅当前筛选星期无排课」
     if (!isSelectionMode) {
-        when (ScheduleSlotTemplatePolicy.resolveEmptyGuideMode(displayedSlots.size, ui.slots.size)) {
-            ScheduleEmptyGuideMode.SHOW_TEMPLATES -> ScheduleEmptyTemplateGuide(
-                templates = ScheduleSlotTemplatePolicy.PRESETS,
+        val otherShort = ScheduleV2UiStatePolicy.tableShortLabel(ScheduleV2UiStatePolicy.oppositeTable(viewingTable))
+        when (emptyState) {
+            ScheduleV2EmptyState.WHOLE_TABLE_EMPTY -> ScheduleEmptyTemplateGuide(
+                templates = ScheduleSlotTemplatePolicy.presetsFor(viewingTable),
                 onApplyTemplate = onApplyTemplate,
+                importFromOtherLabel = if (otherTableHasSlots) "从${otherShort}导入" else null,
+                onImportFromOther = if (otherTableHasSlots) onImportFromOther else null,
                 modifier = Modifier
                     .padding(horizontal = XuntingDimens.PageHorizontal)
                     .padding(top = 10.dp)
             )
-            ScheduleEmptyGuideMode.SHOW_COPY_FROM_OTHER -> HearthEmptyState(
-                icon = HearthIcons.Calendar,
-                title = "暂无时段",
-                desc = "点「+ 加时段」新建，或从其他模式导入",
-                actionLabel = "从其他模式复制排课",
-                onAction = onImportFromOther,
+            ScheduleV2EmptyState.DAY_FILTER_EMPTY -> ScheduleDayEmptyHint(
+                day = selectedDay ?: todayIsoDay,
+                onAddSlot = onAddSlot,
+                onShowAll = { onSelectDayFilter(null) },
                 modifier = Modifier
                     .padding(horizontal = XuntingDimens.PageHorizontal)
                     .padding(top = 12.dp)
             )
-            ScheduleEmptyGuideMode.NONE -> Unit
+            ScheduleV2EmptyState.NONE -> Unit
         }
     }
 
@@ -1923,21 +1997,22 @@ private fun ScheduleDefaultVolumeSheet(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ScheduleModeMenuSheet(
-    modeLabel: String,
+    tableLabel: String,
+    otherShortLabel: String,
     hasSlots: Boolean,
     onDismiss: () -> Unit,
     onBatchSelect: () -> Unit,
     onCopyToOther: () -> Unit,
     onImportFromOther: () -> Unit,
-    onClearMode: () -> Unit
+    onClearTable: () -> Unit
 ) {
     HearthBottomSheet(
-        title = "$modeLabel · 更多操作",
+        title = "$tableLabel · 更多操作",
         onDismissRequest = onDismiss
     ) {
         HearthSheetGroupCard {
             HearthSheetActionRow(
-                title = "批量选择…",
+                title = "批量选择",
                 icon = HearthIcons.ListTasks,
                 enabled = hasSlots,
                 showChevron = true,
@@ -1945,26 +2020,25 @@ private fun ScheduleModeMenuSheet(
             )
             HearthSheetDivider()
             HearthSheetActionRow(
-                title = "复制到其他模式…",
+                title = "复制到$otherShortLabel",
                 icon = HearthIcons.Copy,
-                enabled = hasSlots,
                 showChevron = true,
                 onClick = onCopyToOther
             )
             HearthSheetDivider()
             HearthSheetActionRow(
-                title = "从其他模式导入…",
+                title = "从${otherShortLabel}导入",
                 icon = HearthIcons.Download,
                 showChevron = true,
                 onClick = onImportFromOther
             )
             HearthSheetDivider()
             HearthSheetActionRow(
-                title = "清空当前模式",
+                title = "清空当前课表",
                 icon = HearthIcons.Trash,
                 isDestructive = true,
                 enabled = hasSlots,
-                onClick = onClearMode
+                onClick = onClearTable
             )
         }
     }
@@ -1974,6 +2048,7 @@ private fun ScheduleModeMenuSheet(
 @Composable
 private fun ScheduleSlotMenuSheet(
     slot: ScheduleSlotEntity,
+    otherShortLabel: String,
     hasSteps: Boolean,
     onDismiss: () -> Unit,
     onPlayNow: () -> Unit,
@@ -1995,7 +2070,7 @@ private fun ScheduleSlotMenuSheet(
             )
             HearthSheetDivider()
             HearthSheetActionRow(
-                title = "编辑时段与步骤",
+                title = "编辑",
                 icon = HearthIcons.Sliders,
                 showChevron = true,
                 onClick = onEditSlot
@@ -2009,14 +2084,13 @@ private fun ScheduleSlotMenuSheet(
             )
             HearthSheetDivider()
             HearthSheetActionRow(
-                title = "复制到其他模式",
+                title = "复制到$otherShortLabel",
                 icon = HearthIcons.Copy,
-                showChevron = true,
                 onClick = onCopyToOther
             )
             HearthSheetDivider()
             HearthSheetActionRow(
-                title = "删除此时段",
+                title = "删除",
                 icon = HearthIcons.Trash,
                 isDestructive = true,
                 onClick = onDeleteSlot
@@ -2113,90 +2187,14 @@ private fun DuplicatePlanReuseDialog(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun ScheduleCopySlotSheet(
-    slot: ScheduleSlotEntity,
-    allSlots: List<ScheduleSlotEntity>,
-    stepCount: Int,
-    customModeName: String,
-    onDismiss: () -> Unit,
-    onSelectMode: (ScheduleMode) -> Unit
-) {
-    val colors = MaterialTheme.colorScheme
-    val extended = LocalHearthColors.current
-    HearthBottomSheet(
-        title = "复制时段到…",
-        subtitle = buildSingleSlotCopySubtitle(slot, stepCount),
-        onDismissRequest = onDismiss
-    ) {
-        HearthSheetGroupCard {
-            val candidateModes = if (slot.mode.isLegacyMode()) ScheduleMode.LEGACY_MODES else ScheduleMode.DUAL_TABLES
-            val targetModes = candidateModes.filter { it != slot.mode }
-            targetModes.forEachIndexed { idx, mode ->
-                if (idx > 0) HearthSheetDivider()
-                val targetCount = allSlots.count { it.mode == mode }
-                val hasConflict = hasSingleSlotTimeConflict(slot, mode, allSlots)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 56.dp)
-                        .clickable { onSelectMode(mode) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = modeLabel(mode, customModeName),
-                            fontSize = 15.sp,
-                            lineHeight = 20.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = buildSingleSlotTargetSubtitle(targetCount, hasConflict),
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp,
-                            color = extended.ink3,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    if (hasConflict) {
-                        HearthChip(
-                            text = "同时间将覆盖",
-                            tone = HearthChipTone.AmberSoft,
-                            height = 24.dp,
-                            horizontalPadding = 8.dp,
-                            fontSize = 11f
-                        )
-                    }
-                    Icon(
-                        imageVector = HearthIcons.ChevronRight,
-                        contentDescription = null,
-                        tint = extended.ink3,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun ScheduleConfirmDialogs(
     ui: ScheduleUiState,
-    customModeName: String,
     deletingPlan: ListeningPlanEntity?,
     deletingSlot: ScheduleSlotEntity?,
     deletingStep: ScheduleStepEntity?,
     resettingEbbinghausPlanId: Long?,
     pendingGlobalSourcePlanId: Long?,
-    copyOverwriteTarget: Pair<ScheduleSlotEntity, ScheduleMode>?,
     onDismissDeletePlan: () -> Unit,
     onConfirmDeletePlan: (Long) -> Unit,
     onDismissDeleteSlot: () -> Unit,
@@ -2206,9 +2204,7 @@ private fun ScheduleConfirmDialogs(
     onDismissResetEbbinghaus: () -> Unit,
     onConfirmResetEbbinghaus: (Long) -> Unit,
     onDismissPendingGlobalSource: () -> Unit,
-    onConfirmPendingGlobalSource: (Long) -> Unit,
-    onDismissCopyOverwrite: () -> Unit,
-    onConfirmCopyOverwrite: (Long, ScheduleMode) -> Unit
+    onConfirmPendingGlobalSource: (Long) -> Unit
 ) {
     deletingPlan?.let { plan ->
         val refSlotTimes = ui.stepsBySlot.entries
@@ -2277,17 +2273,6 @@ private fun ScheduleConfirmDialogs(
             isDestructive = false,
             onConfirm = { onConfirmPendingGlobalSource(planId) },
             onDismiss = onDismissPendingGlobalSource
-        )
-    }
-    copyOverwriteTarget?.let { (slot, mode) ->
-        HearthConfirmDialog(
-            title = "覆盖目标时段",
-            message = buildSingleSlotOverwriteMessage(modeLabel(mode, customModeName), slot.startTime),
-            confirmLabel = "覆盖",
-            dismissLabel = "取消",
-            isDestructive = true,
-            onConfirm = { onConfirmCopyOverwrite(slot.id, mode) },
-            onDismiss = onDismissCopyOverwrite
         )
     }
 }
@@ -2388,9 +2373,10 @@ internal fun HearthSheetActionRow(
     }
 }
 
-/** 播放计划页专属批量选择底部操作栏（Hearth 暖白浮层，仅页内渲染） */
+/** 播放计划页专属批量选择底部操作栏（仅保留 复制到假期/常规 与 删除） */
 @Composable
 private fun ScheduleSelectionBottomBar(
+    targetShortLabel: String,
     state: ScheduleSelectionBarState,
     modifier: Modifier = Modifier
 ) {
@@ -2421,7 +2407,7 @@ private fun ScheduleSelectionBottomBar(
             verticalAlignment = Alignment.CenterVertically
         ) {
             HearthPillButton(
-                text = "复制到其他模式 (${state.selectedCount})",
+                text = "复制到$targetShortLabel (${state.selectedCount})",
                 onClick = state.onCopyToOther,
                 variant = HearthButtonVariant.Primary,
                 height = 42.dp,
@@ -2440,15 +2426,12 @@ private fun ScheduleSelectionBottomBar(
     }
 }
 
-/** 4 模式四等分通栏胶囊条（左右缘严格对齐上下分段与星期圆点，长按触发复制排课） */
-@OptIn(ExperimentalFoundationApi::class)
+/** 等宽双 Tab：常规 | 假期（纯查看/编辑切换，彻底去除长按，生效中 Tab 旁挂极轻圆点） */
 @Composable
-private fun HearthModePillStrip(
-    selected: ScheduleMode,
-    customModeName: String,
-    longHolidayActive: Boolean,
-    onSelect: (ScheduleMode) -> Unit,
-    onLongPress: (ScheduleMode) -> Unit,
+private fun ScheduleDualTableStrip(
+    viewingTable: ScheduleTable,
+    activeTable: ScheduleTable,
+    onSelect: (ScheduleTable) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
@@ -2460,178 +2443,177 @@ private fun HearthModePillStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        val displayedModes = if (selected.isLegacyMode()) ScheduleMode.LEGACY_MODES else ScheduleMode.DUAL_TABLES
-        displayedModes.forEach { mode ->
-            val active = mode == selected
-            val bg = if (active) colors.onSurface else colors.surface
-            val fg = if (active) colors.background else colors.onSurfaceVariant
-            val showDot = mode == ScheduleMode.LONG_HOLIDAY && longHolidayActive
+        listOf(ScheduleTable.REGULAR, ScheduleTable.HOLIDAY).forEach { table ->
+            val selected = table == viewingTable
+            val isActive = table == activeTable
+            val bg = if (selected) colors.onSurface else colors.surface
+            val fg = if (selected) colors.background else colors.onSurfaceVariant
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(35.dp)
+                    .height(38.dp)
                     .clip(CircleShape)
                     .background(bg)
                     .border(
                         width = 1.dp,
-                        color = if (active) Color.Transparent else extended.line,
+                        color = if (selected) Color.Transparent else extended.line,
                         shape = CircleShape
                     )
-                    .combinedClickable(
-                        onClick = { onSelect(mode) },
-                        onLongClick = { onLongPress(mode) }
-                    )
-                    .padding(horizontal = 4.dp),
+                    .clickable { onSelect(table) }
+                    .padding(horizontal = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
             ) {
-                if (showDot) {
+                if (isActive) {
                     Box(
                         modifier = Modifier
-                            .size(5.dp)
+                            .size(6.dp)
                             .clip(CircleShape)
-                            .background(if (active) colors.background else colors.primary)
+                            .background(colors.primary)
                     )
                 }
                 Text(
-                    text = modeLabel(mode, customModeName),
-                    fontSize = 13.sp,
-                    lineHeight = 16.sp,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                    text = ScheduleV2UiStatePolicy.tableShortLabel(table),
+                    fontSize = 14.sp,
+                    lineHeight = 17.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     color = fg,
                     maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
+                    softWrap = false
                 )
             }
         }
     }
 }
 
-/** 7 圆点星期三方互斥选择器（7 格等宽居中对齐，角标统一浅灰圆底 + 背景隔离环） */
+/** 紧凑星期筛选胶囊条：全部 / 一 二 三 四 五 六 日（今天附极轻小圆点） */
 @Composable
-private fun HearthWeekdayDots(
-    configs: Map<ScheduleMode, Int>,
-    activeMode: ScheduleMode,
-    customModeName: String,
-    onToggle: (Int) -> Unit,
+private fun ScheduleWeekdayFilterStrip(
+    selectedDay: Int?,
+    todayIsoDay: Int,
+    onSelect: (Int?) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val labels = listOf("一", "二", "三", "四", "五", "六", "日")
     val colors = MaterialTheme.colorScheme
     val extended = LocalHearthColors.current
-    val activeMask = configs[activeMode] ?: 0
-    val mutualModes = listOf(ScheduleMode.SCHOOL_DAY, ScheduleMode.REST_DAY, ScheduleMode.CUSTOM)
-
     Row(
         modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        labels.forEachIndexed { index, label ->
-            val bit = 1 shl index
-            val isOn = (activeMask and bit) != 0
-            val ownerShort = if (!isOn) {
-                mutualModes.firstOrNull { it != activeMode && ((configs[it] ?: 0) and bit) != 0 }?.let { owner ->
-                    when (owner) {
-                        ScheduleMode.REGULAR -> "常"
-                        ScheduleMode.HOLIDAY -> "假"
-                        ScheduleMode.SCHOOL_DAY -> "上"
-                        ScheduleMode.REST_DAY -> "休"
-                        ScheduleMode.CUSTOM -> customModeName.take(1).ifEmpty { "自" }
-                        ScheduleMode.LONG_HOLIDAY -> ""
-                    }
-                }.orEmpty()
-            } else {
-                ""
-            }
+        val allSelected = selectedDay == null
+        Box(
+            modifier = Modifier
+                .weight(1.35f)
+                .height(32.dp)
+                .clip(CircleShape)
+                .background(if (allSelected) colors.primary else colors.surface)
+                .border(
+                    width = 1.dp,
+                    color = if (allSelected) Color.Transparent else extended.line,
+                    shape = CircleShape
+                )
+                .clickable { onSelect(null) },
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = "全部",
+                fontSize = 12.sp,
+                fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Medium,
+                color = if (allSelected) colors.onPrimary else colors.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+        (1..7).forEach { day ->
+            val selected = selectedDay == day
+            val isToday = day == todayIsoDay
             Box(
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(32.dp)
+                    .clip(CircleShape)
+                    .background(if (selected) colors.primary else colors.surface)
+                    .border(
+                        width = 1.dp,
+                        color = if (selected) Color.Transparent else extended.line,
+                        shape = CircleShape
+                    )
+                    .clickable { onSelect(day) },
                 contentAlignment = Alignment.Center
             ) {
-                Box(
-                    modifier = Modifier.size(40.dp),
-                    contentAlignment = Alignment.Center
-                ) {
+                Text(
+                    text = ScheduleV2UiStatePolicy.weekdayShortName(day),
+                    fontSize = 12.5.sp,
+                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                    color = if (selected) colors.onPrimary else colors.onSurfaceVariant,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                if (isToday) {
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = 3.dp)
+                            .size(3.5.dp)
                             .clip(CircleShape)
-                            .background(if (isOn) colors.primary else colors.surface)
-                            .border(
-                                width = 1.dp,
-                                color = if (isOn) Color.Transparent else extended.line,
-                                shape = CircleShape
-                            )
-                            .clickable { onToggle(index) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = label,
-                            fontSize = 13.5.sp,
-                            fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (isOn) colors.onPrimary else colors.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    if (ownerShort.isNotEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .offset(x = 3.dp, y = (-3).dp)
-                                .size(17.dp)
-                                .clip(CircleShape)
-                                .background(if (extended.isDark) extended.surface3 else colors.surfaceVariant)
-                                .border(1.5.dp, colors.background, CircleShape),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = ownerShort,
-                                fontSize = 10.sp,
-                                lineHeight = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.onSurfaceVariant,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
+                            .background(if (selected) colors.onPrimary else colors.primary)
+                    )
                 }
             }
         }
     }
 }
 
-/** 柔和说明横幅（长假期动态文案，自然换行对齐 Web v230） */
+/** 仅当前筛选星期无排课的轻量空态（不展示空白模板，仅提供添加时段与查看全部） */
 @Composable
-private fun HearthModeBanner(
-    text: String,
+private fun ScheduleDayEmptyHint(
+    day: Int,
+    onAddSlot: () -> Unit,
+    onShowAll: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val colors = MaterialTheme.colorScheme
-    Row(
+    val extended = LocalHearthColors.current
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(13.dp))
-            .background(colors.primaryContainer.copy(alpha = 0.65f))
-            .padding(horizontal = 12.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(vertical = 28.dp, horizontal = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Icon(
-            imageVector = HearthIcons.Info,
-            contentDescription = null,
-            tint = colors.onPrimaryContainer,
-            modifier = Modifier.size(16.dp)
+        Text(
+            text = "${ScheduleV2UiStatePolicy.weekdayFullName(day)}暂无排课",
+            fontSize = 15.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.onSurface
         )
         Text(
-            text = text,
+            text = "可新增此时段，或切到全部查看整套课表",
             fontSize = 12.5.sp,
-            lineHeight = 17.sp,
-            fontWeight = FontWeight.Medium,
-            color = colors.onPrimaryContainer,
-            modifier = Modifier.weight(1f)
+            color = extended.ink3,
+            textAlign = TextAlign.Center
         )
+        Row(
+            modifier = Modifier.padding(top = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            HearthPillButton(
+                text = "添加时段",
+                onClick = onAddSlot,
+                variant = HearthButtonVariant.Primary,
+                height = 36.dp,
+                horizontalPadding = 16.dp
+            )
+            HearthPillButton(
+                text = "查看全部",
+                onClick = onShowAll,
+                variant = HearthButtonVariant.Tonal,
+                height = 36.dp,
+                horizontalPadding = 16.dp
+            )
+        }
     }
 }
 
@@ -2695,15 +2677,7 @@ private fun HearthEmptyState(
     }
 }
 
-/** 三方每周模式均未勾选的星期提示（当天无排课） */
-private fun unassignedWeekdayHint(configs: Map<ScheduleMode, Int>): String? {
-    val combined = (configs[ScheduleMode.SCHOOL_DAY] ?: 0) or
-        (configs[ScheduleMode.REST_DAY] ?: 0) or
-        (configs[ScheduleMode.CUSTOM] ?: 0)
-    val names = listOf("周一", "周二", "周三", "周四", "周五", "周六", "周日")
-    val missing = names.filterIndexed { index, _ -> (combined and (1 shl index)) == 0 }
-    return if (missing.isEmpty()) null else "未分配星期：${missing.joinToString("、")}（当天无排课）"
-}
+/** 通用 Hearth 空状态（计划库共用） */
 
 /**
  * Hearth 竖向时间线单行时段：
@@ -2846,8 +2820,10 @@ private fun HearthTimelineSlotRow(
                 }
             }
 
-            // 元信息行
+            // 元信息行（首位展示紧凑星期徽章，避免单日筛选下误解改动范围）
+            val daysBadge = ScheduleDaysOfWeek.formatBadge(slot.daysOfWeek)
             val metaParts = buildList {
+                add(daysBadge)
                 if (!slot.enabled) add("已停用")
                 slot.speakerVolOverride?.let { add("外放 $it%") }
                 slot.headsetVolOverride?.let { add("耳机 $it%") }

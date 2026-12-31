@@ -236,7 +236,7 @@ fun HomeScreen(
 
     // 来源行（Eyebrow）严格对齐 Web v230 playerEyebrowText()：状态 · 排课模式 · 计划时段名 · 软停止提示
     val activeModeLabel = when {
-        scheduleUi.control.isLongHoliday -> homeModeLabel(ScheduleMode.LONG_HOLIDAY, customModeName)
+        scheduleUi.control.isHolidayMode -> homeModeLabel(ScheduleMode.HOLIDAY, customModeName)
         todayMode != null -> homeModeLabel(todayMode, customModeName)
         else -> ""
     }
@@ -375,6 +375,53 @@ fun HomeScreen(
                     },
                     onClearAlert = { viewModel.clearAlert() }
                 )
+
+                // 假期模式轻量防忘提醒（仅开启时显示，一键切回常规或点击跳转排课）
+                if (scheduleUi.control.isHolidayMode) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = XuntingDimens.PageHorizontal)
+                            .padding(top = 8.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(colors.primaryContainer.copy(alpha = 0.7f))
+                            .clickable { onOpenSchedules() }
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = HearthIcons.Sun,
+                            contentDescription = null,
+                            tint = colors.onPrimaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "当前为假期模式",
+                            modifier = Modifier.weight(1f),
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.onPrimaryContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        HearthCompactPill(
+                            height = 28.dp,
+                            containerColor = colors.surface,
+                            horizontalPadding = 10.dp,
+                            onClick = { viewModel.setHolidayMode(false) }
+                        ) {
+                            Text(
+                                text = "切回常规",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.primary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
 
                 // 3 & 4. 炉边声学主角区 + 音量轻白甲板
                 HomePlayerDeckSection(

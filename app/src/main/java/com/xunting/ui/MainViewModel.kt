@@ -2857,11 +2857,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLongHoliday(enabled: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
-            val current = controlRepository.read()
-            controlRepository.setLongHoliday(enabled, current)
+            controlRepository.setHolidayMode(enabled)
             app.slotScheduler.scheduleNext()
             app.notifyRemoteChannels(pushSchedules = true)
-            _toastMessage.value = if (enabled) "已进入长假期模式" else "已退出长假期模式"
+            _toastMessage.value = if (enabled) "已开启假期模式" else "已切回常规课表"
             refreshScheduleUi()
         }
     }
@@ -2886,6 +2885,91 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             app.slotScheduler.scheduleNext()
             app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
+        }
+    }
+
+    /**
+     * 弹窗内联校验保存时段（支持新增与编辑）：
+     * 撞车抛出 [com.xunting.domain.schedule.ScheduleSlotConflictException] 时转为友好中文 failure 返回，
+     * 不关窗、不自动扣减其他时段。
+     */
+    suspend fun upsertSlotWithValidation(
+        slotId: Long,
+        table: com.xunting.domain.schedule.ScheduleTable,
+        startTime: String,
+        daysOfWeek: List<Int>,
+        label: String,
+        enabled: Boolean = true,
+        speakerVolOverride: Int? = null,
+        headsetVolOverride: Int? = null
+    ): Result<Long> = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        val daysErr = ScheduleV2UiStatePolicy.validateDaysForSave(daysOfWeek)
+        if (daysErr != null) {
+            return@withContext Result.failure(IllegalArgumentException(daysErr))
+        }
+        val normalized = startTime.trim()
+        if (!Regex("^([01]\\d|2[0-3]):[0-5]\\d$").matches(normalized)) {
+            return@withContext Result.failure(IllegalArgumentException("时间格式应为 HH:mm，例如 16:25"))
+        }
+        runCatching {
+            val savedId = planRepository.upsertSlot(
+                slotId = slotId,
+                mode = table.toScheduleMode(),
+                startTime = normalized,
+                daysOfWeek = daysOfWeek,
+                label = label,
+                enabled = enabled,
+                speakerVolOverride = speakerVolOverride,
+                headsetVolOverride = headsetVolOverride
+            )
+            app.slotScheduler.scheduleNext()
+            precacheSlotAsync(savedId)
+            app.notifyRemoteChannels(pushSchedules = true)
+            app.autoBackupManager.requestAutoBackup(if (slotId > 0L) "update_slot" else "add_slot")
+            refreshScheduleUi()
+            _toastMessage.value = if (slotId > 0L) "已更新时段 $normalized" else "已添加时段 $normalized"
+            savedId
+        }.recoverCatching { err ->
+            if (err is com.xunting.domain.schedule.ScheduleSlotConflictException) {
+                throw IllegalStateException(ScheduleV2UiStatePolicy.formatSlotConflictMessage(err.conflict))
+            }
+            throw err
+        }
+    }
+
+    /**
+     * 双课表极简复制/导入（统一经 [ListeningPlanRepository.copyTable] 与精准扣减内核执行）。
+     */
+    fun copyTableSlots(
+        sourceTable: com.xunting.domain.schedule.ScheduleTable,
+        targetTable: com.xunting.domain.schedule.ScheduleTable,
+        slotIds: List<Long>,
+        strategy: com.xunting.domain.schedule.ScheduleWriteStrategy,
+        conflictPolicy: com.xunting.domain.schedule.ScheduleMergeConflictPolicy,
+        onCompleted: (() -> Unit)? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val result = planRepository.copyTable(
+                    sourceTable = sourceTable,
+                    targetTable = targetTable,
+                    slotIds = slotIds,
+                    strategy = strategy,
+                    conflictPolicy = conflictPolicy
+                )
+                val changed = result.insertedSlots + result.replacedSourceSlots + result.deletedExistingSlots > 0
+                if (changed) {
+                    app.slotScheduler.scheduleNext()
+                    result.targetSlotIds.forEach { precacheSlotAsync(it) }
+                    app.notifyRemoteChannels(pushSchedules = true)
+                    app.autoBackupManager.requestAutoBackup("copy_table")
+                }
+                refreshScheduleUi()
+                _toastMessage.value = ScheduleV2UiStatePolicy.formatCopyResultToast(targetTable, result)
+                onCompleted?.invoke()
+            }.onFailure { err ->
+                _toastMessage.value = err.message ?: "复制排课失败"
+            }
         }
     }
 

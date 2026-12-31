@@ -29,11 +29,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -42,12 +44,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.xunting.data.db.ListeningPlanEntity
-import com.xunting.data.db.ScheduleMode
 import com.xunting.data.db.ScheduleSlotEntity
 import com.xunting.data.db.ScheduleStepEntity
+import com.xunting.domain.schedule.ScheduleDaysOfWeek
 import com.xunting.domain.schedule.ScheduleSlotTemplate
+import com.xunting.domain.schedule.ScheduleTable
 import com.xunting.domain.schedule.SlidingRoundsRuntime
 import com.xunting.ui.theme.LocalHearthColors
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -59,8 +63,7 @@ import kotlin.math.roundToInt
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun AddOrEditSlotSheet(
-    mode: ScheduleMode,
-    customModeName: String = "自定义",
+    table: ScheduleTable,
     initial: ScheduleSlotEntity? = null,
     prefillTemplate: ScheduleSlotTemplate? = null,
     steps: List<ScheduleStepEntity> = emptyList(),
@@ -71,18 +74,33 @@ internal fun AddOrEditSlotSheet(
     headsetGlobalVol: Int = 45,
     headsetSafetyCap: Int = 85,
     onDismiss: () -> Unit,
-    onConfirm: (String, String, Int?, Int?) -> Unit,
+    onConfirm: suspend (
+        startTime: String,
+        label: String,
+        daysOfWeek: List<Int>,
+        speakerVol: Int?,
+        headsetVol: Int?
+    ) -> Result<Long>,
     onAddStep: (() -> Unit)? = null,
     onEditStep: ((ScheduleStepEntity) -> Unit)? = null,
     onMoveStep: ((stepId: Long, moveUp: Boolean) -> Unit)? = null,
     onDeleteStep: ((ScheduleStepEntity) -> Unit)? = null
 ) {
     val isEditing = initial != null
-    val formKey = Triple(initial?.id, prefillTemplate?.id, prefillTemplate?.startTime)
+    val scope = rememberCoroutineScope()
+    val formKey = Triple(initial?.id, prefillTemplate?.id, table)
     val initialTime = (initial?.startTime ?: prefillTemplate?.startTime)?.split(":")
     var hour by remember(formKey) { mutableIntStateOf(initialTime?.getOrNull(0)?.toIntOrNull() ?: 16) }
     var minute by remember(formKey) { mutableIntStateOf(initialTime?.getOrNull(1)?.toIntOrNull() ?: 25) }
     var label by remember(formKey) { mutableStateOf(initial?.label ?: prefillTemplate?.name.orEmpty()) }
+    // 新建规则：常规课表默认空（强制手动勾选），假期课表默认全选；编辑回填原 daysOfWeek
+    var selectedDays by remember(formKey) {
+        mutableStateOf(
+            ScheduleV2UiStatePolicy.defaultDaysForEditor(table, initial, prefillTemplate).toSet()
+        )
+    }
+    var inlineError by remember(formKey) { mutableStateOf<String?>(null) }
+    var saving by remember(formKey) { mutableStateOf(false) }
     val hasVolumeOverride = initial?.speakerVolOverride != null || initial?.headsetVolOverride != null
     var customVolume by remember(formKey) { mutableStateOf(hasVolumeOverride) }
     var speakerVol by remember(formKey) {
@@ -101,23 +119,41 @@ internal fun AddOrEditSlotSheet(
     val sheetTitle = if (isEditing) {
         "$formattedTime · ${label.trim().ifBlank { "编辑时段" }}"
     } else {
-        "添加时段"
+        "添加时段 · ${ScheduleV2UiStatePolicy.tableShortLabel(table)}"
     }
 
     HearthBottomSheet(
         title = sheetTitle,
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!saving) onDismiss() },
         sheetHeightFraction = if (isEditing) 0.86f else null,
         footer = {
             HearthPillButton(
-                text = if (isEditing) "保存时段" else "添加",
+                text = if (saving) "保存中…" else if (isEditing) "保存时段" else "添加",
+                enabled = !saving,
                 onClick = {
-                    onConfirm(
-                        formattedTime,
-                        label,
-                        if (customVolume) speakerVol.coerceIn(0, 100) else null,
-                        if (customVolume) headsetVol.coerceIn(0, 100) else null
-                    )
+                    val orderedDays = selectedDays.sorted()
+                    val daysErr = ScheduleV2UiStatePolicy.validateDaysForSave(orderedDays)
+                    if (daysErr != null) {
+                        inlineError = daysErr
+                        return@HearthPillButton
+                    }
+                    saving = true
+                    inlineError = null
+                    scope.launch {
+                        val res = onConfirm(
+                            formattedTime,
+                            label,
+                            orderedDays,
+                            if (customVolume) speakerVol.coerceIn(0, 100) else null,
+                            if (customVolume) headsetVol.coerceIn(0, 100) else null
+                        )
+                        saving = false
+                        if (res.isSuccess) {
+                            onDismiss()
+                        } else {
+                            inlineError = res.exceptionOrNull()?.message ?: "保存失败，请检查时间和星期"
+                        }
+                    }
                 },
                 variant = HearthButtonVariant.Primary,
                 height = 44.dp,
@@ -128,16 +164,23 @@ internal fun AddOrEditSlotSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (isEditing) Modifier.weight(1f) else Modifier.heightIn(max = 460.dp))
+                .then(if (isEditing) Modifier.weight(1f) else Modifier.heightIn(max = 520.dp))
                 .verticalScroll(rememberScrollState())
                 .padding(bottom = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             if (!isEditing && prefillTemplate != null) {
                 HearthNoticeBanner(
-                    text = "已套用样板 · 建议 ${prefillTemplate.timeRangeText}（保存后生效）",
+                    text = "已套用样板 · 建议 ${prefillTemplate.timeRangeText}（${prefillTemplate.daysBadgeText}，保存后生效）",
                     tone = HearthChipTone.AccentSoft,
                     icon = HearthIcons.Timer
+                )
+            }
+            inlineError?.let { errText ->
+                HearthNoticeBanner(
+                    text = errText,
+                    tone = HearthChipTone.DangerSoft,
+                    icon = HearthIcons.AlertCircle
                 )
             }
             SlotEditorTimeAndVolumeSection(
@@ -146,6 +189,15 @@ internal fun AddOrEditSlotSheet(
                 onOpenTimePicker = { showTimePicker = true },
                 label = label,
                 onLabelChange = { if (it.length <= 16) label = it },
+                selectedDays = selectedDays,
+                onToggleDay = { day ->
+                    selectedDays = if (day in selectedDays) selectedDays - day else selectedDays + day
+                    inlineError = null
+                },
+                onSelectPresetDays = { preset ->
+                    selectedDays = preset.toSet()
+                    inlineError = null
+                },
                 customVolume = customVolume,
                 onCustomVolumeChange = { customVolume = it },
                 speakerVol = speakerVol,
@@ -182,6 +234,7 @@ internal fun AddOrEditSlotSheet(
             onConfirm = { h, m ->
                 hour = h
                 minute = m
+                inlineError = null
                 showTimePicker = false
             }
         )
@@ -210,6 +263,9 @@ private fun SlotEditorTimeAndVolumeSection(
     onOpenTimePicker: () -> Unit,
     label: String,
     onLabelChange: (String) -> Unit,
+    selectedDays: Set<Int>,
+    onToggleDay: (Int) -> Unit,
+    onSelectPresetDays: (List<Int>) -> Unit,
     customVolume: Boolean,
     onCustomVolumeChange: (Boolean) -> Unit,
     speakerVol: Int,
@@ -263,6 +319,13 @@ private fun SlotEditorTimeAndVolumeSection(
             )
         }
 
+        // 选择星期：精准位于「时间与名称」下方、「本场音量」上方
+        SlotWeekdayPickerSection(
+            selectedDays = selectedDays,
+            onToggleDay = onToggleDay,
+            onSelectPresetDays = onSelectPresetDays
+        )
+
         // 本场音量：直接放分段控件，不套外包大卡片；仅自定义时展开紧凑暖米步进卡
         SlotSectionLabel("本场音量")
         HearthSegmentedControl(
@@ -303,6 +366,141 @@ private fun SlotEditorTimeAndVolumeSection(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun SlotWeekdayPickerSection(
+    selectedDays: Set<Int>,
+    onToggleDay: (Int) -> Unit,
+    onSelectPresetDays: (List<Int>) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    val normalized = selectedDays.sorted()
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "选择星期",
+                    fontSize = 12.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = extended.ink3,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                if (selectedDays.isEmpty()) {
+                    Text(
+                        text = "请至少选一天",
+                        fontSize = 11.sp,
+                        lineHeight = 14.sp,
+                        color = colors.error,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                WeekdayQuickPresetChip(
+                    text = "每天",
+                    active = normalized == ScheduleDaysOfWeek.ALL_DAYS,
+                    onClick = { onSelectPresetDays(ScheduleDaysOfWeek.ALL_DAYS) }
+                )
+                WeekdayQuickPresetChip(
+                    text = "工作日",
+                    active = normalized == ScheduleDaysOfWeek.WEEKDAYS,
+                    onClick = { onSelectPresetDays(ScheduleDaysOfWeek.WEEKDAYS) }
+                )
+                WeekdayQuickPresetChip(
+                    text = "周末",
+                    active = normalized == ScheduleDaysOfWeek.WEEKEND,
+                    onClick = { onSelectPresetDays(ScheduleDaysOfWeek.WEEKEND) }
+                )
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            (1..7).forEach { day ->
+                val isOn = day in selectedDays
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (isOn) colors.primary else colors.background)
+                        .border(
+                            width = 1.dp,
+                            color = if (isOn) Color.Transparent else extended.lineStrong,
+                            shape = RoundedCornerShape(10.dp)
+                        )
+                        .clickable { onToggleDay(day) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = ScheduleV2UiStatePolicy.weekdayShortName(day),
+                        fontSize = 13.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = if (isOn) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (isOn) colors.onPrimary else colors.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WeekdayQuickPresetChip(
+    text: String,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    Box(
+        modifier = Modifier
+            .height(24.dp)
+            .clip(CircleShape)
+            .background(if (active) colors.primaryContainer else colors.background)
+            .border(
+                width = 1.dp,
+                color = if (active) Color.Transparent else extended.line,
+                shape = CircleShape
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            fontSize = 11.sp,
+            lineHeight = 13.sp,
+            fontWeight = FontWeight.Medium,
+            color = if (active) colors.onPrimaryContainer else colors.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 

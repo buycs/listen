@@ -161,48 +161,6 @@ internal fun FamilyScheduleSection(
         }
     }
 
-    SettingsGroupLabel("自定义排课模式名称")
-    SettingsGroupCard {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 15.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            HearthTextField(
-                value = customModeDraft,
-                onValueChange = { customModeDraft = it.take(8) },
-                placeholder = "例如：补习日、寒暑假",
-                trailingContent = {
-                    Text(
-                        text = "≤ 8 字",
-                        fontSize = 11.5.sp,
-                        color = extended.ink3,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                HearthChip(text = "上学日", tone = HearthChipTone.SurfaceVariant, height = 28.dp)
-                HearthChip(text = "休息日", tone = HearthChipTone.SurfaceVariant, height = 28.dp)
-                HearthChip(text = previewCustomName, tone = HearthChipTone.AccentSoft, height = 28.dp)
-                HearthChip(text = "长假期", tone = HearthChipTone.SurfaceVariant, height = 28.dp)
-            }
-            HearthPillButton(
-                text = "保存模式名称",
-                onClick = { viewModel.setCustomModeName(customModeDraft.trim()) },
-                variant = HearthButtonVariant.Primary,
-                height = 42.dp,
-                modifier = Modifier.fillMaxWidth()
-            )
-        }
-    }
-
     if (showRoleEditor) {
         val currentEditing = editingRole
         val initial = currentEditing ?: ChildRole(

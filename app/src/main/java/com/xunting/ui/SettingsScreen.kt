@@ -400,9 +400,9 @@ private fun SettingsOverviewPage(
 
     val playbackSubtitle = "耳机上限 ${settings.headsetMaxVolPercent}% · 续播 ${settings.softStopMaxOvertimeMin} 分 · 蓝牙联动"
     val roleSubtitle = if (settings.isMultiRoleEnabled) {
-        "${settings.childRoles.size} 个角色 · 自定义「${settings.customModeName}」"
+        "${settings.childRoles.size} 个角色"
     } else {
-        "单孩模式 · 自定义「${settings.customModeName}」"
+        "单孩模式"
     }
     val remoteSubtitle = if (!settings.remoteEnabled) {
         "已关闭公网远控 · 局域网 8080"

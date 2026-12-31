@@ -1122,3 +1122,294 @@ private fun StrategyOptionRow(
         }
     }
 }
+
+/**
+ * 极简双课表复制/导入勾选弹窗（彻底移除源/目标模式选择区，单屏直达）：
+ * - 默认全选源课表全部时段，支持全选 / 取消全选；
+ * - 每行展示 HH:mm、名称、星期徽章与步骤数，**原样保留 daysOfWeek，不加改星期选项**；
+ * - 仅目标表非空时展示写入策略（合并 / 覆盖目标课表）与按需冲突策略（跳过 / 覆盖替换重叠星期）。
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun DualTableCopySheet(
+    title: String,
+    sourceTable: com.xunting.domain.schedule.ScheduleTable,
+    targetTable: com.xunting.domain.schedule.ScheduleTable,
+    sourceSlots: List<ScheduleSlotEntity>,
+    targetSlots: List<ScheduleSlotEntity>,
+    stepsBySlot: Map<Long, List<ScheduleStepEntity>>,
+    onDismiss: () -> Unit,
+    onConfirm: (
+        slotIds: List<Long>,
+        strategy: com.xunting.domain.schedule.ScheduleWriteStrategy,
+        conflictPolicy: com.xunting.domain.schedule.ScheduleMergeConflictPolicy
+    ) -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    val sortedSource = remember(sourceSlots) {
+        com.xunting.domain.schedule.ScheduleDaysOfWeek.sortSlots(sourceSlots)
+    }
+    var selectedIds by remember(sourceSlots, sourceTable, targetTable) {
+        mutableStateOf(sortedSource.map { it.id }.toSet())
+    }
+    var strategy by remember(sourceTable, targetTable) {
+        mutableStateOf(com.xunting.domain.schedule.ScheduleWriteStrategy.MERGE)
+    }
+    var conflictPolicy by remember(sourceTable, targetTable) {
+        mutableStateOf(com.xunting.domain.schedule.ScheduleMergeConflictPolicy.SKIP)
+    }
+
+    val allSelected = sortedSource.isNotEmpty() && selectedIds.size == sortedSource.size
+    val selectedSlots = sortedSource.filter { it.id in selectedIds }
+    val precheck = remember(selectedSlots, targetSlots, sourceTable, targetTable) {
+        ScheduleV2UiStatePolicy.precheckDirectCopy(
+            sourceTable = sourceTable,
+            targetTable = targetTable,
+            selectedSlots = selectedSlots,
+            allSlots = targetSlots
+        )
+    }
+    val showStrategy = targetSlots.isNotEmpty()
+    val showConflictPolicy = showStrategy &&
+        strategy == com.xunting.domain.schedule.ScheduleWriteStrategy.MERGE &&
+        precheck.hasConflicts
+
+    HearthBottomSheet(
+        title = title,
+        subtitle = "已选 ${selectedSlots.size}/${sortedSource.size} 条 · 原样保留每条时段的星期",
+        onDismissRequest = onDismiss,
+        sheetHeightFraction = 0.8f,
+        footer = {
+            HearthPillButton(
+                text = "取消",
+                onClick = onDismiss,
+                variant = HearthButtonVariant.Secondary,
+                height = 44.dp,
+                modifier = Modifier.weight(0.85f)
+            )
+            HearthPillButton(
+                text = "确认 (${selectedSlots.size})",
+                enabled = selectedSlots.isNotEmpty(),
+                onClick = {
+                    val effectiveStrategy = if (showStrategy) {
+                        strategy
+                    } else {
+                        com.xunting.domain.schedule.ScheduleWriteStrategy.MERGE
+                    }
+                    onConfirm(selectedSlots.map { it.id }, effectiveStrategy, conflictPolicy)
+                },
+                variant = HearthButtonVariant.Primary,
+                height = 44.dp,
+                modifier = Modifier.weight(1.35f)
+            )
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${ScheduleV2UiStatePolicy.tableFullLabel(sourceTable)}时段",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = extended.ink3
+                )
+                HearthCompactPill(
+                    height = 28.dp,
+                    containerColor = colors.surfaceVariant,
+                    horizontalPadding = 10.dp,
+                    onClick = {
+                        selectedIds = if (allSelected) emptySet() else sortedSource.map { it.id }.toSet()
+                    }
+                ) {
+                    Text(
+                        text = if (allSelected) "取消全选" else "全选",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+
+            HearthSurfaceCard {
+                sortedSource.forEachIndexed { idx, slot ->
+                    if (idx > 0) SettingsDivider(start = 48.dp)
+                    val checked = slot.id in selectedIds
+                    val stepCount = stepsBySlot[slot.id].orEmpty().size
+                    val daysBadge = com.xunting.domain.schedule.ScheduleDaysOfWeek.formatBadge(slot.daysOfWeek)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                selectedIds = if (checked) selectedIds - slot.id else selectedIds + slot.id
+                            }
+                            .padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HearthCheckCircle(checked = checked)
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = slot.startTime,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (slot.enabled) colors.onSurface else extended.ink3,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                Text(
+                                    text = slot.label.ifBlank { "串播" },
+                                    modifier = Modifier.weight(1f, fill = false),
+                                    fontSize = 14.sp,
+                                    color = if (slot.enabled) colors.onSurface else extended.ink3,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "$daysBadge · $stepCount 个步骤" + if (!slot.enabled) " · 已停用" else "",
+                                fontSize = 12.sp,
+                                color = extended.ink3,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showStrategy) {
+                Text(
+                    text = "写入方式",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = extended.ink3
+                )
+                HearthSurfaceCard {
+                    StrategyOptionRow(
+                        title = "合并到${ScheduleV2UiStatePolicy.tableFullLabel(targetTable)}",
+                        desc = "保留对方已有不冲突排课",
+                        selected = strategy == com.xunting.domain.schedule.ScheduleWriteStrategy.MERGE,
+                        onClick = { strategy = com.xunting.domain.schedule.ScheduleWriteStrategy.MERGE }
+                    )
+                    SettingsDivider(start = 42.dp)
+                    StrategyOptionRow(
+                        title = "覆盖目标课表",
+                        desc = "清空${ScheduleV2UiStatePolicy.tableFullLabel(targetTable)}原有全部时段后写入",
+                        selected = strategy == com.xunting.domain.schedule.ScheduleWriteStrategy.OVERWRITE_TARGET,
+                        onClick = { strategy = com.xunting.domain.schedule.ScheduleWriteStrategy.OVERWRITE_TARGET }
+                    )
+                }
+            }
+
+            if (showConflictPolicy) {
+                Text(
+                    text = "检测到 ${precheck.conflicts.size} 处时间重叠",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.tertiary
+                )
+                HearthSurfaceCard {
+                    StrategyOptionRow(
+                        title = "跳过冲突",
+                        desc = "保留对方原有排课不动，仅写入不冲突部分",
+                        selected = conflictPolicy == com.xunting.domain.schedule.ScheduleMergeConflictPolicy.SKIP,
+                        onClick = { conflictPolicy = com.xunting.domain.schedule.ScheduleMergeConflictPolicy.SKIP }
+                    )
+                    SettingsDivider(start = 42.dp)
+                    StrategyOptionRow(
+                        title = "覆盖替换（仅替换重叠星期）",
+                        desc = "按重叠星期精准替换，保留未冲突星期",
+                        selected = conflictPolicy == com.xunting.domain.schedule.ScheduleMergeConflictPolicy.REPLACE,
+                        onClick = { conflictPolicy = com.xunting.domain.schedule.ScheduleMergeConflictPolicy.REPLACE }
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 轻量按需冲突确认框（供单条时段 & 批量底栏零弹窗直达遇冲突时弹出）。
+ */
+@Composable
+internal fun DirectCopyConflictDialog(
+    precheck: DirectCopyPrecheckResult,
+    onDismiss: () -> Unit,
+    onSkipConflicts: () -> Unit,
+    onReplaceOverlaps: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    val targetName = ScheduleV2UiStatePolicy.tableFullLabel(precheck.targetTable)
+    HearthDialog(
+        title = "与${targetName}有时间重叠",
+        onDismissRequest = onDismiss,
+        dismissLabel = null,
+        onConfirm = null
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            precheck.conflicts.take(6).forEach { conflict ->
+                Text(
+                    text = "• ${ScheduleV2UiStatePolicy.formatConflictLine(precheck.targetTable, conflict)}",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                    color = colors.onSurfaceVariant
+                )
+            }
+            if (precheck.conflicts.size > 6) {
+                Text(
+                    text = "等共 ${precheck.conflicts.size} 处冲突",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = extended.ink3
+                )
+            }
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            HearthPillButton(
+                text = "覆盖替换（仅替换重叠星期）",
+                onClick = onReplaceOverlaps,
+                variant = HearthButtonVariant.Primary,
+                height = 44.dp,
+                modifier = Modifier.fillMaxWidth()
+            )
+            HearthPillButton(
+                text = "跳过冲突",
+                onClick = onSkipConflicts,
+                variant = HearthButtonVariant.Tonal,
+                height = 44.dp,
+                modifier = Modifier.fillMaxWidth()
+            )
+            HearthPillButton(
+                text = "取消",
+                onClick = onDismiss,
+                variant = HearthButtonVariant.Secondary,
+                height = 44.dp,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+    }
+}
