@@ -107,30 +107,28 @@ class SlotScheduler(
     val nextTrigger: StateFlow<ScheduledSlotTrigger?> = _nextTrigger.asStateFlow()
 
     suspend fun scheduleNext(now: LocalDateTime = clock()): ScheduledSlotTrigger? = scheduleLock.withLock {
-        plans.ensureDefaultConfigs()
         val controlState = control.read(now.atZone(ZoneId.systemDefault()).toEpochSecond())
-        val configs = plans.loadConfigs()
+        val activeTable = controlState.activeScheduleTable
+        val activeMode = activeTable.toScheduleMode()
 
-        // 仅统计 enabled 且至少有一条 enabled 步骤的时间槽
+        // 仅查询当前生效课表下 enabled 且至少有一条 enabled 步骤的时段（彻底脱离旧周映射表）
         val slotDao = db.scheduleSlotDao()
         val stepDao = db.scheduleStepDao()
-        val slotsByMode: Map<ScheduleMode, List<com.xunting.data.db.ScheduleSlotEntity>> =
-            slotDao.getAll()
-                .filter { it.enabled }
-                .groupBy { it.mode }
-                .mapValues { (_, slots) -> slots.filter { s -> stepDao.getBySlot(s.id).any { it.enabled } } }
+        val eligibleSlots = slotDao.getByMode(activeMode)
+            .filter { it.enabled }
+            .filter { s -> stepDao.getBySlot(s.id).any { it.enabled } }
 
-        val next = ScheduleModeResolver.findNextTrigger(
+        val next = ScheduleModeResolver.findNextTriggerV2(
             now = now,
             control = controlState,
-            configs = configs,
-            slotsProvider = { mode -> slotsByMode[mode].orEmpty() }
+            allSlots = eligibleSlots
         )
         _nextTrigger.value = next
 
         if (next == null) {
             cancelAlarm()
-            Log.i(TAG, "当前无待触发时间槽，已取消单链闹钟")
+            runCatching { com.xunting.widget.PlaybackAppWidgetProvider.requestUpdate(context) }
+            Log.i(TAG, "当前生效课表(${activeTable.name})无待触发时段，已取消单链闹钟")
             return@withLock null
         }
 
@@ -148,9 +146,10 @@ class SlotScheduler(
             traceId = traceId,
             stage = WakeupStage.ALARM_SCHEDULED,
             targetAtMs = triggerAtMillis,
-            detail = "slot=${next.slot.id} startTime=${next.slot.startTime} mode=${if (usedAlarmClock) "setAlarmClock" else "fallback_inexact"}"
+            detail = "table=${activeTable.name} slot=${next.slot.id} startTime=${next.slot.startTime} days=${next.slot.daysOfWeek.joinToString(",")} mode=${if (usedAlarmClock) "setAlarmClock" else "fallback_inexact"}"
         )
-        Log.i(TAG, "已注册下一场时间槽: slot=${next.slot.id} ${next.slot.startTime}, at=${next.triggerAt}, alarmClock=$usedAlarmClock")
+        runCatching { com.xunting.widget.PlaybackAppWidgetProvider.requestUpdate(context) }
+        Log.i(TAG, "已注册下一场时间槽: table=${activeTable.name} slot=${next.slot.id} ${next.slot.startTime}, at=${next.triggerAt}, alarmClock=$usedAlarmClock")
         next
     }
 

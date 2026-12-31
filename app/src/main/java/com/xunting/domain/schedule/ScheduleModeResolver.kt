@@ -89,10 +89,117 @@ object ScheduleModeResolver {
     }
 
     /**
-     * 单链闹钟扫描：
-     * - 无限期暂停 → null（取消闹钟）
-     * - 定时暂停 → 以 max(pausedUntil, lastFired) 为起点向后扫 0..7 天，挂载恢复后的首场
-     * - 无暂停 → 以 max(now, lastFired) 为起点，杜绝 AlarmManager 提前几十毫秒导致同一场重播
+     * 解析当前生效的课表容器（完全脱离旧周映射表）：
+     * - 有效暂停中 → `null`
+     * - 假期模式开关关闭 → [ScheduleTable.REGULAR]
+     * - 假期模式开关开启 → [ScheduleTable.HOLIDAY]
+     */
+    fun resolveActiveTable(
+        control: ScheduleControlState,
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L
+    ): ScheduleTable? {
+        if (control.isEffectivelyPaused(nowEpochSec)) return null
+        return control.activeScheduleTable
+    }
+
+    /**
+     * 查询指定日期与指定课表下匹配的时段列表（先按 ISO 星期匹配 daysOfWeek，再按稳定排序返回）。
+     */
+    fun slotsForDate(
+        date: LocalDate,
+        table: ScheduleTable,
+        allSlots: Collection<ScheduleSlotEntity>,
+        includeDisabled: Boolean = false
+    ): List<ScheduleSlotEntity> {
+        val targetMode = table.toScheduleMode()
+        val isoDay = date.dayOfWeek.value
+        val matched = allSlots.filter { slot ->
+            slot.mode == targetMode &&
+                (includeDisabled || slot.enabled) &&
+                isoDay in ScheduleDaysOfWeek.normalizeWithFallback(slot.daysOfWeek)
+        }
+        return ScheduleDaysOfWeek.sortSlots(matched)
+    }
+
+    /**
+     * 查询指定日期（默认今天）在当前生效课表下匹配的时段列表。
+     * 暂停时返回空列表。
+     */
+    fun todaySlots(
+        date: LocalDate,
+        control: ScheduleControlState,
+        allSlots: Collection<ScheduleSlotEntity>,
+        nowEpochSec: Long = System.currentTimeMillis() / 1000L,
+        includeDisabled: Boolean = false
+    ): List<ScheduleSlotEntity> {
+        val activeTable = resolveActiveTable(control, nowEpochSec) ?: return emptyList()
+        return slotsForDate(date, activeTable, allSlots, includeDisabled = includeDisabled)
+    }
+
+    /**
+     * v2 双课表跨天滚动查下一个闹钟（唯一权威运行时调度路径）：
+     * - 无限期暂停 → `null`
+     * - 定时暂停 → 搜索下界取 `max(now, pausedUntil)`（恢复时刻当天允许恰好等于恢复时间的那一场）
+     * - 防重播 → 搜索下界取 `max(floor, lastFiredTriggerAt)`（严防同分钟重复唤醒）
+     * - 从 `startDate = floor.toLocalDate()` 向后滚动扫描 `dayOffset in 0..7`（覆盖跨周日→周一 ISO 7→1）
+     * - 仅匹配 `control.activeScheduleTable` 下 `enabled == true` 且 `date.dayOfWeek.value in slot.daysOfWeek` 的时段
+     * - 同 `HH:mm` 不同星期有多条时段时精确命中各自 `slotId`
+     */
+    fun findNextTriggerV2(
+        now: LocalDateTime,
+        control: ScheduleControlState,
+        allSlots: Collection<ScheduleSlotEntity>,
+        zone: ZoneId = ZoneId.systemDefault()
+    ): ScheduledSlotTrigger? {
+        if (control.isPaused && control.pausedUntilEpochSec == null) return null
+
+        var floor = now
+        var floorIsResumeMoment = false
+
+        control.pausedUntilEpochSec?.let { until ->
+            if (control.isPaused) {
+                val resumeAt = LocalDateTime.ofInstant(Instant.ofEpochSecond(until), zone)
+                if (resumeAt.isAfter(floor)) {
+                    floor = resumeAt
+                    floorIsResumeMoment = true
+                }
+            }
+        }
+        control.lastFiredTriggerAt?.let { raw ->
+            val fired = runCatching { LocalDateTime.parse(raw) }.getOrNull()
+            if (fired != null && fired.isAfter(floor)) {
+                floor = fired
+                floorIsResumeMoment = false
+            }
+        }
+
+        val activeMode = control.activeScheduleTable.toScheduleMode()
+        val activeEnabledSlots = allSlots.filter { it.enabled && it.mode == activeMode }
+        if (activeEnabledSlots.isEmpty()) return null
+
+        val startDate = floor.toLocalDate()
+        for (dayOffset in 0..7) {
+            val date = startDate.plusDays(dayOffset.toLong())
+            val isoDay = date.dayOfWeek.value
+            val candidate = activeEnabledSlots
+                .asSequence()
+                .filter { isoDay in ScheduleDaysOfWeek.normalizeWithFallback(it.daysOfWeek) }
+                .mapNotNull { slot ->
+                    val normTime = ScheduleDaysOfWeek.normalizeTimeOrNull(slot.startTime) ?: return@mapNotNull null
+                    val parsedTime = runCatching { LocalTime.parse(normTime) }.getOrNull() ?: return@mapNotNull null
+                    slot to date.atTime(parsedTime)
+                }
+                .filter { (_, at) -> if (floorIsResumeMoment) !at.isBefore(floor) else at.isAfter(floor) }
+                .minWithOrNull(compareBy<Pair<ScheduleSlotEntity, LocalDateTime>>({ it.second }, { it.first.id }))
+            if (candidate != null) return ScheduledSlotTrigger(candidate.second, candidate.first)
+        }
+        return null
+    }
+
+    /**
+     * 单链闹钟扫描（兼容旧签名）：
+     * - 当存在双课表（REGULAR / HOLIDAY）时段或未提供旧 configs 时，直接委托给 [findNextTriggerV2]；
+     * - 仅当只有旧四模式测试数据时回退旧逻辑以保持历史单测兼容。
      */
     fun findNextTrigger(
         now: LocalDateTime,
@@ -102,6 +209,12 @@ object ScheduleModeResolver {
         zone: ZoneId = ZoneId.systemDefault()
     ): ScheduledSlotTrigger? {
         if (control.isPaused && control.pausedUntilEpochSec == null) return null
+
+        val dualSlots = (slotsProvider(ScheduleMode.REGULAR) + slotsProvider(ScheduleMode.HOLIDAY))
+            .filter { it.mode in ScheduleMode.DUAL_TABLES }
+        if (dualSlots.isNotEmpty() || configs.isEmpty()) {
+            return findNextTriggerV2(now, control, dualSlots, zone)
+        }
 
         var floor = now
         var floorIsResumeMoment = false
@@ -127,26 +240,14 @@ object ScheduleModeResolver {
         val startDate = floor.toLocalDate()
         for (dayOffset in 0..7) {
             val date = startDate.plusDays(dayOffset.toLong())
-            val isoDay = date.dayOfWeek.value
-            val dualSlots = slotsProvider(control.activeScheduleTable.toScheduleMode())
-            val candidate = if (dualSlots.isNotEmpty()) {
-                // 过渡期最小适配：命中两套课表时段时按 activeScheduleTable + daysOfWeek 过滤
-                dualSlots
-                    .asSequence()
-                    .filter { it.enabled && isoDay in ScheduleDaysOfWeek.normalizeWithFallback(it.daysOfWeek) }
-                    .map { it to date.atTime(LocalTime.parse(ScheduleDaysOfWeek.normalizeTimeOrNull(it.startTime) ?: it.startTime)) }
-                    .filter { (_, at) -> if (floorIsResumeMoment) !at.isBefore(floor) else at.isAfter(floor) }
-                    .minByOrNull { (_, at) -> at }
-            } else {
-                val mode = resolveModeForDay(control, configs, dayOfWeekBit(date), floorSec) ?: continue
-                slotsProvider(mode)
-                    .asSequence()
-                    .filter { it.enabled }
-                    .map { it to date.atTime(LocalTime.parse(it.startTime)) }
-                    // 恢复时刻当天允许“恰好等于恢复时间”的那一场；其余情况必须严格晚于起点
-                    .filter { (_, at) -> if (floorIsResumeMoment) !at.isBefore(floor) else at.isAfter(floor) }
-                    .minByOrNull { (_, at) -> at }
-            }
+            val mode = resolveModeForDay(control, configs, dayOfWeekBit(date), floorSec) ?: continue
+            val candidate = slotsProvider(mode)
+                .asSequence()
+                .filter { it.enabled }
+                .map { it to date.atTime(LocalTime.parse(it.startTime)) }
+                // 恢复时刻当天允许“恰好等于恢复时间”的那一场；其余情况必须严格晚于起点
+                .filter { (_, at) -> if (floorIsResumeMoment) !at.isBefore(floor) else at.isAfter(floor) }
+                .minByOrNull { (_, at) -> at }
             if (candidate != null) return ScheduledSlotTrigger(candidate.second, candidate.first)
         }
         return null

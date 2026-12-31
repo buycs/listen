@@ -549,7 +549,36 @@ object StatsAggregator {
             }
         }
 
-        val slotHits = if (modeWeekdayConfigs != null) {
+        val hasDualTableSlots = slots.any { !it.mode.isLegacyMode() }
+        val slotHits = if (hasDualTableSlots) {
+            val effectiveControl = (scheduleControl ?: com.xunting.domain.schedule.ScheduleControlState())
+                .copy(isPaused = false, pausedUntilEpochSec = null)
+            val activeMode = effectiveControl.activeScheduleTable.toScheduleMode()
+            val recentDates = (0..6).map { offset -> today.minusDays(offset.toLong()) }
+            val candidates = slots.filter { slot ->
+                slot.mode == activeMode &&
+                    slot.enabled &&
+                    (activeStepSlotIds == null || slot.id in activeStepSlotIds)
+            }
+            com.xunting.domain.schedule.ScheduleDaysOfWeek.sortSlots(candidates)
+                .mapNotNull { slot ->
+                    val normDays = com.xunting.domain.schedule.ScheduleDaysOfWeek.normalizeWithFallback(slot.daysOfWeek)
+                    val expected = recentDates.count { it.dayOfWeek.value in normDays }
+                    if (expected <= 0) {
+                        null
+                    } else {
+                        val label = slot.label.ifBlank { slot.startTime }
+                        SlotHitDto(
+                            slotId = slot.id,
+                            slotName = label,
+                            hitDays = (daysBySlotId[slot.id]?.size ?: 0).coerceIn(0, expected),
+                            startTime = slot.startTime,
+                            expectedDays = expected,
+                            mode = slot.mode.name
+                        )
+                    }
+                }
+        } else if (modeWeekdayConfigs != null) {
             val effectiveControl = (scheduleControl ?: com.xunting.domain.schedule.ScheduleControlState())
                 .copy(isPaused = false, pausedUntilEpochSec = null)
             val expectedDaysByMode = HashMap<com.xunting.data.db.ScheduleMode, Int>()

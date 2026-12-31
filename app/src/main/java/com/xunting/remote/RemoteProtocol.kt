@@ -22,6 +22,13 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.put
 
+/** 排课 v2 远控统一错误码与提示文案 */
+object ScheduleRemoteErrorCodes {
+    const val SCHEDULE_SCHEMA_MISMATCH = "SCHEDULE_SCHEMA_MISMATCH"
+    const val SCHEDULE_SLOT_CONFLICT = "SCHEDULE_SLOT_CONFLICT"
+    const val SCHEDULE_SCHEMA_MISMATCH_MESSAGE = "网页端或 App 排课版本不一致，请刷新页面或更新 App 后再编辑排课"
+}
+
 /**
  * 规格书 6.2 & 6.3 统一 JSON 通信协议（EMQX MQTT 与 Ktor 本地服务完全共用）
  */
@@ -183,6 +190,10 @@ data class StatusSnapshot(
     val rev: Long = 0L,
     /** 排课结构/协议版本号（v2 = 两套课表 REGULAR/HOLIDAY + daysOfWeek） */
     val scheduleSchemaVersion: Int = com.xunting.domain.schedule.SCHEDULE_SCHEMA_VERSION_V2,
+    /** 当前假期模式开关（false = REGULAR 生效，true = HOLIDAY 生效） */
+    val isHolidayMode: Boolean = false,
+    /** 当前实际生效课表（REGULAR / HOLIDAY） */
+    val activeScheduleTable: String = com.xunting.domain.schedule.ScheduleTable.REGULAR.name,
     /** 进程启动标识（App 重启后变化，Web 端据此重置本地旧版本号） */
     val bootId: String = "",
     /** 播放队列哈希（用于心跳瘦身与 Web 端兜底校验） */
@@ -209,7 +220,15 @@ data class ScheduleControlDto(
     val isPaused: Boolean = false,
     val pausedUntilEpochSec: Long? = null,
     val isLongHoliday: Boolean = false,
-    val lastFiredTriggerAt: String? = null
+    val lastFiredTriggerAt: String? = null,
+    /** v2 假期模式开关（关闭 = REGULAR 生效，开启 = HOLIDAY 生效） */
+    val isHolidayMode: Boolean = isLongHoliday,
+    /** v2 当前实际生效课表（REGULAR / HOLIDAY） */
+    val activeScheduleTable: String = if (isHolidayMode) {
+        com.xunting.domain.schedule.ScheduleTable.HOLIDAY.name
+    } else {
+        com.xunting.domain.schedule.ScheduleTable.REGULAR.name
+    }
 )
 
 @Serializable
@@ -345,6 +364,10 @@ data class ScheduleStateDto(    val control: ScheduleControlDto = ScheduleContro
     val nextAlarmAt: String? = null,
     /** 自定义模式展示名（默认“自定义”，最多 8 字） */
     val customModeName: String = "自定义",
+    /** 当前假期模式开关（与 control.isHolidayMode 同源） */
+    val isHolidayMode: Boolean = control.isHolidayMode,
+    /** 当前实际生效课表（REGULAR / HOLIDAY） */
+    val activeScheduleTable: String = control.activeScheduleTable,
     /** 毫秒级快照生成时间戳（兼容旧端缺省 0） */
     val tsMs: Long = 0L,
     /** 进程内单调递增版本号（配合 bootId 防重启锁死，兼容旧端缺省 0） */
@@ -363,7 +386,9 @@ data class RemoteCommandRequest(
     val reqId: String = "",
     val pin: String = "",
     val action: String,
-    val payload: JsonObject? = null
+    val payload: JsonObject? = null,
+    /** 排课写命令版本声明（v2 起必带 >= 2，防旧版缓存客户端脏写；非排课命令不受影响） */
+    val scheduleSchemaVersion: Int? = null
 )
 
 /**
@@ -375,7 +400,9 @@ data class RemoteCommandResponse(
     val ok: Boolean,
     val action: String = "",
     val error: String? = null,
-    val data: JsonElement? = null
+    val data: JsonElement? = null,
+    /** 结构化错误码（如 SCHEDULE_SCHEMA_MISMATCH / SCHEDULE_SLOT_CONFLICT） */
+    val errorCode: String? = null
 )
 
 /**

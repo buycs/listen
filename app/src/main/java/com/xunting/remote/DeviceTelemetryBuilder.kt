@@ -97,6 +97,7 @@ class DeviceTelemetryBuilder(
     suspend fun buildStatusSnapshot(omitQueueIfHashMatches: String? = null): StatusSnapshot = withContext(Dispatchers.IO) {
         val nowMs = System.currentTimeMillis()
         val settings = prefs.getSettings()
+        val control = com.xunting.domain.schedule.ScheduleControlRepository(prefs).read(nowMs / 1000L)
         val pb = PlaybackHub.state.value
         val nextSlot = slotScheduler.nextTrigger.value ?: slotScheduler.scheduleNext()
         val tasks = db.downloadTaskDao().getAll()
@@ -292,6 +293,9 @@ class DeviceTelemetryBuilder(
             },
             tsMs = nowMs,
             rev = statusRev.incrementAndGet(),
+            scheduleSchemaVersion = com.xunting.domain.schedule.SCHEDULE_SCHEMA_VERSION_V2,
+            isHolidayMode = control.isHolidayMode,
+            activeScheduleTable = control.activeScheduleTable.name,
             bootId = bootId,
             queueHash = queueHash,
             queueUnchanged = shouldOmitQueue
@@ -307,7 +311,14 @@ class DeviceTelemetryBuilder(
         val configs = planRepo.loadConfigs()
         val customModeName = prefs.getSettings().customModeName
 
-        val slots = db.scheduleSlotDao().getAll()
+        val allSlots = db.scheduleSlotDao().getAll()
+        val dualSlots = allSlots.filter { it.mode in com.xunting.data.db.ScheduleMode.DUAL_TABLES }
+        val sortedDualSlots =
+            com.xunting.domain.schedule.ScheduleDaysOfWeek.sortSlots(
+                dualSlots.filter { it.mode == com.xunting.data.db.ScheduleMode.REGULAR }
+            ) + com.xunting.domain.schedule.ScheduleDaysOfWeek.sortSlots(
+                dualSlots.filter { it.mode == com.xunting.data.db.ScheduleMode.HOLIDAY }
+            )
         val stepsBySlot = db.scheduleStepDao().getAll().groupBy { it.slotId }
         val strategyStatesByPlan = db.strategyStateDao().getAll().associateBy { it.scheduleItemId }
         val allFolders = db.folderDao().getAllFolders()
@@ -371,20 +382,15 @@ class DeviceTelemetryBuilder(
             )
         }
 
-        val activeSlots = slots.filter { it.enabled }.groupBy { it.mode }.mapValues { (_, list) ->
-            list.filter { slot -> stepsBySlot[slot.id].orEmpty().any { it.enabled } }
+        val eligibleSlots = sortedDualSlots.filter { slot ->
+            slot.enabled && stepsBySlot[slot.id].orEmpty().any { it.enabled }
         }
-        val next = com.xunting.domain.schedule.ScheduleModeResolver.findNextTrigger(
+        val next = com.xunting.domain.schedule.ScheduleModeResolver.findNextTriggerV2(
             now = java.time.LocalDateTime.now(),
             control = control,
-            configs = configs,
-            slotsProvider = { mode -> activeSlots[mode].orEmpty() }
+            allSlots = eligibleSlots
         )
-        val activeMode = com.xunting.domain.schedule.ScheduleModeResolver.resolveModeForDay(
-            control = control,
-            configs = configs,
-            dayOfWeekBit = com.xunting.domain.schedule.ScheduleModeResolver.dayOfWeekBit(java.time.LocalDate.now())
-        )
+        val activeTable = com.xunting.domain.schedule.ScheduleModeResolver.resolveActiveTable(control)
 
         val localFolderIds = db.trackDao().getFolderIdsWithLocalFiles().toSet()
         val playableAlbumIds = allFolders
@@ -397,11 +403,13 @@ class DeviceTelemetryBuilder(
             control = ScheduleControlDto(
                 isPaused = control.isPaused,
                 pausedUntilEpochSec = control.pausedUntilEpochSec,
-                isLongHoliday = control.isLongHoliday,
-                lastFiredTriggerAt = control.lastFiredTriggerAt
+                isLongHoliday = control.isHolidayMode,
+                lastFiredTriggerAt = control.lastFiredTriggerAt,
+                isHolidayMode = control.isHolidayMode,
+                activeScheduleTable = control.activeScheduleTable.name
             ),
             weekdays = configs.mapKeys { it.key.name },
-            slots = slots.map { slot ->
+            slots = sortedDualSlots.map { slot ->
                 ScheduleSlotDto(
                     id = slot.id,
                     mode = slot.mode.name,
@@ -442,11 +450,14 @@ class DeviceTelemetryBuilder(
                     playable = folder.id in playableAlbumIds
                 )
             },
-            activeModeToday = activeMode?.name,
+            activeModeToday = activeTable?.name,
             nextAlarmAt = next?.triggerAt?.toString(),
             customModeName = customModeName,
+            isHolidayMode = control.isHolidayMode,
+            activeScheduleTable = control.activeScheduleTable.name,
             tsMs = System.currentTimeMillis(),
             rev = scheduleRev.incrementAndGet(),
+            scheduleSchemaVersion = com.xunting.domain.schedule.SCHEDULE_SCHEMA_VERSION_V2,
             bootId = bootId
         )
     }

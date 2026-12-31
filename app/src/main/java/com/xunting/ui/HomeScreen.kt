@@ -202,12 +202,16 @@ fun HomeScreen(
 
     val scheduleNowSec = nowMs / 1000L
     val schedulePaused = scheduleUi.control.isEffectivelyPaused(scheduleNowSec)
-    val todayMode = ScheduleModeResolver.resolveModeForDay(
-        scheduleUi.control,
-        scheduleUi.configs,
-        ScheduleModeResolver.dayOfWeekBit(LocalDate.now()),
-        scheduleNowSec
-    )
+    val todayMode = if (scheduleUi.slots.any { !it.mode.isLegacyMode() } || scheduleUi.slots.isEmpty()) {
+        ScheduleModeResolver.resolveActiveTable(scheduleUi.control, scheduleNowSec)?.toScheduleMode()
+    } else {
+        ScheduleModeResolver.resolveModeForDay(
+            scheduleUi.control,
+            scheduleUi.configs,
+            ScheduleModeResolver.dayOfWeekBit(LocalDate.now()),
+            scheduleNowSec
+        )
+    }
     val customModeName = scheduleUi.customModeName
 
     // 顶栏副标精简至 3 字以内，避免与来源行重复展示或在小屏下折行挤压主标

@@ -289,6 +289,8 @@ class XuntingPreferences private constructor(
         val SCHEDULE_PAUSED_UNTIL = longPreferencesKey("schedule_paused_until")
         val SCHEDULE_LAST_FIRED = stringPreferencesKey("schedule_last_fired_at")
         val SCHEDULE_LONG_HOLIDAY = booleanPreferencesKey("schedule_long_holiday")
+        // 排课重构 v2：启动期一次性 DataStore「长假接管」→「假期模式开关」幂等对账完成标记
+        val SCHEDULE_V2_CONTROL_MIGRATED = booleanPreferencesKey("schedule_v2_control_migrated")
         val CUSTOM_MODE_NAME = stringPreferencesKey("custom_mode_name")
         // 手动播放队列快照：队列单元 + 当前索引 + 进度 + 倍速
         val PLAYBACK_QUEUE_SNAPSHOT = stringPreferencesKey("playback_queue_snapshot")
@@ -503,6 +505,13 @@ class XuntingPreferences private constructor(
 
     suspend fun writeLongHoliday(enabled: Boolean) {
         dataStore.edit { it[Keys.SCHEDULE_LONG_HOLIDAY] = enabled }
+    }
+
+    suspend fun isScheduleV2ControlMigrated(): Boolean =
+        dataStore.data.first()[Keys.SCHEDULE_V2_CONTROL_MIGRATED] == true
+
+    suspend fun markScheduleV2ControlMigrated() {
+        dataStore.edit { it[Keys.SCHEDULE_V2_CONTROL_MIGRATED] = true }
     }
 
     /** 写入自定义模式名称，返回标准化后的最终名称 */

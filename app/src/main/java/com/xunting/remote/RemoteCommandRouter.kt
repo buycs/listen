@@ -417,6 +417,16 @@ class RemoteCommandRouter(
             }
         }
 
+        // 跨版本防脏写护栏：旧版客户端（无 scheduleSchemaVersion 或 < 2）的排课写命令与 SET_WEEKDAYS 直接拒绝且零 DB 改动；
+        // 播控、音量、进度、查询、网盘/文件等非排课命令 100% 透传不受影响。
+        ScheduleRemoteVersionGuard.check(req)?.let { return it }
+
+        // 排课 v2 核心写命令统一路由至纯 Kotlin 分发器（返回结构化冲突与扣减统计）
+        val scheduleV2Dispatcher = ScheduleV2RemoteDispatcher(roomScheduleV2Port())
+        if (scheduleV2Dispatcher.handles(req.action)) {
+            return scheduleV2Dispatcher.dispatch(req)
+        }
+
         val p = req.payload
         return try {
             val dataElement = when (req.action.uppercase()) {
@@ -1830,6 +1840,8 @@ class RemoteCommandRouter(
                 action = req.action,
                 data = dataElement
             )
+        } catch (conflict: com.xunting.domain.schedule.ScheduleSlotConflictException) {
+            buildSlotConflictErrorResponse(req.reqId, req.action, conflict.conflict)
         } catch (t: Throwable) {
             RemoteCommandResponse(
                 reqId = req.reqId,
@@ -1837,6 +1849,100 @@ class RemoteCommandRouter(
                 action = req.action,
                 error = t.message ?: "执行失败"
             )
+        }
+    }
+
+    /** 生产环境排课 v2 远控端口适配器（复用 ListeningPlanRepository 统一内核） */
+    private fun roomScheduleV2Port(): ScheduleV2RemotePort = object : ScheduleV2RemotePort {
+        private val repo = ListeningPlanRepository(db)
+
+        override suspend fun setHolidayMode(enabled: Boolean) {
+            withContext(Dispatchers.IO) {
+                ScheduleControlRepository(prefs).setHolidayMode(enabled)
+            }
+        }
+
+        override suspend fun getSlotById(slotId: Long): ScheduleSlotEntity? =
+            withContext(Dispatchers.IO) { db.scheduleSlotDao().getById(slotId) }
+
+        override suspend fun upsertSlot(
+            slotId: Long,
+            table: com.xunting.domain.schedule.ScheduleTable,
+            startTime: String,
+            daysOfWeek: List<Int>,
+            label: String,
+            enabled: Boolean,
+            speakerVolOverride: Int?,
+            headsetVolOverride: Int?
+        ): Long = withContext(Dispatchers.IO) {
+            repo.upsertSlot(
+                slotId = slotId,
+                mode = table.toScheduleMode(),
+                startTime = startTime,
+                daysOfWeek = daysOfWeek,
+                label = label,
+                enabled = enabled,
+                speakerVolOverride = speakerVolOverride,
+                headsetVolOverride = headsetVolOverride
+            )
+        }
+
+        override suspend fun copyTable(
+            sourceTable: com.xunting.domain.schedule.ScheduleTable,
+            targetTable: com.xunting.domain.schedule.ScheduleTable,
+            slotIds: List<Long>?,
+            strategy: com.xunting.domain.schedule.ScheduleWriteStrategy,
+            conflictPolicy: com.xunting.domain.schedule.ScheduleMergeConflictPolicy
+        ) = withContext(Dispatchers.IO) {
+            repo.copyTable(
+                sourceTable = sourceTable,
+                targetTable = targetTable,
+                slotIds = slotIds,
+                strategy = strategy,
+                conflictPolicy = conflictPolicy
+            )
+        }
+
+        override suspend fun writeSlots(
+            targetTable: com.xunting.domain.schedule.ScheduleTable,
+            bundles: List<com.xunting.domain.schedule.IncomingSlotBundle>,
+            strategy: com.xunting.domain.schedule.ScheduleWriteStrategy,
+            conflictPolicy: com.xunting.domain.schedule.ScheduleMergeConflictPolicy
+        ) = withContext(Dispatchers.IO) {
+            repo.writeSlots(
+                targetMode = targetTable.toScheduleMode(),
+                incomingBundles = bundles,
+                strategy = strategy,
+                conflictPolicy = conflictPolicy
+            )
+        }
+
+        override suspend fun deleteSlots(
+            table: com.xunting.domain.schedule.ScheduleTable,
+            slotIds: List<Long>
+        ): Int = withContext(Dispatchers.IO) {
+            repo.deleteSlots(table.toScheduleMode(), slotIds)
+        }
+
+        override suspend fun clearTable(table: com.xunting.domain.schedule.ScheduleTable): Int =
+            withContext(Dispatchers.IO) {
+                repo.clearMode(table.toScheduleMode())
+            }
+
+        override suspend fun onScheduleChanged(
+            recalculateAlarm: Boolean,
+            precacheSlotIds: List<Long>,
+            backupReason: String?
+        ) {
+            val app = context.applicationContext as? XuntingApplication
+            if (recalculateAlarm && app != null) {
+                withContext(Dispatchers.IO) { app.slotScheduler.scheduleNext() }
+            }
+            precacheSlotIds.forEach { precacheSlotAsync(it) }
+            onStateMutated(true)
+            if (backupReason != null) {
+                app?.autoBackupManager?.requestAutoBackup(backupReason)
+            }
         }
     }
 

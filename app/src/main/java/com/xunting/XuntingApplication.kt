@@ -271,6 +271,14 @@ class XuntingApplication : Application() {
             XuntingDatabase.seedDefaults(database)
             // 启动时幂等补齐 4 条模式星期配置（含旧库升级的 CUSTOM 空星期）
             ListeningPlanRepository(database).ensureDefaultConfigs()
+            // 排课 v2 启动期一次性 DataStore「长假接管」幂等对账（含 HOLIDAY 空表防静音兜底）
+            runCatching {
+                com.xunting.domain.schedule.ScheduleV2StartupReconciler.reconcileIfNeeded(
+                    com.xunting.domain.schedule.RoomScheduleV2ReconcileStore(database, preferences)
+                )
+            }.onFailure { err ->
+                Log.w("XuntingApplication", "启动期排课 v2 状态对账异常", err)
+            }
             XuntingDatabase.clearCorruptedFlagsOnce(database, preferences)
             slotScheduler.scheduleNext()
             openListProcessManager.ensureStarted()

@@ -2853,6 +2853,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setHolidayMode(enabled: Boolean) = setLongHoliday(enabled)
+
     fun setLongHoliday(enabled: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             val current = controlRepository.read()
