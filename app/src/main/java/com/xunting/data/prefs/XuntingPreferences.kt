@@ -884,6 +884,7 @@ class XuntingPreferences private constructor(
             schedulePausedUntilEpochSec = prefs[Keys.SCHEDULE_PAUSED_UNTIL] ?: 0L,
             scheduleLastFiredAt = prefs[Keys.SCHEDULE_LAST_FIRED],
             scheduleLongHoliday = prefs[Keys.SCHEDULE_LONG_HOLIDAY] ?: false,
+            holidayModeEnabled = prefs[Keys.SCHEDULE_LONG_HOLIDAY] ?: false,
             customModeName = normalizeCustomModeName(prefs[Keys.CUSTOM_MODE_NAME]),
             globalPausedUntilEpochSec = prefs[Keys.GLOBAL_PAUSED_UNTIL] ?: 0L,
             speakerDefaultVolPercent = prefs[Keys.SPEAKER_DEFAULT_VOL] ?: 50,
@@ -919,7 +920,7 @@ class XuntingPreferences private constructor(
             } else {
                 prefs.remove(Keys.SCHEDULE_LAST_FIRED)
             }
-            prefs[Keys.SCHEDULE_LONG_HOLIDAY] = snapshot.scheduleLongHoliday
+            prefs[Keys.SCHEDULE_LONG_HOLIDAY] = snapshot.holidayModeEnabled ?: snapshot.scheduleLongHoliday
             prefs[Keys.CUSTOM_MODE_NAME] = normalizeCustomModeName(snapshot.customModeName)
             prefs[Keys.GLOBAL_PAUSED_UNTIL] = snapshot.globalPausedUntilEpochSec
             prefs[Keys.SPEAKER_DEFAULT_VOL] = snapshot.speakerDefaultVolPercent.coerceIn(0, 100)
@@ -975,7 +976,7 @@ class XuntingPreferences private constructor(
                 } else {
                     prefs.remove(Keys.SCHEDULE_LAST_FIRED)
                 }
-                prefs[Keys.SCHEDULE_LONG_HOLIDAY] = snapshot.scheduleLongHoliday
+                prefs[Keys.SCHEDULE_LONG_HOLIDAY] = snapshot.holidayModeEnabled ?: snapshot.scheduleLongHoliday
                 prefs[Keys.GLOBAL_PAUSED_UNTIL] = snapshot.globalPausedUntilEpochSec
             } else {
                 // 追加合并：按 id 或名称去重增量合入角色，绝不删除本机已有角色

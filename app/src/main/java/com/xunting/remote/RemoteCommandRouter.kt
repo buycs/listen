@@ -654,38 +654,26 @@ class RemoteCommandRouter(
                         ?.jsonPrimitive?.intOrNull?.coerceIn(0, 100)
                     val headsetOverride = p?.get("headsetVolOverride")
                         ?.jsonPrimitive?.intOrNull?.coerceIn(0, 100)
+                    val parsedDaysOfWeek = (p?.get("daysOfWeek") as? kotlinx.serialization.json.JsonArray)
+                        ?.mapNotNull { it.jsonPrimitive.intOrNull }
                     if (!Regex("^([01]\\d|2[0-3]):[0-5]\\d$").matches(startTime)) {
                         error("时间格式应为 HH:mm")
                     }
                     val savedId = withContext(Dispatchers.IO) {
-                        val dao = db.scheduleSlotDao()
-                        val duplicate = dao.find(mode, startTime)
-                        if (duplicate != null && duplicate.id != id) error("该模式已有 $startTime 的时段")
-                        if (id > 0L) {
-                            dao.update(
-                                ScheduleSlotEntity(
-                                    id = id,
-                                    mode = mode,
-                                    startTime = startTime,
-                                    label = label,
-                                    enabled = enabled,
-                                    speakerVolOverride = speakerOverride,
-                                    headsetVolOverride = headsetOverride
-                                )
-                            )
-                            id
-                        } else {
-                            dao.insert(
-                                ScheduleSlotEntity(
-                                    mode = mode,
-                                    startTime = startTime,
-                                    label = label,
-                                    enabled = enabled,
-                                    speakerVolOverride = speakerOverride,
-                                    headsetVolOverride = headsetOverride
-                                )
-                            )
-                        }
+                        val existing = if (id > 0L) db.scheduleSlotDao().getById(id) else null
+                        val effectiveDays = parsedDaysOfWeek
+                            ?: existing?.daysOfWeek
+                            ?: com.xunting.domain.schedule.ScheduleDaysOfWeek.ALL_DAYS
+                        ListeningPlanRepository(db).upsertSlot(
+                            slotId = id,
+                            mode = mode,
+                            startTime = startTime,
+                            daysOfWeek = effectiveDays,
+                            label = label,
+                            enabled = enabled,
+                            speakerVolOverride = speakerOverride,
+                            headsetVolOverride = headsetOverride
+                        )
                     }
                     withContext(Dispatchers.IO) {
                         (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()

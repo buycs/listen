@@ -9,9 +9,11 @@ data class ScheduleSlotTemplate(
     val name: String,
     val startTime: String,
     val endTime: String,
-    val subtitle: String
+    val subtitle: String,
+    val daysOfWeek: List<Int> = ScheduleDaysOfWeek.WEEKDAYS
 ) {
     val timeRangeText: String get() = "$startTime - $endTime"
+    val daysBadgeText: String get() = ScheduleDaysOfWeek.formatBadge(daysOfWeek)
 }
 
 /** 排期时间线空状态展示模式 */
@@ -30,29 +32,102 @@ enum class ScheduleEmptyGuideMode {
  * 排课样板与空状态分流纯策略（JVM 可单测）。
  */
 object ScheduleSlotTemplatePolicy {
+    /** 兼容既有空状态引导的默认样板（3 项） */
     val PRESETS: List<ScheduleSlotTemplate> = listOf(
         ScheduleSlotTemplate(
             id = "morning_ear",
             name = "早起磨耳朵",
             startTime = "07:15",
             endTime = "07:45",
-            subtitle = "早餐洗漱半小时，轻快开启一天"
+            subtitle = "早餐洗漱半小时，轻快开启一天",
+            daysOfWeek = ScheduleDaysOfWeek.WEEKDAYS
         ),
         ScheduleSlotTemplate(
             id = "after_school",
             name = "放学熏听",
             startTime = "17:30",
             endTime = "18:10",
-            subtitle = "回家玩耍背景听，自然磨耳朵"
+            subtitle = "回家玩耍背景听，自然磨耳朵",
+            daysOfWeek = ScheduleDaysOfWeek.WEEKDAYS
         ),
         ScheduleSlotTemplate(
             id = "bedtime_story",
             name = "睡前故事",
             startTime = "20:30",
             endTime = "21:00",
-            subtitle = "柔和收尾，伴读入睡"
+            subtitle = "柔和收尾，伴读入睡",
+            daysOfWeek = ScheduleDaysOfWeek.ALL_DAYS
         )
     )
+
+    /** 常规课表推荐样板：工作日 + 周末搭配 */
+    val REGULAR_PRESETS: List<ScheduleSlotTemplate> = listOf(
+        ScheduleSlotTemplate(
+            id = "morning_ear",
+            name = "早起磨耳朵",
+            startTime = "07:15",
+            endTime = "07:45",
+            subtitle = "早餐洗漱半小时，轻快开启一天",
+            daysOfWeek = ScheduleDaysOfWeek.WEEKDAYS
+        ),
+        ScheduleSlotTemplate(
+            id = "weekend_morning",
+            name = "周末上午熏听",
+            startTime = "09:00",
+            endTime = "09:40",
+            subtitle = "周末睡到自然醒，轻松磨耳朵",
+            daysOfWeek = ScheduleDaysOfWeek.WEEKEND
+        ),
+        ScheduleSlotTemplate(
+            id = "after_school",
+            name = "放学熏听",
+            startTime = "17:30",
+            endTime = "18:10",
+            subtitle = "回家玩耍背景听，自然磨耳朵",
+            daysOfWeek = ScheduleDaysOfWeek.WEEKDAYS
+        ),
+        ScheduleSlotTemplate(
+            id = "bedtime_story",
+            name = "睡前故事",
+            startTime = "20:30",
+            endTime = "21:00",
+            subtitle = "柔和收尾，伴读入睡",
+            daysOfWeek = ScheduleDaysOfWeek.ALL_DAYS
+        )
+    )
+
+    /** 假期课表推荐样板：全部默认每天 */
+    val HOLIDAY_PRESETS: List<ScheduleSlotTemplate> = listOf(
+        ScheduleSlotTemplate(
+            id = "holiday_morning",
+            name = "早起磨耳朵",
+            startTime = "08:30",
+            endTime = "09:10",
+            subtitle = "假期轻松起床，开启一天熏听",
+            daysOfWeek = ScheduleDaysOfWeek.ALL_DAYS
+        ),
+        ScheduleSlotTemplate(
+            id = "holiday_afternoon",
+            name = "午后泛听",
+            startTime = "15:00",
+            endTime = "15:40",
+            subtitle = "午休后玩耍背景听，轻松浸泡",
+            daysOfWeek = ScheduleDaysOfWeek.ALL_DAYS
+        ),
+        ScheduleSlotTemplate(
+            id = "holiday_bedtime",
+            name = "睡前故事",
+            startTime = "20:30",
+            endTime = "21:00",
+            subtitle = "柔和收尾，伴读入睡",
+            daysOfWeek = ScheduleDaysOfWeek.ALL_DAYS
+        )
+    )
+
+    fun presetsFor(table: ScheduleTable): List<ScheduleSlotTemplate> = when (table) {
+        ScheduleTable.REGULAR -> REGULAR_PRESETS
+        ScheduleTable.HOLIDAY -> HOLIDAY_PRESETS
+    }
 
     private val TIME_REGEX = Regex("^([01]\\d|2[0-3]):[0-5]\\d$")
 
@@ -68,7 +143,8 @@ object ScheduleSlotTemplatePolicy {
         return template.name.isNotBlank() &&
             template.name.length <= 16 &&
             template.subtitle.isNotBlank() &&
-            end > start
+            end > start &&
+            ScheduleDaysOfWeek.normalizeOrNull(template.daysOfWeek) != null
     }
 
     fun resolveEmptyGuideMode(

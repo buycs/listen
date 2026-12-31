@@ -2131,7 +2131,8 @@ private fun ScheduleCopySlotSheet(
         onDismissRequest = onDismiss
     ) {
         HearthSheetGroupCard {
-            val targetModes = ScheduleMode.entries.filter { it != slot.mode }
+            val candidateModes = if (slot.mode.isLegacyMode()) ScheduleMode.LEGACY_MODES else ScheduleMode.DUAL_TABLES
+            val targetModes = candidateModes.filter { it != slot.mode }
             targetModes.forEachIndexed { idx, mode ->
                 if (idx > 0) HearthSheetDivider()
                 val targetCount = allSlots.count { it.mode == mode }
@@ -2459,7 +2460,8 @@ private fun HearthModePillStrip(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        ScheduleMode.entries.forEach { mode ->
+        val displayedModes = if (selected.isLegacyMode()) ScheduleMode.LEGACY_MODES else ScheduleMode.DUAL_TABLES
+        displayedModes.forEach { mode ->
             val active = mode == selected
             val bg = if (active) colors.onSurface else colors.surface
             val fg = if (active) colors.background else colors.onSurfaceVariant
@@ -2531,6 +2533,8 @@ private fun HearthWeekdayDots(
             val ownerShort = if (!isOn) {
                 mutualModes.firstOrNull { it != activeMode && ((configs[it] ?: 0) and bit) != 0 }?.let { owner ->
                     when (owner) {
+                        ScheduleMode.REGULAR -> "常"
+                        ScheduleMode.HOLIDAY -> "假"
                         ScheduleMode.SCHOOL_DAY -> "上"
                         ScheduleMode.REST_DAY -> "休"
                         ScheduleMode.CUSTOM -> customModeName.take(1).ifEmpty { "自" }

@@ -2892,7 +2892,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startTime: String,
         label: String,
         speakerVolOverride: Int? = null,
-        headsetVolOverride: Int? = null
+        headsetVolOverride: Int? = null,
+        daysOfWeek: List<Int>? = null
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val normalized = startTime.trim()
@@ -2900,20 +2901,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _toastMessage.value = "时间格式应为 HH:mm，例如 16:25"
                 return@launch
             }
-            val existing = app.database.scheduleSlotDao().find(mode, normalized)
-            if (existing != null) {
-                _toastMessage.value = "该模式已有 ${normalized} 的时段"
-                return@launch
-            }
-            val newSlotId = app.database.scheduleSlotDao().insert(
-                ScheduleSlotEntity(
+            val effectiveDays = daysOfWeek
+                ?: com.xunting.domain.schedule.ScheduleDaysOfWeek.ALL_DAYS
+            val newSlotId = runCatching {
+                planRepository.upsertSlot(
+                    slotId = 0L,
                     mode = mode,
                     startTime = normalized,
-                    label = label.trim(),
-                    speakerVolOverride = speakerVolOverride?.coerceIn(0, 100),
-                    headsetVolOverride = headsetVolOverride?.coerceIn(0, 100)
+                    daysOfWeek = effectiveDays,
+                    label = label,
+                    enabled = true,
+                    speakerVolOverride = speakerVolOverride,
+                    headsetVolOverride = headsetVolOverride
                 )
-            )
+            }.getOrElse { err ->
+                _toastMessage.value = err.message ?: "添加时段失败"
+                return@launch
+            }
             app.slotScheduler.scheduleNext()
             precacheSlotAsync(newSlotId)
             app.notifyRemoteChannels(pushSchedules = true)
@@ -2927,7 +2931,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startTime: String,
         label: String,
         speakerVolOverride: Int? = null,
-        headsetVolOverride: Int? = null
+        headsetVolOverride: Int? = null,
+        daysOfWeek: List<Int>? = null
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             val normalized = startTime.trim()
@@ -2936,19 +2941,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             val slot = app.database.scheduleSlotDao().getById(slotId) ?: return@launch
-            val duplicate = app.database.scheduleSlotDao().find(slot.mode, normalized)
-            if (duplicate != null && duplicate.id != slotId) {
-                _toastMessage.value = "该模式已有 $normalized 的时段"
+            val effectiveDays = daysOfWeek ?: slot.daysOfWeek
+            runCatching {
+                planRepository.upsertSlot(
+                    slotId = slotId,
+                    mode = slot.mode,
+                    startTime = normalized,
+                    daysOfWeek = effectiveDays,
+                    label = label,
+                    enabled = slot.enabled,
+                    speakerVolOverride = speakerVolOverride,
+                    headsetVolOverride = headsetVolOverride
+                )
+            }.onFailure { err ->
+                _toastMessage.value = err.message ?: "更新时段失败"
                 return@launch
             }
-            app.database.scheduleSlotDao().update(
-                slot.copy(
-                    startTime = normalized,
-                    label = label.trim(),
-                    speakerVolOverride = speakerVolOverride?.coerceIn(0, 100),
-                    headsetVolOverride = headsetVolOverride?.coerceIn(0, 100)
-                )
-            )
             app.slotScheduler.scheduleNext()
             precacheSlotAsync(slotId)
             app.notifyRemoteChannels(pushSchedules = true)

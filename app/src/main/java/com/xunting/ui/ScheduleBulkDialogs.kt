@@ -450,7 +450,7 @@ fun UnifiedCopySlotsDialog(
     val extended = LocalHearthColors.current
     val scrollState = rememberScrollState()
 
-    val allModes = ScheduleMode.entries
+    val allModes = if (request.currentMode.isLegacyMode()) ScheduleMode.LEGACY_MODES else ScheduleMode.DUAL_TABLES
     val targetLocked = request.entry == BulkCopyDialogEntry.IMPORT_TO_CURRENT
 
     val initialSource = if (targetLocked) {

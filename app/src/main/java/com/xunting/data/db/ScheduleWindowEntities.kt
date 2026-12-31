@@ -5,21 +5,44 @@ import androidx.room.Entity
 import androidx.room.ForeignKey
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.xunting.domain.schedule.ScheduleDaysOfWeek
+import com.xunting.domain.schedule.ScheduleTable
 import kotlinx.serialization.Serializable
 
 /**
- * 四模式调度与共享进度模型：
- * - 每周循环层：SCHOOL_DAY（上学日）/ REST_DAY（休息日）/ CUSTOM（自定义），三者共享周一到周日且严格互斥；
- * - 顶层接管：LONG_HOLIDAY（长假期），开启时整周优先接管全部排课。
+ * 排课模式与共享进度模型：
+ * - 新版（v2）双课表容器：REGULAR（常规课表，由每条时段 daysOfWeek 控制星期）/ HOLIDAY（假期课表）；
+ * - 保留旧版四模式（SCHOOL_DAY / REST_DAY / CUSTOM / LONG_HOLIDAY）仅作历史反序列化、统一迁移器输入与过渡编译。
  */
 
-/** 固定四种场景模式，禁止自定义增删 */
+/** 排课容器枚举（新代码统一使用 REGULAR / HOLIDAY；旧枚举仅用于兼容迁移） */
 @Serializable
 enum class ScheduleMode {
     SCHOOL_DAY,
     REST_DAY,
     CUSTOM,
-    LONG_HOLIDAY
+    LONG_HOLIDAY,
+    REGULAR,
+    HOLIDAY;
+
+    /** 映射为新版两套课表枚举；旧版四模式返回 null */
+    fun toScheduleTableOrNull(): ScheduleTable? = when (this) {
+        REGULAR -> ScheduleTable.REGULAR
+        HOLIDAY -> ScheduleTable.HOLIDAY
+        else -> null
+    }
+
+    /** 是否为待迁移的旧版四模式 */
+    fun isLegacyMode(): Boolean =
+        this == SCHOOL_DAY || this == REST_DAY || this == CUSTOM || this == LONG_HOLIDAY
+
+    companion object {
+        /** 新版两套课表 */
+        val DUAL_TABLES: List<ScheduleMode> = listOf(REGULAR, HOLIDAY)
+
+        /** 旧版四模式（仅用于迁移与历史单测兼容） */
+        val LEGACY_MODES: List<ScheduleMode> = listOf(SCHOOL_DAY, REST_DAY, CUSTOM, LONG_HOLIDAY)
+    }
 }
 
 /**
@@ -95,12 +118,14 @@ data class ListeningPlanEntity(
 )
 
 /**
- * 时间槽：某模式下的一个触发时刻，联合唯一 (mode, startTime)。
+ * 时间槽：某课表下的一个触发时刻；
+ * - 移除旧版 UNIQUE(mode, start_time) 限制，允许同课表内同 HH:mm 但 daysOfWeek 互斥的时段共存；
+ * - 业务层由 ScheduleMutationKernel 统一执行精确星期交集冲突校验与扣减。
  */
 @Entity(
     tableName = "schedule_slots",
     indices = [
-        Index(value = ["mode", "start_time"], unique = true),
+        Index(value = ["mode", "start_time"]),
         Index(value = ["mode"])
     ]
 )
@@ -118,7 +143,10 @@ data class ScheduleSlotEntity(
     val speakerVolOverride: Int? = null,
     /** 本时间槽的耳机音量上限覆盖（0-100，null = 跟随全局） */
     @ColumnInfo(name = "headset_vol_override")
-    val headsetVolOverride: Int? = null
+    val headsetVolOverride: Int? = null,
+    /** ISO 生效星期集合（1=周一 ... 7=周日），持久化为去重升序逗号串，默认全周兜底 */
+    @ColumnInfo(name = "days_of_week", defaultValue = "'1,2,3,4,5,6,7'")
+    val daysOfWeek: List<Int> = ScheduleDaysOfWeek.ALL_DAYS
 )
 
 /**

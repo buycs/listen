@@ -181,6 +181,8 @@ data class StatusSnapshot(
     val tsMs: Long = 0L,
     /** 进程内单调递增版本号（配合 bootId 防重启锁死，兼容旧端缺省 0） */
     val rev: Long = 0L,
+    /** 排课结构/协议版本号（v2 = 两套课表 REGULAR/HOLIDAY + daysOfWeek） */
+    val scheduleSchemaVersion: Int = com.xunting.domain.schedule.SCHEDULE_SCHEMA_VERSION_V2,
     /** 进程启动标识（App 重启后变化，Web 端据此重置本地旧版本号） */
     val bootId: String = "",
     /** 播放队列哈希（用于心跳瘦身与 Web 端兜底校验） */
@@ -258,6 +260,8 @@ data class ScheduleSlotDto(
     val enabled: Boolean = true,
     val speakerVolOverride: Int? = null,
     val headsetVolOverride: Int? = null,
+    /** ISO 生效星期集合（1=周一 ... 7=周日） */
+    val daysOfWeek: List<Int> = com.xunting.domain.schedule.ScheduleDaysOfWeek.ALL_DAYS,
     val steps: List<ScheduleStepDto> = emptyList()
 )
 
@@ -345,6 +349,8 @@ data class ScheduleStateDto(    val control: ScheduleControlDto = ScheduleContro
     val tsMs: Long = 0L,
     /** 进程内单调递增版本号（配合 bootId 防重启锁死，兼容旧端缺省 0） */
     val rev: Long = 0L,
+    /** 排课结构/协议版本号（v2 = 两套课表 REGULAR/HOLIDAY + daysOfWeek） */
+    val scheduleSchemaVersion: Int = com.xunting.domain.schedule.SCHEDULE_SCHEMA_VERSION_V2,
     /** 进程启动标识（App 重启后变化，Web 端据此重置本地旧版本号） */
     val bootId: String = ""
 )

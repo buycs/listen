@@ -104,6 +104,10 @@ interface ScheduleSlotDao {
     @Query("SELECT * FROM schedule_slots WHERE mode = :mode AND start_time = :startTime LIMIT 1")
     suspend fun find(mode: ScheduleMode, startTime: String): ScheduleSlotEntity?
 
+    /** 同课表同时间可能存在多条星期互斥时段，按 id 升序返回全部匹配项 */
+    @Query("SELECT * FROM schedule_slots WHERE mode = :mode AND start_time = :startTime ORDER BY id ASC")
+    suspend fun findByModeAndStartTime(mode: ScheduleMode, startTime: String): List<ScheduleSlotEntity>
+
     @Query("SELECT * FROM schedule_slots WHERE id = :id")
     suspend fun getById(id: Long): ScheduleSlotEntity?
 

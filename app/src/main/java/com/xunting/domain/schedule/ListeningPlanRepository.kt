@@ -112,6 +112,75 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
         }
 
     /**
+     * 单条时段新增或编辑（统一经 [ScheduleMutationKernel.upsertSlot] 执行星期非空与精确碰撞拦截，不自动扣减其他时段）。
+     */
+    suspend fun upsertSlot(
+        slotId: Long = 0L,
+        mode: ScheduleMode,
+        startTime: String,
+        daysOfWeek: Collection<Int>,
+        label: String,
+        enabled: Boolean = true,
+        speakerVolOverride: Int? = null,
+        headsetVolOverride: Int? = null
+    ): Long = db.withTransaction {
+        ScheduleMutationKernel.upsertSlot(
+            store = RoomScheduleMutationStore(db),
+            slotId = slotId,
+            targetMode = mode,
+            startTime = startTime,
+            daysOfWeek = daysOfWeek,
+            label = label,
+            enabled = enabled,
+            speakerVolOverride = speakerVolOverride,
+            headsetVolOverride = headsetVolOverride
+        )
+    }
+
+    /**
+     * 批量写入指定课表（统一经 [ScheduleMutationKernel.writeSlots] 执行原子覆盖/跳过/精准扣减）。
+     */
+    suspend fun writeSlots(
+        targetMode: ScheduleMode,
+        incomingBundles: List<IncomingSlotBundle>,
+        strategy: ScheduleWriteStrategy,
+        conflictPolicy: ScheduleMergeConflictPolicy = ScheduleMergeConflictPolicy.SKIP
+    ): ScheduleBatchWriteResult = db.withTransaction {
+        ScheduleMutationKernel.writeSlots(
+            store = RoomScheduleMutationStore(db),
+            targetMode = targetMode,
+            incomingBundles = incomingBundles,
+            strategy = strategy,
+            conflictPolicy = conflictPolicy
+        )
+    }
+
+    /**
+     * 跨课表复制（两套课表统一语义入口，保留源时段 daysOfWeek 原封不动）。
+     */
+    suspend fun copyTable(
+        sourceTable: ScheduleTable,
+        targetTable: ScheduleTable,
+        slotIds: List<Long>? = null,
+        strategy: ScheduleWriteStrategy = ScheduleWriteStrategy.MERGE,
+        conflictPolicy: ScheduleMergeConflictPolicy = ScheduleMergeConflictPolicy.SKIP
+    ): ScheduleBatchWriteResult = db.withTransaction {
+        require(sourceTable != targetTable) { "源课表与目标课表不能相同" }
+        val store = RoomScheduleMutationStore(db)
+        val sourceSlots = store.getSlotsByMode(sourceTable.toScheduleMode())
+        val selected = if (slotIds == null) sourceSlots else sourceSlots.filter { it.id in slotIds.toSet() }
+        require(selected.isNotEmpty()) { "没有可复制的时段" }
+        val bundles = selected.map { IncomingSlotBundle(it, store.getStepsBySlot(it.id)) }
+        ScheduleMutationKernel.writeSlots(
+            store = store,
+            targetMode = targetTable.toScheduleMode(),
+            incomingBundles = bundles,
+            strategy = strategy,
+            conflictPolicy = conflictPolicy
+        )
+    }
+
+    /**
      * 高级模式/时间槽复制（单事务原子执行）：
      * 支持 slotIds 子集筛选、OVERWRITE / MERGE 策略与 SKIP / REPLACE / APPEND_STEPS 冲突策略。
      */
@@ -310,6 +379,8 @@ private class RoomScheduleBulkStore(private val db: XuntingDatabase) : ScheduleB
 
     override suspend fun insertSlot(slot: ScheduleSlotEntity): Long = slotDao.insert(slot)
 
+    override suspend fun updateSlot(slot: ScheduleSlotEntity) = slotDao.update(slot)
+
     override suspend fun insertSteps(steps: List<ScheduleStepEntity>) {
         if (steps.isNotEmpty()) stepDao.insertAll(steps)
     }
@@ -317,6 +388,29 @@ private class RoomScheduleBulkStore(private val db: XuntingDatabase) : ScheduleB
     override suspend fun deleteStepsBySlot(slotId: Long) = stepDao.deleteBySlot(slotId)
 
     override suspend fun deleteSlot(slotId: Long) = slotDao.deleteById(slotId)
+}
+
+/** Room 版精准冲突与扣减内核适配器（须在 db.withTransaction 内调用） */
+private class RoomScheduleMutationStore(private val db: XuntingDatabase) : ScheduleMutationStore {
+    private val slotDao get() = db.scheduleSlotDao()
+    private val stepDao get() = db.scheduleStepDao()
+
+    override suspend fun getSlotsByMode(mode: ScheduleMode) = slotDao.getByMode(mode)
+
+    override suspend fun getStepsBySlot(slotId: Long) = stepDao.getBySlot(slotId)
+
+    override suspend fun insertSlot(slot: ScheduleSlotEntity): Long = slotDao.insert(slot)
+
+    override suspend fun updateSlot(slot: ScheduleSlotEntity) = slotDao.update(slot)
+
+    override suspend fun deleteSlot(slotId: Long) = slotDao.deleteById(slotId)
+
+    override suspend fun insertSteps(steps: List<ScheduleStepEntity>): List<Long> {
+        if (steps.isEmpty()) return emptyList()
+        return steps.map { stepDao.insert(it) }
+    }
+
+    override suspend fun deleteStepsBySlot(slotId: Long) = stepDao.deleteBySlot(slotId)
 }
 
 /** 换目录存储抽象：支持纯 JVM 单元测试验证 strategy_states 与 continue_daily_snapshots 清理 */

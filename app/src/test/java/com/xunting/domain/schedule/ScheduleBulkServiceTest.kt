@@ -48,6 +48,11 @@ class ScheduleBulkServiceTest {
             return id
         }
 
+        override suspend fun updateSlot(slot: ScheduleSlotEntity) {
+            require(slot.id > 0L && slot.id in slotsById) { "待更新时段不存在: ${slot.id}" }
+            slotsById[slot.id] = slot
+        }
+
         override suspend fun insertSteps(steps: List<ScheduleStepEntity>) {
             steps.forEach { step ->
                 require(step.id == 0L) { "新建步骤必须使用全新主键占位 0" }

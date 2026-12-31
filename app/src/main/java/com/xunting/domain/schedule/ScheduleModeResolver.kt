@@ -38,8 +38,10 @@ object ScheduleModeResolver {
         return defaultConfigs().filter { it.mode !in present }
     }
 
-    /** 模式展示名：CUSTOM 使用用户自定义名称（空白回退“自定义”） */
+    /** 模式展示名：支持两套新课表与旧版四模式（CUSTOM 使用用户自定义名称，空白回退“自定义”） */
     fun displayName(mode: ScheduleMode, customModeName: String = "自定义"): String = when (mode) {
+        ScheduleMode.REGULAR -> "常规课表"
+        ScheduleMode.HOLIDAY -> "假期课表"
         ScheduleMode.SCHOOL_DAY -> "上学日"
         ScheduleMode.REST_DAY -> "休息日"
         ScheduleMode.CUSTOM -> customModeName.trim().ifBlank { "自定义" }.take(8)
@@ -125,14 +127,26 @@ object ScheduleModeResolver {
         val startDate = floor.toLocalDate()
         for (dayOffset in 0..7) {
             val date = startDate.plusDays(dayOffset.toLong())
-            val mode = resolveModeForDay(control, configs, dayOfWeekBit(date), floorSec) ?: continue
-            val candidate = slotsProvider(mode)
-                .asSequence()
-                .filter { it.enabled }
-                .map { it to date.atTime(LocalTime.parse(it.startTime)) }
-                // 恢复时刻当天允许“恰好等于恢复时间”的那一场；其余情况必须严格晚于起点
-                .filter { (_, at) -> if (floorIsResumeMoment) !at.isBefore(floor) else at.isAfter(floor) }
-                .minByOrNull { (_, at) -> at }
+            val isoDay = date.dayOfWeek.value
+            val dualSlots = slotsProvider(control.activeScheduleTable.toScheduleMode())
+            val candidate = if (dualSlots.isNotEmpty()) {
+                // 过渡期最小适配：命中两套课表时段时按 activeScheduleTable + daysOfWeek 过滤
+                dualSlots
+                    .asSequence()
+                    .filter { it.enabled && isoDay in ScheduleDaysOfWeek.normalizeWithFallback(it.daysOfWeek) }
+                    .map { it to date.atTime(LocalTime.parse(ScheduleDaysOfWeek.normalizeTimeOrNull(it.startTime) ?: it.startTime)) }
+                    .filter { (_, at) -> if (floorIsResumeMoment) !at.isBefore(floor) else at.isAfter(floor) }
+                    .minByOrNull { (_, at) -> at }
+            } else {
+                val mode = resolveModeForDay(control, configs, dayOfWeekBit(date), floorSec) ?: continue
+                slotsProvider(mode)
+                    .asSequence()
+                    .filter { it.enabled }
+                    .map { it to date.atTime(LocalTime.parse(it.startTime)) }
+                    // 恢复时刻当天允许“恰好等于恢复时间”的那一场；其余情况必须严格晚于起点
+                    .filter { (_, at) -> if (floorIsResumeMoment) !at.isBefore(floor) else at.isAfter(floor) }
+                    .minByOrNull { (_, at) -> at }
+            }
             if (candidate != null) return ScheduledSlotTrigger(candidate.second, candidate.first)
         }
         return null

@@ -15,6 +15,14 @@ data class ScheduleControlState(
     val isLongHoliday: Boolean = false,
     val lastFiredTriggerAt: String? = null
 ) {
+    /** 假期模式开关语义别名：关闭 = REGULAR 生效，开启 = HOLIDAY 生效 */
+    val isHolidayMode: Boolean
+        get() = isLongHoliday
+
+    /** 当前实际生效的课表容器（与 UI 当前浏览/编辑的 Tab 严格解耦） */
+    val activeScheduleTable: ScheduleTable
+        get() = if (isHolidayMode) ScheduleTable.HOLIDAY else ScheduleTable.REGULAR
+
     /** 实时生效的暂停状态：到期即视为未暂停 */
     fun isEffectivelyPaused(nowEpochSec: Long): Boolean =
         isPaused && (pausedUntilEpochSec == null || nowEpochSec < pausedUntilEpochSec)

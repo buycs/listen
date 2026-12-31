@@ -34,7 +34,8 @@ data class ScheduleSnapshot(
     val nextTriggerAt: LocalDateTime? = null,
     val nextSlotId: Long? = null,
     val settings: AppSettings = AppSettings(),
-    val customModeName: String = XuntingPreferences.DEFAULT_CUSTOM_MODE_NAME
+    val customModeName: String = XuntingPreferences.DEFAULT_CUSTOM_MODE_NAME,
+    val scheduleSchemaVersion: Int = SCHEDULE_SCHEMA_VERSION_V2
 ) {
     /**
      * 高频字段（positionMs / updatedAt）不参与变更判定，
@@ -52,7 +53,8 @@ data class ScheduleSnapshot(
         nextSlotId = nextSlotId,
         settings = settings,
         customModeName = customModeName,
-        roles = settings.childRoles
+        roles = settings.childRoles,
+        scheduleSchemaVersion = scheduleSchemaVersion
     )
 }
 
@@ -68,7 +70,8 @@ data class ScheduleContentKey(
     val settings: AppSettings,
     val customModeName: String,
     /** 多孩角色配置变更需立即触发双端同步 */
-    val roles: List<com.xunting.data.model.ChildRole> = emptyList()
+    val roles: List<com.xunting.data.model.ChildRole> = emptyList(),
+    val scheduleSchemaVersion: Int = SCHEDULE_SCHEMA_VERSION_V2
 )
 
 private data class ScheduleDbBundle(

@@ -42,5 +42,11 @@ data class CopyResult(
     val appendedSlots: Int = 0,
     val copiedSteps: Int = 0,
     /** 受影响的 target 时间槽 ID（新建 / 替换后的新 ID，以及追加步骤的目标槽 ID；不含被跳过槽） */
-    val targetSlotIds: List<Long> = emptyList()
+    val targetSlotIds: List<Long> = emptyList(),
+    /** MERGE + REPLACE 下目标课表被精准扣减（保留剩余星期）的旧时段数 */
+    val shrunkSlots: Int = 0,
+    /** 目标课表被完全覆盖（剩余星期为空）而删除的旧时段数 */
+    val deletedSlots: Int = 0,
+    /** 结构化冲突明细（包含每条精确 overlapDays） */
+    val conflicts: List<SlotConflictDetail> = emptyList()
 )

@@ -123,6 +123,8 @@ class ModularBackupAndRestoreTest {
         override suspend fun getAllTracks(): List<TrackEntity> = tracks.toList()
         override suspend fun getAllPlans(): List<ListeningPlanEntity> = plans.toList()
         override suspend fun getAllSlots(): List<ScheduleSlotEntity> = slots.toList()
+        override suspend fun getStepsBySlot(slotId: Long): List<ScheduleStepEntity> =
+            steps.filter { it.slotId == slotId }.sortedBy { it.orderIndex }
         override suspend fun getAllPlayLogs(): List<PlayLogEntity> = playLogs.toList()
 
         override suspend fun insertCloudSource(entity: CloudSourceEntity): Long {
@@ -172,14 +174,21 @@ class ModularBackupAndRestoreTest {
         }
 
         override suspend fun insertSlot(entity: ScheduleSlotEntity): Long {
-            // 严格模拟 Room UNIQUE(mode, start_time) 索引冲突
-            if (slots.any { it.mode == entity.mode && it.startTime == entity.startTime }) {
-                throw IllegalStateException("UNIQUE constraint failed: schedule_slots(mode=${entity.mode}, start_time=${entity.startTime})")
-            }
             val id = nextSlotId++
             slots.add(entity.copy(id = id))
             opLog.add("insertSlot:$id")
             return id
+        }
+
+        override suspend fun updateSlot(entity: ScheduleSlotEntity) {
+            val idx = slots.indexOfFirst { it.id == entity.id }
+            if (idx >= 0) slots[idx] = entity
+            opLog.add("updateSlot:${entity.id}")
+        }
+
+        override suspend fun deleteSlot(slotId: Long) {
+            slots.removeAll { it.id == slotId }
+            opLog.add("deleteSlot:$slotId")
         }
 
         override suspend fun insertStep(entity: ScheduleStepEntity): Long {
@@ -187,6 +196,11 @@ class ModularBackupAndRestoreTest {
             steps.add(entity.copy(id = id))
             opLog.add("insertStep:$id")
             return id
+        }
+
+        override suspend fun deleteStepsBySlot(slotId: Long) {
+            steps.removeAll { it.slotId == slotId }
+            opLog.add("deleteStepsBySlot:$slotId")
         }
 
         override suspend fun upsertContinueSnapshot(entity: ContinueDailySnapshotEntity) {
@@ -473,10 +487,19 @@ class ModularBackupAndRestoreTest {
     @Test
     fun `append merge remaps plan slot step and continue snapshot sourceStepId in strict order`() = runBlocking {
         val store = InMemoryAppendStore()
-        // 本机已有计划 id=1（同名）、id=2，以及 07:20 排课与自定义星期绑定
+        // 本机已有计划 id=1（同名）、id=2，以及常规课表 07:20（每天）排课与自定义星期绑定
         store.seedPlan(ListeningPlanEntity(id = 1L, name = "英语晨听", sourceUri = "Local/Old1"))
         store.seedPlan(ListeningPlanEntity(id = 2L, name = "睡前故事", sourceUri = "Local/Old2"))
-        store.seedSlot(ScheduleSlotEntity(id = 1L, mode = ScheduleMode.SCHOOL_DAY, startTime = "07:20", label = "本机早读", enabled = true))
+        store.seedSlot(
+            ScheduleSlotEntity(
+                id = 1L,
+                mode = ScheduleMode.REGULAR,
+                startTime = "07:20",
+                label = "本机早读",
+                enabled = true,
+                daysOfWeek = com.xunting.domain.schedule.ScheduleDaysOfWeek.ALL_DAYS
+            )
+        )
         store.seedStep(ScheduleStepEntity(id = 1L, slotId = 1L, orderIndex = 0, planId = 1L, durationLimitMin = 15))
         // 本机星期配置：SCHOOL_DAY = 周一~周四 (0b0001111)，测试追加后不得被导入包 0b0011111 覆盖
         store.seedWeekdayConfig(ModeWeekdayConfigEntity(ScheduleMode.SCHOOL_DAY, 0b0001111))
@@ -501,15 +524,19 @@ class ModularBackupAndRestoreTest {
         assertEquals("英语晨听", store.plans.single { it.id == 1L }.name)
         assertEquals("Local/Old1", store.plans.single { it.id == 1L }.sourceUri)
 
-        // 2. 新排课撞 07:20 冲突：顺延至 07:21，强制 enabled=false，标签含冲突提示
+        // 2. 旧包 SCHOOL_DAY(1..5) 07:20 经统一迁移器迁为 REGULAR [1..5] 后，走精准扣减内核：
+        //    本机 REGULAR 07:20 [1..7] 被扣减保留周末 [6,7]，新源时段原样插入 [1..5]
         val newSlotId = result.slotIdMap.getValue(1L)
         val importedSlot = store.slots.single { it.id == newSlotId }
-        assertEquals("07:21", importedSlot.startTime)
-        assertFalse(importedSlot.enabled)
-        assertTrue(importedSlot.label.contains("原07:20撞车已关"))
+        assertEquals(ScheduleMode.REGULAR, importedSlot.mode)
+        assertEquals("07:20", importedSlot.startTime)
+        assertEquals(listOf(1, 2, 3, 4, 5), importedSlot.daysOfWeek)
+        assertTrue(importedSlot.enabled)
         assertEquals(1, result.conflictedSlotCount)
-        // 本机原时段 07:20 保持开启不受影响
-        assertTrue(store.slots.single { it.id == 1L }.enabled)
+        // 本机原时段 07:20 保留周末 [6,7] 且保持开启不受影响
+        val shrunkLocalSlot = store.slots.single { it.id == 1L }
+        assertEquals(listOf(6, 7), shrunkLocalSlot.daysOfWeek)
+        assertTrue(shrunkLocalSlot.enabled)
 
         // 3. 新步骤 100% 绑定新 planId=3 与新 slotId，绝不误挂本机老计划 id=1
         val newStepId = result.stepIdMap.getValue(1L)

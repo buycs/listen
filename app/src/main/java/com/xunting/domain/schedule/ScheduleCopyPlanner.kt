@@ -31,14 +31,16 @@ object ScheduleCopyPlanner {
         val targetId = existingTarget?.id ?: 0L
         val target = (existingTarget ?: ScheduleSlotEntity(
             mode = targetMode,
-            startTime = source.startTime
+            startTime = source.startTime,
+            daysOfWeek = source.daysOfWeek
         )).copy(
             mode = targetMode,
             startTime = source.startTime,
             label = source.label,
             enabled = source.enabled,
             speakerVolOverride = source.speakerVolOverride,
-            headsetVolOverride = source.headsetVolOverride
+            headsetVolOverride = source.headsetVolOverride,
+            daysOfWeek = source.daysOfWeek
         )
         val steps = sourceSteps
             .sortedBy { it.orderIndex }
@@ -57,8 +59,7 @@ object ScheduleCopyPlanner {
         sourceSlots: List<ScheduleSlotEntity>,
         stepsBySlot: Map<Long, List<ScheduleStepEntity>>,
         targetMode: ScheduleMode
-    ): List<SlotCopyPlan> = sourceSlots
-        .sortedBy { it.startTime }
+    ): List<SlotCopyPlan> = ScheduleDaysOfWeek.sortSlots(sourceSlots)
         .map { slot ->
             copySlot(
                 source = slot,

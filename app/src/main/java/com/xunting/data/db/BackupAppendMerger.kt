@@ -18,6 +18,7 @@ interface BackupAppendStore {
     suspend fun getAllTracks(): List<TrackEntity>
     suspend fun getAllPlans(): List<ListeningPlanEntity>
     suspend fun getAllSlots(): List<ScheduleSlotEntity>
+    suspend fun getStepsBySlot(slotId: Long): List<ScheduleStepEntity>
     suspend fun getAllPlayLogs(): List<PlayLogEntity>
 
     suspend fun insertCloudSource(entity: CloudSourceEntity): Long
@@ -28,7 +29,10 @@ interface BackupAppendStore {
     suspend fun upsertStrategyState(entity: StrategyStateEntity)
     suspend fun insertIgnoreWeekdayConfigs(rows: List<ModeWeekdayConfigEntity>)
     suspend fun insertSlot(entity: ScheduleSlotEntity): Long
+    suspend fun updateSlot(entity: ScheduleSlotEntity)
+    suspend fun deleteSlot(slotId: Long)
     suspend fun insertStep(entity: ScheduleStepEntity): Long
+    suspend fun deleteStepsBySlot(slotId: Long)
     suspend fun upsertContinueSnapshot(entity: ContinueDailySnapshotEntity)
     suspend fun insertPlayLog(entity: PlayLogEntity): Long
 }
@@ -190,17 +194,22 @@ object BackupAppendMerger {
         store: BackupAppendStore,
         localFileExists: (String) -> Boolean = { path -> File(path).exists() },
         sourceType: BackupSourceType = BackupSourceType.LOCAL_FILE,
-        rootDir: File? = null
+        rootDir: File? = null,
+        scheduleConflictPolicy: com.xunting.domain.schedule.ScheduleMergeConflictPolicy =
+            com.xunting.domain.schedule.ScheduleMergeConflictPolicy.REPLACE
     ): BackupAppendExecutionResult {
         if (selectedModules.isEmpty()) {
             throw IllegalArgumentException("请至少选择一个要恢复的数据模块")
         }
+        // 统一路由至唯一迁移器：旧版四模式/周映射备份与分享包在此无损转换为两套课表 + daysOfWeek
+        val normalizedSchedule = BackupScheduleCompatibility.normalizeToV2(backup)
+        val backupV2 = normalizedSchedule.payload
         val importPlans = BackupModule.PLANS in selectedModules
         val importSchedules = BackupModule.SCHEDULES in selectedModules
         val importPlayLogs = BackupModule.PLAY_LOGS in selectedModules
         val importCredentials = BackupModule.CREDENTIALS in selectedModules
 
-        if (importSchedules && (!importPlans || backup.plans.isEmpty())) {
+        if (importSchedules && (!importPlans || backupV2.plans.isEmpty())) {
             throw IllegalArgumentException("追加排课需要同时包含并勾选计划库")
         }
 
@@ -395,7 +404,7 @@ object BackupAppendMerger {
             }
         }
 
-        // 5. 排课日程入库（保护本机星期配置绑定；撞开始时间顺延空闲分钟并默认禁用）
+        // 5. 排课日程入库（统一走唯一精准冲突与扣减内核 ScheduleMutationKernel，保护本机星期配置绑定）
         val slotIdMap = mutableMapOf<Long, Long>()
         val stepIdMap = mutableMapOf<Long, Long>()
         var insertedSlotCount = 0
@@ -403,53 +412,68 @@ object BackupAppendMerger {
         var conflictedSlotCount = 0
         if (importSchedules) {
             // 非破坏性补齐缺失模式，绝不覆盖本机已有 mode_weekday_configs
-            val normalizedDefaults = BackupMergePlanner.normalizeWeekdayConfigs(backup.weekdayConfigs)
+            val normalizedDefaults = BackupMergePlanner.normalizeWeekdayConfigs(backupV2.weekdayConfigs)
             store.insertIgnoreWeekdayConfigs(normalizedDefaults)
             store.insertIgnoreWeekdayConfigs(ScheduleModeResolver.defaultConfigs())
 
-            val existingSlots = store.getAllSlots()
-            val occupiedByMode = mutableMapOf<ScheduleMode, MutableSet<String>>()
-            ScheduleMode.entries.forEach { occupiedByMode[it] = mutableSetOf() }
-            existingSlots.forEach { slot ->
-                val normTime = normalizeStartTime(slot.startTime) ?: slot.startTime.trim()
-                occupiedByMode.getOrPut(slot.mode) { mutableSetOf() }.add(normTime)
+            val mutationStore = object : com.xunting.domain.schedule.ScheduleMutationStore {
+                override suspend fun getSlotsByMode(mode: ScheduleMode) =
+                    store.getAllSlots().filter { it.mode == mode }
+                override suspend fun getStepsBySlot(slotId: Long) = store.getStepsBySlot(slotId)
+                override suspend fun insertSlot(slot: ScheduleSlotEntity) = store.insertSlot(slot)
+                override suspend fun updateSlot(slot: ScheduleSlotEntity) = store.updateSlot(slot)
+                override suspend fun deleteSlot(slotId: Long) = store.deleteSlot(slotId)
+                override suspend fun insertSteps(steps: List<ScheduleStepEntity>): List<Long> =
+                    steps.map { store.insertStep(it) }
+                override suspend fun deleteStepsBySlot(slotId: Long) = store.deleteStepsBySlot(slotId)
             }
 
-            for (oldSlot in backup.slots) {
-                val occupied = occupiedByMode.getOrPut(oldSlot.mode) { mutableSetOf() }
-                val resolution = resolveSlotConflict(
-                    rawStartTime = oldSlot.startTime,
-                    rawLabel = oldSlot.label,
-                    rawEnabled = oldSlot.enabled,
-                    occupiedTimes = occupied
-                ) ?: continue
-                if (resolution.conflicted) conflictedSlotCount++
-                val newSlotId = store.insertSlot(
-                    oldSlot.copy(
-                        id = 0L,
-                        startTime = resolution.startTime,
-                        label = resolution.label,
-                        enabled = resolution.enabled
-                    )
-                )
-                slotIdMap[oldSlot.id] = newSlotId
-                insertedSlotCount++
-            }
-
-            // 步骤必须同时命中 newSlotId 和 newPlanId，严防孤儿或误挂本机老计划
-            for (oldStep in backup.steps) {
-                val newSlotId = slotIdMap[oldStep.slotId] ?: continue
-                val newPlanId = planIdMap[oldStep.planId] ?: continue
-                val newStepId = store.insertStep(
-                    oldStep.copy(
-                        id = 0L,
-                        slotId = newSlotId,
+            // 步骤必须先映射为 newPlanId，严防孤儿或误挂本机老计划
+            val stepsBySlotId = backupV2.steps
+                .mapNotNull { step ->
+                    val newPlanId = planIdMap[step.planId] ?: return@mapNotNull null
+                    step.copy(
                         planId = newPlanId,
-                        roleIdsJson = ChildRolePolicy.normalizeRoleIdsJson(oldStep.roleIdsJson)
+                        roleIdsJson = ChildRolePolicy.normalizeRoleIdsJson(step.roleIdsJson)
                     )
+                }
+                .groupBy { it.slotId }
+
+            val migratedSlotToNewSlot = mutableMapOf<Long, Long>()
+            val migratedStepToNewStep = mutableMapOf<Long, Long>()
+
+            for (tableMode in ScheduleMode.DUAL_TABLES) {
+                val bundles = backupV2.slots
+                    .filter { it.mode == tableMode }
+                    .map { slot ->
+                        com.xunting.domain.schedule.IncomingSlotBundle(
+                            slot = slot,
+                            steps = stepsBySlotId[slot.id].orEmpty()
+                        )
+                    }
+                if (bundles.isEmpty()) continue
+                val writeRes = com.xunting.domain.schedule.ScheduleMutationKernel.writeSlots(
+                    store = mutationStore,
+                    targetMode = tableMode,
+                    incomingBundles = bundles,
+                    strategy = com.xunting.domain.schedule.ScheduleWriteStrategy.MERGE,
+                    conflictPolicy = scheduleConflictPolicy
                 )
-                stepIdMap[oldStep.id] = newStepId
-                insertedStepCount++
+                insertedSlotCount += writeRes.insertedSlots + writeRes.replacedSourceSlots
+                insertedStepCount += writeRes.insertedSteps
+                conflictedSlotCount += writeRes.conflicts.size
+                migratedSlotToNewSlot.putAll(writeRes.slotIdMap)
+                migratedStepToNewStep.putAll(writeRes.stepIdMap)
+            }
+
+            // 将迁移前旧 slotId/stepId 与最终写入的新 ID 串联映射，保障快照与账本外键闭环
+            slotIdMap.putAll(migratedSlotToNewSlot)
+            normalizedSchedule.slotIdMap.forEach { (oldId, migratedId) ->
+                migratedSlotToNewSlot[migratedId]?.let { finalId -> slotIdMap[oldId] = finalId }
+            }
+            stepIdMap.putAll(migratedStepToNewStep)
+            normalizedSchedule.stepIdMap.forEach { (oldId, migratedId) ->
+                migratedStepToNewStep[migratedId]?.let { finalId -> stepIdMap[oldId] = finalId }
             }
         }
 

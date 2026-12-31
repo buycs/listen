@@ -5,10 +5,15 @@ import android.util.Log
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.xunting.data.prefs.XuntingPreferences
+import com.xunting.domain.schedule.LegacyScheduleMigrationInput
+import com.xunting.domain.schedule.LegacyScheduleMigrator
+import com.xunting.domain.schedule.ScheduleDaysOfWeek
+import com.xunting.domain.schedule.ScheduleDaysOfWeekConverters
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -20,16 +25,17 @@ import kotlinx.coroutines.sync.withLock
         CloudSourceEntity::class,
         DownloadTaskEntity::class,
         PlayLogEntity::class,
-        // 三模式调度与共享进度模型
+        // 调度与共享进度模型（v16 起：REGULAR/HOLIDAY 两套课表 + days_of_week）
         ModeWeekdayConfigEntity::class,
         ListeningPlanEntity::class,
         ScheduleSlotEntity::class,
         ScheduleStepEntity::class,
         ContinueDailySnapshotEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = true
 )
+@TypeConverters(ScheduleDaysOfWeekConverters::class)
 abstract class XuntingDatabase : RoomDatabase() {
     abstract fun folderDao(): FolderDao
     abstract fun trackDao(): TrackDao
@@ -124,6 +130,220 @@ abstract class XuntingDatabase : RoomDatabase() {
                 db.execSQL("UPDATE download_tasks SET status = 'COMPLETED' WHERE status = 'DONE'")
                 db.execSQL("UPDATE download_tasks SET title = remote_path WHERE title = ''")
                 db.execSQL("UPDATE download_tasks SET updated_at = created_at WHERE updated_at = 0")
+            }
+        }
+
+        /**
+         * 排课重构（v15 -> v16）：两套课表（REGULAR / HOLIDAY）+ 时段级 `days_of_week`。
+         * - 复用唯一纯逻辑迁移器 [LegacyScheduleMigrator.migrate]，严禁维护第二套 SQL 迁移逻辑；
+         * - 兼容缺失 `days_of_week` 列及异常空值兜底 `[1..7]`；
+         * - 先读出全部数据再重建 `schedule_slots` 与 `schedule_steps`（移除 UNIQUE(mode, start_time)），
+         *   防止重建父表时触发外键 ON DELETE CASCADE 误删步骤。
+         */
+        val MIGRATION_15_16 = object : Migration(15, 16) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                val hasDaysColumn = hasColumn(db, "schedule_slots", "days_of_week")
+
+                // 1. 读取旧周映射配置
+                val weekdayConfigs = mutableListOf<ModeWeekdayConfigEntity>()
+                db.query("SELECT mode, weekdays_mask FROM mode_weekday_configs").use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val modeName = cursor.getString(0) ?: continue
+                        val mode = runCatching { ScheduleMode.valueOf(modeName) }.getOrNull() ?: continue
+                        val mask = cursor.getInt(1)
+                        weekdayConfigs += ModeWeekdayConfigEntity(mode = mode, weekdaysMask = mask)
+                    }
+                }
+
+                // 2. 读取旧时段（兼容缺失 days_of_week 列）
+                val slotQuery = if (hasDaysColumn) {
+                    "SELECT id, mode, start_time, label, enabled, speaker_vol_override, headset_vol_override, days_of_week FROM schedule_slots ORDER BY id ASC"
+                } else {
+                    "SELECT id, mode, start_time, label, enabled, speaker_vol_override, headset_vol_override FROM schedule_slots ORDER BY id ASC"
+                }
+                val oldSlots = mutableListOf<ScheduleSlotEntity>()
+                db.query(slotQuery).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        val modeName = cursor.getString(1) ?: continue
+                        val mode = runCatching { ScheduleMode.valueOf(modeName) }.getOrNull() ?: continue
+                        val startTime = cursor.getString(2) ?: "08:00"
+                        val label = cursor.getString(3) ?: ""
+                        val enabled = cursor.getInt(4) != 0
+                        val speakerVol = if (cursor.isNull(5)) null else cursor.getInt(5)
+                        val headsetVol = if (cursor.isNull(6)) null else cursor.getInt(6)
+                        val days = if (hasDaysColumn && !cursor.isNull(7)) {
+                            ScheduleDaysOfWeek.parseStorageString(cursor.getString(7))
+                        } else {
+                            ScheduleDaysOfWeek.ALL_DAYS
+                        }
+                        oldSlots += ScheduleSlotEntity(
+                            id = id,
+                            mode = mode,
+                            startTime = startTime,
+                            label = label,
+                            enabled = enabled,
+                            speakerVolOverride = speakerVol,
+                            headsetVolOverride = headsetVol,
+                            daysOfWeek = days
+                        )
+                    }
+                }
+
+                // 3. 读取旧步骤
+                val oldSteps = mutableListOf<ScheduleStepEntity>()
+                db.query(
+                    """
+                    SELECT id, slot_id, order_index, plan_id, stop_type, repeat_count,
+                           duration_limit_min, max_duration_min, speed, enabled,
+                           mode_params_json, role_ids_json
+                    FROM schedule_steps
+                    ORDER BY id ASC
+                    """.trimIndent()
+                ).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        oldSteps += ScheduleStepEntity(
+                            id = cursor.getLong(0),
+                            slotId = cursor.getLong(1),
+                            orderIndex = cursor.getInt(2),
+                            planId = cursor.getLong(3),
+                            stopType = cursor.getString(4) ?: StepStopType.BY_DURATION,
+                            repeatCount = cursor.getInt(5),
+                            durationLimitMin = cursor.getInt(6),
+                            maxDurationMin = if (cursor.isNull(7)) null else cursor.getInt(7),
+                            speed = if (cursor.isNull(8)) null else cursor.getFloat(8),
+                            enabled = cursor.getInt(9) != 0,
+                            modeParamsJson = if (cursor.isNull(10)) null else cursor.getString(10),
+                            roleIdsJson = if (cursor.isNull(11)) "[]" else (cursor.getString(11) ?: "[]")
+                        )
+                    }
+                }
+
+                // 4. 调用唯一统一迁移器执行语义转换（长假接管开关存于 DataStore，不改表结构）
+                val migrated = LegacyScheduleMigrator.migrate(
+                    LegacyScheduleMigrationInput(
+                        slots = oldSlots,
+                        steps = oldSteps,
+                        weekdayConfigs = weekdayConfigs,
+                        legacyLongHolidayEnabled = false
+                    )
+                )
+
+                // 5. 先删除子表再重建父表，杜绝外键 ON DELETE CASCADE 误删步骤
+                db.execSQL("DROP TABLE IF EXISTS schedule_steps")
+                db.execSQL("DROP TABLE IF EXISTS schedule_slots")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `schedule_slots` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `mode` TEXT NOT NULL,
+                        `start_time` TEXT NOT NULL,
+                        `label` TEXT NOT NULL,
+                        `enabled` INTEGER NOT NULL,
+                        `speaker_vol_override` INTEGER,
+                        `headset_vol_override` INTEGER,
+                        `days_of_week` TEXT NOT NULL DEFAULT '1,2,3,4,5,6,7'
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_schedule_slots_mode_start_time` ON `schedule_slots` (`mode`, `start_time`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_schedule_slots_mode` ON `schedule_slots` (`mode`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `schedule_steps` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `slot_id` INTEGER NOT NULL,
+                        `order_index` INTEGER NOT NULL,
+                        `plan_id` INTEGER NOT NULL,
+                        `stop_type` TEXT NOT NULL,
+                        `repeat_count` INTEGER NOT NULL,
+                        `duration_limit_min` INTEGER NOT NULL,
+                        `max_duration_min` INTEGER,
+                        `speed` REAL,
+                        `enabled` INTEGER NOT NULL,
+                        `mode_params_json` TEXT,
+                        `role_ids_json` TEXT NOT NULL DEFAULT '[]',
+                        FOREIGN KEY(`slot_id`) REFERENCES `schedule_slots`(`id`)
+                            ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_schedule_steps_slot_id` ON `schedule_steps` (`slot_id`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_schedule_steps_plan_id` ON `schedule_steps` (`plan_id`)"
+                )
+
+                // 6. 参数化写入迁移结果
+                val converters = ScheduleDaysOfWeekConverters()
+                migrated.slots.forEach { slot ->
+                    db.execSQL(
+                        """
+                        INSERT INTO schedule_slots (
+                            id, mode, start_time, label, enabled,
+                            speaker_vol_override, headset_vol_override, days_of_week
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """.trimIndent(),
+                        arrayOf<Any?>(
+                            slot.id,
+                            slot.mode.name,
+                            slot.startTime,
+                            slot.label,
+                            if (slot.enabled) 1 else 0,
+                            slot.speakerVolOverride,
+                            slot.headsetVolOverride,
+                            converters.fromDaysList(slot.daysOfWeek)
+                        )
+                    )
+                }
+                migrated.steps.forEach { step ->
+                    db.execSQL(
+                        """
+                        INSERT INTO schedule_steps (
+                            id, slot_id, order_index, plan_id, stop_type, repeat_count,
+                            duration_limit_min, max_duration_min, speed, enabled,
+                            mode_params_json, role_ids_json
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """.trimIndent(),
+                        arrayOf<Any?>(
+                            step.id,
+                            step.slotId,
+                            step.orderIndex,
+                            step.planId,
+                            step.stopType,
+                            step.repeatCount,
+                            step.durationLimitMin,
+                            step.maxDurationMin,
+                            step.speed,
+                            if (step.enabled) 1 else 0,
+                            step.modeParamsJson,
+                            step.roleIdsJson
+                        )
+                    )
+                }
+
+                // 7. 防呆兜底：任何异常空值一律修正为每天
+                db.execSQL(
+                    "UPDATE schedule_slots SET days_of_week = '${ScheduleDaysOfWeek.ALL_CSV}' WHERE days_of_week IS NULL OR TRIM(days_of_week) = ''"
+                )
+            }
+
+            private fun hasColumn(db: SupportSQLiteDatabase, table: String, column: String): Boolean {
+                db.query("PRAGMA table_info(`$table`)").use { cursor ->
+                    val nameIdx = cursor.getColumnIndex("name")
+                    while (cursor.moveToNext()) {
+                        val colName = if (nameIdx >= 0) cursor.getString(nameIdx) else cursor.getString(1)
+                        if (colName.equals(column, ignoreCase = true)) return true
+                    }
+                }
+                return false
             }
         }
 
@@ -278,7 +498,8 @@ abstract class XuntingDatabase : RoomDatabase() {
                     MIGRATION_11_12,
                     MIGRATION_12_13,
                     MIGRATION_13_14,
-                    MIGRATION_14_15
+                    MIGRATION_14_15,
+                    MIGRATION_15_16
                 )
                 .build()
         }

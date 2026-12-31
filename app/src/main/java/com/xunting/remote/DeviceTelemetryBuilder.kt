@@ -410,6 +410,7 @@ class DeviceTelemetryBuilder(
                     enabled = slot.enabled,
                     speakerVolOverride = slot.speakerVolOverride,
                     headsetVolOverride = slot.headsetVolOverride,
+                    daysOfWeek = com.xunting.domain.schedule.ScheduleDaysOfWeek.normalizeWithFallback(slot.daysOfWeek),
                     steps = stepsBySlot[slot.id].orEmpty()
                         .sortedBy { it.orderIndex }
                         .map { step ->

@@ -23,6 +23,8 @@ data class BackupPreferencesSnapshot(
     val schedulePausedUntilEpochSec: Long = 0L,
     val scheduleLastFiredAt: String? = null,
     val scheduleLongHoliday: Boolean = false,
+    /** 假期模式开关（v2 语义字段；导出时与 scheduleLongHoliday 同步写入，导入时优先读取此字段并回退 scheduleLongHoliday） */
+    val holidayModeEnabled: Boolean? = null,
     /** 自定义模式展示名（旧版备份缺省回退“自定义”） */
     val customModeName: String = XuntingPreferences.DEFAULT_CUSTOM_MODE_NAME,
     val globalPausedUntilEpochSec: Long = 0L,
@@ -49,6 +51,8 @@ data class BackupPreferencesSnapshot(
 @Serializable
 data class XuntingBackupPayload(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
+    /** 排课结构版本号（默认 1 = 旧版四模式+周映射；新版导出显式写入 2 = 两套课表 + daysOfWeek） */
+    val scheduleSchemaVersion: Int = com.xunting.domain.schedule.SCHEDULE_SCHEMA_VERSION_LEGACY,
     val exportedAt: Long = System.currentTimeMillis(),
     val exportProfile: String? = null,
     val modules: List<String>? = null,
@@ -153,6 +157,86 @@ object BackupLocalPathGuard {
 }
 
 /**
+ * 备份与分享的排课 v2 兼容路由：
+ * - 自动识别旧版（scheduleSchemaVersion < 2 或存在旧四模式时段）与新版载荷；
+ * - 旧版统一委派给唯一迁移器 [com.xunting.domain.schedule.LegacyScheduleMigrator]；
+ * - 新版仅做 `startTime` 与 `daysOfWeek` 规范化及稳定排序。
+ */
+data class NormalizedBackupSchedule(
+    val payload: XuntingBackupPayload,
+    val migratedFromLegacy: Boolean,
+    val slotIdMap: Map<Long, Long>,
+    val stepIdMap: Map<Long, Long>,
+    val antiMuteFallbackCopiedSlots: Int = 0,
+    val holidayCollisionMergedCount: Int = 0
+)
+
+object BackupScheduleCompatibility {
+    fun isLegacySchedule(payload: XuntingBackupPayload): Boolean =
+        payload.scheduleSchemaVersion < com.xunting.domain.schedule.SCHEDULE_SCHEMA_VERSION_V2 ||
+            com.xunting.domain.schedule.LegacyScheduleMigrator.hasLegacySlots(payload.slots)
+
+    fun normalizeToV2(payload: XuntingBackupPayload): NormalizedBackupSchedule {
+        val prefs = payload.preferences
+        val effectiveHoliday = prefs?.holidayModeEnabled ?: prefs?.scheduleLongHoliday ?: false
+        if (isLegacySchedule(payload)) {
+            val migrated = com.xunting.domain.schedule.LegacyScheduleMigrator.migrate(
+                com.xunting.domain.schedule.LegacyScheduleMigrationInput(
+                    slots = payload.slots,
+                    steps = payload.steps,
+                    weekdayConfigs = payload.weekdayConfigs,
+                    legacyLongHolidayEnabled = effectiveHoliday
+                )
+            )
+            val updatedPrefs = prefs?.copy(
+                scheduleLongHoliday = migrated.holidayModeEnabled,
+                holidayModeEnabled = migrated.holidayModeEnabled
+            )
+            return NormalizedBackupSchedule(
+                payload = payload.copy(
+                    scheduleSchemaVersion = com.xunting.domain.schedule.SCHEDULE_SCHEMA_VERSION_V2,
+                    slots = migrated.slots,
+                    steps = migrated.steps,
+                    preferences = updatedPrefs
+                ),
+                migratedFromLegacy = true,
+                slotIdMap = migrated.slotIdMap,
+                stepIdMap = migrated.stepIdMap,
+                antiMuteFallbackCopiedSlots = migrated.antiMuteFallbackCopiedSlots,
+                holidayCollisionMergedCount = migrated.holidayCollisionMergedCount
+            )
+        }
+
+        // 新版 v2：仅规范化 startTime / daysOfWeek 并稳定排序（保持原有 ID 不变）
+        val sortedSlots = com.xunting.domain.schedule.ScheduleDaysOfWeek.sortSlots(
+            payload.slots.map { slot ->
+                slot.copy(
+                    startTime = com.xunting.domain.schedule.ScheduleDaysOfWeek.normalizeTimeOrNull(slot.startTime)
+                        ?: slot.startTime.trim(),
+                    daysOfWeek = com.xunting.domain.schedule.ScheduleDaysOfWeek.normalizeWithFallback(slot.daysOfWeek)
+                )
+            }
+        )
+        val slotIdMap = sortedSlots.associate { it.id to it.id }
+        val stepIdMap = payload.steps.associate { it.id to it.id }
+        val updatedPrefs = prefs?.copy(
+            scheduleLongHoliday = effectiveHoliday,
+            holidayModeEnabled = effectiveHoliday
+        )
+        return NormalizedBackupSchedule(
+            payload = payload.copy(
+                scheduleSchemaVersion = com.xunting.domain.schedule.SCHEDULE_SCHEMA_VERSION_V2,
+                slots = sortedSlots,
+                preferences = updatedPrefs
+            ),
+            migratedFromLegacy = false,
+            slotIdMap = slotIdMap,
+            stepIdMap = stepIdMap
+        )
+    }
+}
+
+/**
  * 跨自增 ID 的语义合并恢复规划器：
  * - 目录严格按 relativePath 映射：命中当前新扫描出的本地目录时保留新自增 ID 与磁盘结构，回填备份进度；
  *   未命中（例如网盘 OpenList 目录或未下载目录）时重建进库，绝不丢弃网盘元数据与进度；
@@ -209,11 +293,14 @@ object BackupMergePlanner {
         sourceType: BackupSourceType = BackupSourceType.LOCAL_FILE,
         rootDir: File? = null
     ): BackupMergePlan {
+        // 统一路由至唯一迁移器（旧版四模式/周映射自动无损转换为 REGULAR/HOLIDAY + daysOfWeek）
+        val normalizedSchedule = BackupScheduleCompatibility.normalizeToV2(backup)
+        val backupV2 = normalizedSchedule.payload
         // 1. 合并网盘源（按 type + baseUrl 去重保留）
         val mergedSources = existing.cloudSources.toMutableList()
         var nextSourceId = (mergedSources.maxOfOrNull { it.id } ?: 0L) + 1L
         val sourceIdMap = mutableMapOf<Long, Long>()
-        for (src in backup.cloudSources) {
+        for (src in backupV2.cloudSources) {
             val matchedIdx = mergedSources.indexOfFirst {
                 it.type.equals(src.type, ignoreCase = true) &&
                     it.baseUrl.trimEnd('/').equals(src.baseUrl.trimEnd('/'), ignoreCase = true)
@@ -393,23 +480,34 @@ object BackupMergePlanner {
             )
         }
 
-        // 5. 重映射时间槽与步骤
+        // 5. 重映射时间槽与步骤（使用统一迁移后的 v2 两套课表时段与步骤，并将旧 ID 经迁移映射表闭环）
         val slotIdMap = mutableMapOf<Long, Long>()
+        val migratedSlotToNewSlot = mutableMapOf<Long, Long>()
         var nextSlotId = 1L
-        val restoredSlots = backup.slots.map { slot ->
-            val newId = if (slot.id > 0L && slot.id !in slotIdMap.values) slot.id else nextSlotId++
+        val restoredSlots = backupV2.slots.map { slot ->
+            val newId = if (slot.id > 0L && slot.id !in migratedSlotToNewSlot.values) slot.id else nextSlotId++
             if (newId >= nextSlotId) nextSlotId = newId + 1L
+            migratedSlotToNewSlot[slot.id] = newId
             slotIdMap[slot.id] = newId
-            slot.copy(id = newId)
+            slot.copy(
+                id = newId,
+                daysOfWeek = com.xunting.domain.schedule.ScheduleDaysOfWeek.normalizeWithFallback(slot.daysOfWeek)
+            )
+        }
+        // 将旧版碰撞合并时的 oldSlotId -> primaryMigratedSlotId 串联映射到最终 newSlotId
+        normalizedSchedule.slotIdMap.forEach { (oldId, migratedId) ->
+            migratedSlotToNewSlot[migratedId]?.let { finalId -> slotIdMap[oldId] = finalId }
         }
 
         val stepIdMap = mutableMapOf<Long, Long>()
+        val migratedStepToNewStep = mutableMapOf<Long, Long>()
         var nextStepId = 1L
-        val restoredSteps = backup.steps.mapNotNull { step ->
-            val mappedSlotId = slotIdMap[step.slotId] ?: return@mapNotNull null
+        val restoredSteps = backupV2.steps.mapNotNull { step ->
+            val mappedSlotId = migratedSlotToNewSlot[step.slotId] ?: return@mapNotNull null
             val mappedPlanId = planIdMap[step.planId] ?: return@mapNotNull null
-            val newId = if (step.id > 0L && step.id !in stepIdMap.values) step.id else nextStepId++
+            val newId = if (step.id > 0L && step.id !in migratedStepToNewStep.values) step.id else nextStepId++
             if (newId >= nextStepId) nextStepId = newId + 1L
+            migratedStepToNewStep[step.id] = newId
             stepIdMap[step.id] = newId
             step.copy(
                 id = newId,
@@ -417,6 +515,9 @@ object BackupMergePlanner {
                 planId = mappedPlanId,
                 roleIdsJson = com.xunting.data.model.ChildRolePolicy.normalizeRoleIdsJson(step.roleIdsJson)
             )
+        }
+        normalizedSchedule.stepIdMap.forEach { (oldId, migratedId) ->
+            migratedStepToNewStep[migratedId]?.let { finalId -> stepIdMap[oldId] = finalId }
         }
 
         // 6. 重映射策略状态表（按 planId 映射，并同步重映射 ebbinghausHistoryJson 内的 trackId 键、丢弃已删除孤儿键）
@@ -452,7 +553,7 @@ object BackupMergePlanner {
         }
 
         // 9. 重映射 DataStore 中的统一播放现场快照（手动点播/定时计划的实时曲目、队列位置、进度与倍速）
-        val restoredPrefs = backup.preferences?.let { prefs ->
+        val restoredPrefs = backupV2.preferences?.let { prefs ->
             prefs.copy(
                 playbackQueueSnapshotJson = remapPlaybackQueueSnapshotJson(
                     rawJson = prefs.playbackQueueSnapshotJson,
@@ -659,10 +760,11 @@ class BackupManager(
 
     suspend fun exportPayload(): XuntingBackupPayload {
         return XuntingBackupPayload(
+            scheduleSchemaVersion = com.xunting.domain.schedule.SCHEDULE_SCHEMA_VERSION_V2,
             folders = db.folderDao().getAllFolders(),
             tracks = db.trackDao().getAllTracks(),
             plans = db.listeningPlanDao().getAll(),
-            slots = db.scheduleSlotDao().getAll(),
+            slots = com.xunting.domain.schedule.ScheduleDaysOfWeek.sortSlots(db.scheduleSlotDao().getAll()),
             steps = db.scheduleStepDao().getAll(),
             weekdayConfigs = db.modeWeekdayConfigDao().getAll(),
             strategyStates = db.strategyStateDao().getAll(),
@@ -726,6 +828,7 @@ class BackupManager(
         }
         val assembled = XuntingBackupPayload(
             schemaVersion = XuntingBackupPayload.CURRENT_SCHEMA_VERSION,
+            scheduleSchemaVersion = com.xunting.domain.schedule.SCHEDULE_SCHEMA_VERSION_V2,
             exportedAt = System.currentTimeMillis(),
             exportProfile = options.profile.name,
             modules = declaredModules,
@@ -943,10 +1046,7 @@ class BackupManager(
             }
 
             if (importSchedules) {
-                db.scheduleStepDao().deleteAll()
-                db.scheduleSlotDao().deleteAll()
                 db.modeWeekdayConfigDao().deleteAll()
-                if (mergePlan.slots.isNotEmpty()) db.scheduleSlotDao().insertAll(mergePlan.slots)
                 if (mergePlan.weekdayConfigs.isNotEmpty()) db.modeWeekdayConfigDao().insertIgnore(mergePlan.weekdayConfigs)
                 val validPlanIds = if (importPlans) {
                     mergePlan.plans.mapTo(mutableSetOf()) { it.id }
@@ -954,9 +1054,26 @@ class BackupManager(
                     db.listeningPlanDao().getAll().mapTo(mutableSetOf()) { it.id }
                 }
                 val validSteps = mergePlan.steps.filter { it.planId in validPlanIds }
-                if (validSteps.isNotEmpty()) db.scheduleStepDao().insertAll(validSteps)
-                slotCount = mergePlan.slots.size
-                stepCount = validSteps.size
+                val stepsBySlot = validSteps.groupBy { it.slotId }
+                val mutationStore = roomScheduleMutationStore()
+                for (tableMode in ScheduleMode.DUAL_TABLES) {
+                    val bundles = mergePlan.slots
+                        .filter { it.mode == tableMode }
+                        .map { slot ->
+                            com.xunting.domain.schedule.IncomingSlotBundle(
+                                slot = slot,
+                                steps = stepsBySlot[slot.id].orEmpty()
+                            )
+                        }
+                    val writeRes = com.xunting.domain.schedule.ScheduleMutationKernel.writeSlots(
+                        store = mutationStore,
+                        targetMode = tableMode,
+                        incomingBundles = bundles,
+                        strategy = com.xunting.domain.schedule.ScheduleWriteStrategy.OVERWRITE_TARGET
+                    )
+                    slotCount += writeRes.insertedSlots
+                    stepCount += writeRes.insertedSteps
+                }
             }
 
             // 当日接力快照必须在步骤入库后重建（保证与计划和步骤 ID 一致）
@@ -1025,6 +1142,18 @@ class BackupManager(
         return merged
     }
 
+    /** 生产 Room DAO 版精准冲突与扣减内核适配器（必须在 db.withTransaction 内调用） */
+    private fun roomScheduleMutationStore() = object : com.xunting.domain.schedule.ScheduleMutationStore {
+        override suspend fun getSlotsByMode(mode: ScheduleMode) = db.scheduleSlotDao().getByMode(mode)
+        override suspend fun getStepsBySlot(slotId: Long) = db.scheduleStepDao().getBySlot(slotId)
+        override suspend fun insertSlot(slot: ScheduleSlotEntity) = db.scheduleSlotDao().insert(slot)
+        override suspend fun updateSlot(slot: ScheduleSlotEntity) = db.scheduleSlotDao().update(slot)
+        override suspend fun deleteSlot(slotId: Long) = db.scheduleSlotDao().deleteById(slotId)
+        override suspend fun insertSteps(steps: List<ScheduleStepEntity>): List<Long> =
+            steps.map { db.scheduleStepDao().insert(it) }
+        override suspend fun deleteStepsBySlot(slotId: Long) = db.scheduleStepDao().deleteBySlot(slotId)
+    }
+
     /** 生产 Room DAO 版追加合并存储适配器（必须在 db.withTransaction 内调用） */
     private fun roomAppendStore(): BackupAppendStore = object : BackupAppendStore {
         override suspend fun getAllCloudSources() = db.cloudSourceDao().getAll()
@@ -1032,6 +1161,7 @@ class BackupManager(
         override suspend fun getAllTracks() = db.trackDao().getAllTracks()
         override suspend fun getAllPlans() = db.listeningPlanDao().getAll()
         override suspend fun getAllSlots() = db.scheduleSlotDao().getAll()
+        override suspend fun getStepsBySlot(slotId: Long) = db.scheduleStepDao().getBySlot(slotId)
         override suspend fun getAllPlayLogs() = db.playLogDao().getAll()
 
         override suspend fun insertCloudSource(entity: CloudSourceEntity) = db.cloudSourceDao().insert(entity)
@@ -1043,7 +1173,10 @@ class BackupManager(
         override suspend fun insertIgnoreWeekdayConfigs(rows: List<ModeWeekdayConfigEntity>) =
             db.modeWeekdayConfigDao().insertIgnore(rows)
         override suspend fun insertSlot(entity: ScheduleSlotEntity) = db.scheduleSlotDao().insert(entity)
+        override suspend fun updateSlot(entity: ScheduleSlotEntity) = db.scheduleSlotDao().update(entity)
+        override suspend fun deleteSlot(slotId: Long) = db.scheduleSlotDao().deleteById(slotId)
         override suspend fun insertStep(entity: ScheduleStepEntity) = db.scheduleStepDao().insert(entity)
+        override suspend fun deleteStepsBySlot(slotId: Long) = db.scheduleStepDao().deleteBySlot(slotId)
         override suspend fun upsertContinueSnapshot(entity: ContinueDailySnapshotEntity) =
             db.continueDailySnapshotDao().upsert(entity)
         override suspend fun insertPlayLog(entity: PlayLogEntity) = db.playLogDao().insert(entity)
@@ -1093,8 +1226,26 @@ class BackupManager(
             if (plan.folders.isNotEmpty()) db.folderDao().insertAll(plan.folders)
             if (plan.tracks.isNotEmpty()) db.trackDao().insertAll(plan.tracks)
             if (plan.plans.isNotEmpty()) db.listeningPlanDao().insertAll(plan.plans)
-            if (plan.slots.isNotEmpty()) db.scheduleSlotDao().insertAll(plan.slots)
-            if (plan.steps.isNotEmpty()) db.scheduleStepDao().insertAll(plan.steps)
+            val stepsBySlot = plan.steps.groupBy { it.slotId }
+            val mutationStore = roomScheduleMutationStore()
+            for (tableMode in ScheduleMode.DUAL_TABLES) {
+                val bundles = plan.slots
+                    .filter { it.mode == tableMode }
+                    .map { slot ->
+                        com.xunting.domain.schedule.IncomingSlotBundle(
+                            slot = slot,
+                            steps = stepsBySlot[slot.id].orEmpty()
+                        )
+                    }
+                if (bundles.isNotEmpty()) {
+                    com.xunting.domain.schedule.ScheduleMutationKernel.writeSlots(
+                        store = mutationStore,
+                        targetMode = tableMode,
+                        incomingBundles = bundles,
+                        strategy = com.xunting.domain.schedule.ScheduleWriteStrategy.OVERWRITE_TARGET
+                    )
+                }
+            }
             if (plan.weekdayConfigs.isNotEmpty()) db.modeWeekdayConfigDao().insertIgnore(plan.weekdayConfigs)
             if (plan.strategyStates.isNotEmpty()) db.strategyStateDao().insertAll(plan.strategyStates)
             if (plan.continueDailySnapshots.isNotEmpty()) {

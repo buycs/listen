@@ -45,6 +45,11 @@ class ScheduleControlRepository(private val prefs: XuntingPreferences) {
         prefs.writeLongHoliday(enabled)
     }
 
+    /** 假期模式开关（语义别名，直接承接原长假期接管职责） */
+    suspend fun setHolidayMode(enabled: Boolean) {
+        setLongHoliday(enabled)
+    }
+
     /** 时间槽被唤醒执行时记录，防止 AlarmManager 提前响导致同一场连播两遍 */
     suspend fun recordTriggerFired(triggerAt: java.time.LocalDateTime) {
         prefs.writeLastFiredTriggerAt(triggerAt.toString())

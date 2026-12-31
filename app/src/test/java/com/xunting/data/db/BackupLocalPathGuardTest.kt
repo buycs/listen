@@ -50,6 +50,7 @@ class BackupLocalPathGuardTest {
             override suspend fun getAllTracks() = tracks.toList()
             override suspend fun getAllPlans() = plans.toList()
             override suspend fun getAllSlots() = emptyList<ScheduleSlotEntity>()
+            override suspend fun getStepsBySlot(slotId: Long) = emptyList<ScheduleStepEntity>()
             override suspend fun getAllPlayLogs() = emptyList<PlayLogEntity>()
             override suspend fun insertCloudSource(entity: CloudSourceEntity) = 1L
             override suspend fun updateCloudSource(entity: CloudSourceEntity) = Unit
@@ -71,7 +72,10 @@ class BackupLocalPathGuardTest {
             override suspend fun upsertStrategyState(entity: StrategyStateEntity) = Unit
             override suspend fun insertIgnoreWeekdayConfigs(rows: List<ModeWeekdayConfigEntity>) = Unit
             override suspend fun insertSlot(entity: ScheduleSlotEntity) = 1L
+            override suspend fun updateSlot(entity: ScheduleSlotEntity) = Unit
+            override suspend fun deleteSlot(slotId: Long) = Unit
             override suspend fun insertStep(entity: ScheduleStepEntity) = 1L
+            override suspend fun deleteStepsBySlot(slotId: Long) = Unit
             override suspend fun upsertContinueSnapshot(entity: ContinueDailySnapshotEntity) = Unit
             override suspend fun insertPlayLog(entity: PlayLogEntity) = 1L
         }
