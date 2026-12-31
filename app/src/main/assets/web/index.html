@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- SPDX-License-Identifier: AGPL-3.0-only | Copyright (c) 2026 buycs (拾级伴听 / 拾级远控) | https://github.com/buycs/listen -->
 <html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="UTF-8" />
@@ -26,13 +27,14 @@
   </style>
   <link rel="manifest" href="manifest.json" />
   <link rel="icon" href="icon.svg" type="image/svg+xml" />
-  <link rel="stylesheet" href="css/style.css?v=242" />
+  <link rel="stylesheet" href="css/style.css?v=244" />
   <script src="js/vendor/mqtt.min.js"></script>
   <script src="js/vendor/jsQR.js"></script>
-  <script src="js/crypto.js?v=242"></script>
-  <script src="js/transport.js?v=242"></script>
-  <script src="js/qr-decoder.js?v=242"></script>
-  <script src="js/app.js?v=242"></script>
+  <script src="js/crypto.js?v=244"></script>
+  <script src="js/transport.js?v=244"></script>
+  <script src="js/qr-decoder.js?v=244"></script>
+  <script src="js/qr-encoder.js?v=244"></script>
+  <script src="js/app.js?v=244"></script>
   <script defer src="js/vendor/alpine.min.js"></script>
 </head>
 <body x-data="xuntingApp()">
@@ -131,6 +133,24 @@
       <svg class="i xs" aria-hidden="true"><use href="#i-chev-d"/></svg>
     </button>
   </header>
+
+  <!-- 跨 4 Tab 共享的离线 / 网络异常温和提示条（位于内容流顶部，不撑高顶栏） -->
+  <div class="status-banner-wrap" x-show="!!offlineBannerState()" x-cloak>
+    <div class="notice-pill single-line calm-offline" x-show="offlineBannerState() === 'device_offline'" role="status">
+      <svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg>
+      <div class="n-body"><span class="ellipsis" x-text="lastSyncTimeText() ? ('播放机当前离线 · 上次同步 ' + lastSyncTimeText()) : '播放机当前离线 · 尚未同步过数据'"></span></div>
+      <button type="button" class="n-act" :disabled="recheckingOffline" @click="recheckDeviceOnline()" x-text="recheckingOffline ? '检测中…' : '重新检测'"></button>
+    </div>
+    <div class="notice-pill single-line err" x-show="offlineBannerState() === 'browser_offline'" role="status">
+      <svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg>
+      <div class="n-body"><span class="ellipsis">当前手机网络已断开，恢复后自动重连</span></div>
+    </div>
+    <div class="notice-pill single-line warn" x-show="offlineBannerState() === 'network_reconnecting'" role="status">
+      <svg class="i sm" aria-hidden="true"><use href="#i-wifi"/></svg>
+      <div class="n-body"><span class="ellipsis">网络连接异常，正在自动重连…</span></div>
+      <button type="button" class="n-act" @click="retryNetworkConnection()">立即重试</button>
+    </div>
+  </div>
 
   <!-- ==================== TAB 1: 播控首页（无框声学主角区） ==================== -->
   <main class="page" x-show="tab === 'player'" x-cloak>
@@ -2635,7 +2655,7 @@
         <div class="sh-label">1. 设备与地址</div>
         <div class="group plain">
           <div class="row">
-            <div class="r-main"><div class="r-t">设备 ID / 脱敏密钥</div><div class="r-s mono ellipsis" x-text="(pairForm.d || '未配置') + ' · ' + maskedAesKey()"></div></div>
+            <div class="r-main"><div class="r-t">设备 ID / 连接密钥</div><div class="r-s mono ellipsis" x-text="(pairForm.d || '未配置') + ' · ' + maskedAesKey()"></div></div>
             <i class="dot" :class="pairingStateClass()"></i>
           </div>
           <div class="row" x-show="savedLanUrl || pairForm.lan">
@@ -2644,9 +2664,13 @@
           <div class="row" x-show="savedRemoteUrl || pairForm.pub">
             <div class="r-main"><div class="r-t">公网遥控页</div><div class="r-s mono ellipsis" x-text="savedRemoteUrl || pairForm.pub"></div></div>
           </div>
-          <div class="row">
-            <div class="r-main"><div class="r-t">播放端环境 / 输出</div><div class="r-s ellipsis" x-text="[deviceEnvDetailText(), audioOutputDetailText()].filter(Boolean).join(' · ')"></div></div>
-          </div>
+          <button type="button" class="row" x-show="canShowShareEntry()" @click="openSharePairing()">
+            <div class="r-main">
+              <div class="r-t">分享连接到其他设备</div>
+              <div class="r-s">二维码 / 直连链接 / 配置信息</div>
+            </div>
+            <svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg>
+          </button>
         </div>
         <div class="info err" x-show="!!pairingCheckError"><svg class="i sm" aria-hidden="true"><use href="#i-alert"/></svg><span x-text="pairingCheckError"></span></div>
 
@@ -2747,19 +2771,48 @@
     </div>
   </div>
 
-  <!-- 居家直连切回外出模式 PIN 验证弹窗 -->
+  <!-- 分享连接到其他设备弹层（二维码 -> 直连链接 -> 配置信息 -> 安全提示） -->
+  <div class="modal-backdrop" x-show="shareOpen" :hidden="!shareOpen" hidden @click.self="closeSharePairing()" style="z-index:84;" x-cloak>
+    <div class="modal-sheet">
+      <div class="grab"></div>
+      <div class="sh-h"><h3>分享连接到其他设备</h3><button type="button" class="ibtn faint" @click="closeSharePairing()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-sub" x-text="(shareBundle && shareBundle.subtitle) || ''"></div>
+      <div class="sh-b">
+        <div class="share-qr-wrap">
+          <div class="share-qr-card" x-show="!!shareQrSvg">
+            <div class="share-qr-box" x-html="shareQrSvg"></div>
+          </div>
+          <div class="cap faint" style="text-align:center" x-text="(shareBundle && shareBundle.shareKind === 'lan_only') ? '同一家庭 Wi-Fi 下用另一台手机扫码即可打开' : '用另一台手机扫码即可打开连接'"></div>
+        </div>
+        <div class="col-flex" style="margin-top:14px">
+          <button type="button" class="btn primary block" @click="copyShareUrl()">
+            <svg class="i xs" aria-hidden="true"><use href="#i-copy"/></svg>复制直连链接
+          </button>
+          <button type="button" class="btn block" x-show="!!(shareBundle && shareBundle.canCopyJson)" @click="copyShareJson()">
+            <svg class="i xs" aria-hidden="true"><use href="#i-copy"/></svg>复制配置信息
+          </button>
+        </div>
+        <div class="info calm" style="margin-top:14px">
+          <svg class="i sm" aria-hidden="true"><use href="#i-info"/></svg>
+          <span x-text="(shareBundle && shareBundle.safetyTip) || ''"></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 居家直连切回外出模式 / 获取远程分享 PIN 验证弹窗 -->
   <div class="modal-backdrop" x-show="remotePinPrompt.open" :hidden="!remotePinPrompt.open" hidden @click.self="cancelRemotePinPrompt()" style="z-index:88;" x-cloak>
     <div class="modal-sheet">
       <div class="grab"></div>
-      <div class="sh-h"><h3>验证 PIN 切回外出模式</h3><button type="button" class="ibtn faint" @click="cancelRemotePinPrompt()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
+      <div class="sh-h"><h3 x-text="remotePinPrompt.purpose === 'share' ? '验证 PIN 获取远程分享' : '验证 PIN 切回外出模式'"></h3><button type="button" class="ibtn faint" @click="cancelRemotePinPrompt()" aria-label="关闭"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button></div>
       <div class="sh-b">
-        <p class="small muted">为保护远程控制密钥安全，请输入播放端远程控制 PIN 码以自动同步配对参数。</p>
+        <p class="small muted" x-text="remotePinPrompt.purpose === 'share' ? '输入播放端 4 位 PIN 码即可生成包含远程控制的分享二维码，也可直接仅分享局域网地址。' : '为保护远程控制密钥安全，请输入播放端远程控制 PIN 码以自动同步配对参数。'"></p>
         <input type="password" inputmode="numeric" autocomplete="off" class="h-in" placeholder="请输入 4 位 PIN" x-model="remotePinPrompt.pin" @keydown.enter.prevent="submitRemotePinPrompt()" />
         <div class="cap" style="color:var(--danger)" x-show="remotePinPrompt.error" x-text="remotePinPrompt.error"></div>
       </div>
       <div class="sh-f">
-        <button type="button" class="btn" @click="skipRemotePinAndOpen()" :disabled="remotePinPrompt.busy">直接打开</button>
-        <button type="button" class="btn primary" @click="submitRemotePinPrompt()" :disabled="remotePinPrompt.busy" x-text="remotePinPrompt.busy ? '验证中…' : '验证并切换'"></button>
+        <button type="button" class="btn" @click="skipRemotePinAndOpen()" :disabled="remotePinPrompt.busy" x-text="remotePinPrompt.purpose === 'share' ? '仅分享局域网地址' : '直接打开'"></button>
+        <button type="button" class="btn primary" @click="submitRemotePinPrompt()" :disabled="remotePinPrompt.busy" x-text="remotePinPrompt.busy ? '验证中…' : (remotePinPrompt.purpose === 'share' ? '验证并分享' : '验证并切换')"></button>
       </div>
     </div>
   </div>

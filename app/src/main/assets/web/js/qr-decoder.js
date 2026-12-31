@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 buycs (拾级伴听 / 拾级远控) — https://github.com/buycs/listen
 /**
  * 离线二维码图片多轮解码器（专为「拍照 / 相册扫码」高密度拍屏二维码优化）：
  * - 安全读图：优先 createImageBitmap（自动处理 EXIF 旋转，结束 close()），降级 objectURL + Image（结束 revokeObjectURL）

@@ -154,7 +154,7 @@ ksp {
     arg("room.generateKotlin", "true")
 }
 
-// src/main/assets/web 为独立自包含的开源局域网控制台静态资源（冻结于 v242 基础版），无外部目录构建同步依赖。
+// src/main/assets/web 为本仓统一开源维护的局域网/公网通用 Web 远控前端静态资源（当前 v244），随 APK 内置并可通过 scripts/sync-web-to-deploy.ps1 单向同步至部署仓。
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2024.12.01")

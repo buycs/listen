@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 buycs (拾级伴听 / 拾级远控) — https://github.com/buycs/listen
 /**
  * 拾级远控 4 大标签页 PWA 控制台主状态机（Alpine.js）
  */
@@ -57,7 +59,7 @@ function xuntingApp() {
 
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v242',
+    webShellVersion: 'v244',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');
@@ -427,7 +429,22 @@ function xuntingApp() {
     _remoteTimeoutTimer: null,
     lanSwitchChecking: false,
     lanSwitchConfirm: { open: false, kind: '', targetUrl: '' },
-    remotePinPrompt: { open: false, pin: '', error: '', busy: false, remoteBase: '' },
+    remotePinPrompt: { open: false, pin: '', error: '', busy: false, remoteBase: '', purpose: 'remote' },
+    // 分享连接到其他设备弹层状态
+    shareOpen: false,
+    shareBundle: null,
+    shareQrSvg: '',
+    shareBusy: false,
+    // 浏览器网络状态、<=6s 首次状态探测窗与上次同步时间
+    browserOnline: (typeof navigator === 'undefined' ? true : navigator.onLine !== false),
+    initialProbePending: false,
+    _initialProbeTimer: null,
+    recheckingOffline: false,
+    lastSyncAtMs: 0,
+    _statsCacheTimer: null,
+    _onBrowserOnline: null,
+    _onBrowserOffline: null,
+    _onHashChange: null,
 
     registerServiceWorker() {
       if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
@@ -475,7 +492,7 @@ function xuntingApp() {
         this.cacheTaskPanelOpen || !!(this.cloudLargeConfirm && this.cloudLargeConfirm.open) ||
         !!(this.cacheConfirm && this.cacheConfirm.open) ||
         this.deletePlayLogOpen || this.statsGoalEditOpen || this.roleTagPickerOpen ||
-        this.roleManageOpen || this.pairingOpen || !!(this.lanSwitchConfirm && this.lanSwitchConfirm.open) ||
+        this.roleManageOpen || this.pairingOpen || this.shareOpen || !!(this.lanSwitchConfirm && this.lanSwitchConfirm.open) ||
         !!(this.remotePinPrompt && this.remotePinPrompt.open) ||
         this.soundSheetOpen || this.schedVolSheetOpen || this.addSlotSheetOpen ||
         !!this.schedSlotMenuSlot || this.libWriteSheetOpen || !!this.libFolderMenuTarget
@@ -498,6 +515,7 @@ function xuntingApp() {
         { open: !!(this.lanSwitchConfirm && this.lanSwitchConfirm.open), close: () => this.cancelLanSwitchConfirm() },
         { open: this.roleManageOpen, close: () => this.closeRoleManage() },
         { open: this.actionMenuOpen, close: () => { this.actionMenuOpen = false; } },
+        { open: this.shareOpen, close: () => this.closeSharePairing() },
         { open: this.pairingOpen, close: () => this.closePairing() },
         { open: this.timeWheelOpen, close: () => { this.timeWheelOpen = false; } },
         { open: this.wheelOpen, close: () => { this.wheelOpen = false; } },
@@ -574,6 +592,11 @@ function xuntingApp() {
     },
 
     _loadCurrentTabData(force = false) {
+      // 远程模式下已知离线或本机断网时，非强制刷新直接展示本地缓存，避免发出注定超时的请求
+      if (!force && this.transportMode === 'MQTT' && this.isPaired()) {
+        const ui = this.connUiState();
+        if (ui.state === 'device_offline' || ui.state === 'network_error') return;
+      }
       const now = Date.now();
       if (this.tab === 'library') {
         if (this.libSource === 'cloud') this.loadCloudDir(this.cloudPath || '/', !force, false, { force });
@@ -825,7 +848,73 @@ function xuntingApp() {
       }, 400);
     },
 
+    markSyncedNow(tsMs) {
+      const stamp = Number(tsMs) > 0 ? Number(tsMs) : Date.now();
+      this.lastSyncAtMs = stamp;
+      try {
+        if (typeof localStorage === 'undefined') return;
+        const deviceId = String((this.pairForm && this.pairForm.d) || '').trim();
+        localStorage.setItem('xunting_last_sync_meta_v1', JSON.stringify({ deviceId, lastSyncAtMs: stamp }));
+      } catch (_) {}
+    },
+
+    lastSyncTimeText() {
+      const ts = Number(this.lastSyncAtMs) || 0;
+      if (ts <= 0) return '';
+      const d = new Date(ts);
+      if (!Number.isFinite(d.getTime())) return '';
+      const hh = String(d.getHours()).padStart(2, '0');
+      const mm = String(d.getMinutes()).padStart(2, '0');
+      return `${hh}:${mm}`;
+    },
+
+    clearDeviceDataCaches() {
+      this.lastSyncAtMs = 0;
+      this.statsByRole = {};
+      if (this._statusCacheTimer) { clearTimeout(this._statusCacheTimer); this._statusCacheTimer = null; }
+      if (this._scheduleCacheTimer) { clearTimeout(this._scheduleCacheTimer); this._scheduleCacheTimer = null; }
+      if (this._statsCacheTimer) { clearTimeout(this._statsCacheTimer); this._statsCacheTimer = null; }
+      try {
+        if (typeof localStorage === 'undefined') return;
+        localStorage.removeItem('xunting_cached_status_v1');
+        localStorage.removeItem('xunting_cached_schedules_v1');
+        localStorage.removeItem('xunting_cached_stats_v1');
+        localStorage.removeItem('xunting_last_sync_meta_v1');
+      } catch (_) {}
+    },
+
+    saveStatsCacheThrottled() {
+      if (this._statsCacheTimer) return;
+      this._statsCacheTimer = setTimeout(() => {
+        this._statsCacheTimer = null;
+        try {
+          if (typeof localStorage === 'undefined') return;
+          const payload = {
+            deviceId: String((this.pairForm && this.pairForm.d) || '').trim(),
+            statsRoleFilter: String(this.statsRoleFilter || 'ALL'),
+            globalDailyTargetMinutes: this.globalDailyTargetMinutes,
+            statsByRole: this.statsByRole || {},
+            savedAtMs: Date.now()
+          };
+          localStorage.setItem('xunting_cached_stats_v1', JSON.stringify(payload));
+        } catch (_) {}
+      }, 400);
+    },
+
     restoreCachedSnapshots() {
+      // 校验缓存归属设备，防止切换配对设备后展示旧设备残留数据
+      const currentDeviceId = String((this.pairForm && this.pairForm.d) || '').trim();
+      const syncMeta = this._readJsonStorage('xunting_last_sync_meta_v1');
+      if (syncMeta && typeof syncMeta === 'object' && !Array.isArray(syncMeta)) {
+        const metaDev = String(syncMeta.deviceId || '').trim();
+        if (currentDeviceId && metaDev && currentDeviceId !== metaDev) {
+          this.clearDeviceDataCaches();
+          return;
+        }
+        const ts = Number(syncMeta.lastSyncAtMs) || 0;
+        if (ts > 0) this.lastSyncAtMs = ts;
+      }
+
       const cachedStatus = this._readJsonStorage('xunting_cached_status_v1');
       if (cachedStatus && typeof cachedStatus === 'object' && !Array.isArray(cachedStatus)) {
         const baseStatus = this.status || {};
@@ -861,6 +950,28 @@ function xuntingApp() {
           this.schedModeInitialized = false;
           this.cacheHydrated = true;
         } catch (_) {}
+      }
+      const cachedStats = this._readJsonStorage('xunting_cached_stats_v1');
+      if (cachedStats && typeof cachedStats === 'object' && !Array.isArray(cachedStats)) {
+        const statsDev = String(cachedStats.deviceId || '').trim();
+        if (!currentDeviceId || !statsDev || currentDeviceId === statsDev) {
+          if (cachedStats.statsByRole && typeof cachedStats.statsByRole === 'object' && !Array.isArray(cachedStats.statsByRole)) {
+            this.statsByRole = Object.assign({}, cachedStats.statsByRole);
+            const savedFilter = String(cachedStats.statsRoleFilter || 'ALL');
+            const targetKey = this.statsByRole[savedFilter] ? savedFilter : (this.statsByRole.ALL ? 'ALL' : Object.keys(this.statsByRole)[0]);
+            if (targetKey && this.statsByRole[targetKey]) {
+              this.statsRoleFilter = targetKey;
+              this._applyCachedRoleBundle(targetKey, this.statsByRole[targetKey]);
+              this.cacheHydrated = true;
+            }
+          }
+          const savedTarget = Number(cachedStats.globalDailyTargetMinutes);
+          if (Number.isFinite(savedTarget) && savedTarget >= 5 && savedTarget <= 600) {
+            this.globalDailyTargetMinutes = Math.round(savedTarget);
+            this.statsDailyGoalMin = this.globalDailyTargetMinutes;
+            this.statsDailyGoalDraft = this.globalDailyTargetMinutes;
+          }
+        }
       }
       if (this.cacheHydrated) this.ensureStatsRoleFilterValid();
     },
@@ -1214,6 +1325,43 @@ function xuntingApp() {
       // 资源库子目录返回手势：仅监听 popstate 并逐级回退上一级，不修改 URL/# 配对参数
       this._onLibraryPopState = () => this._handleLibraryPopState();
       window.addEventListener('popstate', this._onLibraryPopState);
+      // 浏览器网络状态监听：清晰区分手机断网与播放机离线
+      this._onBrowserOffline = () => {
+        this.browserOnline = false;
+        this._finishInitialProbeWindow();
+      };
+      this._onBrowserOnline = () => {
+        this.browserOnline = true;
+        if (this.transportMode === 'MQTT' && this.isPaired() && this.transport) {
+          if (typeof this.transport.isConnected === 'function' && !this.transport.isConnected()) {
+            this.startTransport();
+          } else {
+            this.recheckDeviceOnline({ silent: true });
+          }
+        }
+      };
+      window.addEventListener('offline', this._onBrowserOffline);
+      window.addEventListener('online', this._onBrowserOnline);
+      // 运行期地址栏收到新 #cfg= 参数时热导入并立即清理地址栏敏感信息
+      this._onHashChange = () => {
+        const res = window.XuntingTransport.extractAndClearHashPairing();
+        if (!res) return;
+        if (res._parseError) {
+          this.toast('配对链接无效：' + res._parseError);
+          return;
+        }
+        const prevDev = String((this.pairForm && this.pairForm.d) || '').trim();
+        this.pairForm = window.XuntingTransport.normalizeConfig(res);
+        if (prevDev && this.pairForm.d && prevDev !== this.pairForm.d) {
+          this.clearDeviceDataCaches();
+        }
+        if (this.pairForm.lan) this.savedLanUrl = window.XuntingTransport.saveLanUrl(this.pairForm.lan);
+        if (this.pairForm.pub) this.savedRemoteUrl = window.XuntingTransport.saveRemoteUrl(this.pairForm.pub);
+        this.transportMode = 'MQTT';
+        this.startTransport();
+        this.toast('已更新设备连接，正在建立安全连接…');
+      };
+      window.addEventListener('hashchange', this._onHashChange);
       // 页面从后台回到前台时轻量同步最新状态与当前页数据
       this._onVisibilityChange = () => {
         if (typeof document === 'undefined' || document.hidden || document.visibilityState === 'hidden') return;
@@ -1254,11 +1402,22 @@ function xuntingApp() {
         this.toast('配对链接无效：' + fromHash._parseError);
       }
 
+      const prevDevBeforeHash = String((this.pairForm && this.pairForm.d) || '').trim();
       const saved = (fromHash && !fromHash._parseError) ? fromHash : window.XuntingTransport.loadSavedConfig();
       if (saved) {
         this.pairForm = window.XuntingTransport.normalizeConfig(saved);
+        if (prevDevBeforeHash && this.pairForm.d && prevDevBeforeHash !== this.pairForm.d) {
+          this.clearDeviceDataCaches();
+        }
         if (this.pairForm.lan) this.savedLanUrl = window.XuntingTransport.saveLanUrl(this.pairForm.lan);
         if (this.pairForm.pub) this.savedRemoteUrl = window.XuntingTransport.saveRemoteUrl(this.pairForm.pub);
+      }
+      // 二次校验缓存归属设备（避免冷启动时先读了旧设备缓存再解析到新设备 #cfg=）
+      if (this.pairForm.d) {
+        const meta = this._readJsonStorage('xunting_last_sync_meta_v1');
+        if (meta && meta.deviceId && String(meta.deviceId).trim() !== String(this.pairForm.d).trim()) {
+          this.clearDeviceDataCaches();
+        }
       }
 
       // 云端 HTTPS 入口打开时自动记忆当前站点作为远程控制地址
@@ -1310,9 +1469,32 @@ function xuntingApp() {
       // 仅当尚未启动连接（未配对）时跳过；已启动连接由 onConnState('connected') 统一按需拉取，消除启动多重叠加请求
     },
 
+    _startInitialProbeWindow() {
+      // 仅远程模式启用 <=6 秒首包状态探测宽限窗；居家直连模式永不启用
+      if (this.transportMode !== 'MQTT') {
+        this._finishInitialProbeWindow();
+        return;
+      }
+      if (this._initialProbeTimer) clearTimeout(this._initialProbeTimer);
+      this.initialProbePending = true;
+      this._initialProbeTimer = setTimeout(() => {
+        this._initialProbeTimer = null;
+        this.initialProbePending = false;
+      }, 6000);
+    },
+
+    _finishInitialProbeWindow() {
+      if (this._initialProbeTimer) {
+        clearTimeout(this._initialProbeTimer);
+        this._initialProbeTimer = null;
+      }
+      this.initialProbePending = false;
+    },
+
     startTransport() {
       this.resetBatchSelectionState();
       this.invalidateDirCache('all');
+      this._finishInitialProbeWindow();
       if (this.transport) this.transport.disconnect();
       this._clearRemoteTimeoutWatch();
       if (this.transportMode === 'LOCAL') {
@@ -1342,6 +1524,22 @@ function xuntingApp() {
           }
           if (phase === 'connected') {
             this.pairingCheckError = '';
+            // 远程模式连上节点但尚未收到在线确认时，开启 <=6 秒首包探测窗并主动发一次 GET_STATUS
+            if (this.transportMode === 'MQTT' && !this.deviceOnline) {
+              this._startInitialProbeWindow();
+              if (this.transport && typeof this.transport.sendCommand === 'function') {
+                Promise.resolve(this.transport.sendCommand('GET_STATUS', null))
+                  .then((snap) => {
+                    if (snap && typeof snap === 'object') {
+                      this.deviceOnline = true;
+                      this._finishInitialProbeWindow();
+                      this.applyStatusSnapshot(snap);
+                      this.markSyncedNow();
+                    }
+                  })
+                  .catch(() => {});
+              }
+            }
             setTimeout(() => {
               this._loadCurrentTabData(false);
               if (this.tab !== 'stats') {
@@ -1354,6 +1552,7 @@ function xuntingApp() {
             }, 300);
           }
           if (phase === 'auth_error' || phase === 'key_error') {
+            this._finishInitialProbeWindow();
             this.deviceOnline = false;
             this.pairingCheckError = text || '认证或密钥校验失败，请重新配对';
             // 切换握手过渡中不误弹配对配置弹窗，仅在顶栏/遮罩展示过渡提示
@@ -1362,17 +1561,31 @@ function xuntingApp() {
               this.pairingFormExpanded = true;
             }
             this.toast(this.pairingCheckError);
-          } else if (phase === 'error' || (phase === 'reconnecting' && text && text.includes('·'))) {
-            this.pairingCheckError = text;
+          } else if (phase === 'error' || phase === 'reconnecting' || phase === 'offline' || phase === 'crypto_unavailable') {
+            this._finishInitialProbeWindow();
+            if (phase === 'error' || (phase === 'reconnecting' && text && text.includes('·'))) {
+              this.pairingCheckError = text;
+            }
           }
           this._updateRemoteTimeoutWatch();
         },
         onOnline: (payload) => {
-          this.deviceOnline = !!(payload && payload.online);
+          const online = !!(payload && payload.online);
+          this.deviceOnline = online;
+          if (online) {
+            this._finishInitialProbeWindow();
+          } else if (payload && Number(payload.ts) > 0) {
+            // 收到带真实时间戳的主动下线信号时立即结束探测宽限窗
+            this._finishInitialProbeWindow();
+          }
         },
         onStatus: (snapshot) => {
           if (!snapshot) return;
           if (!this.applyStatusSnapshot(snapshot)) return;
+          this.markSyncedNow();
+          if (this.transportMode === 'MQTT' && this.deviceOnline) {
+            this._finishInitialProbeWindow();
+          }
           // 自动记忆播放端上报的最新局域网直连地址（路由器重分配 IP 后自动更新）
           const reportedLan = snapshot.health && (snapshot.health.lanUrl || snapshot.health.localWebUrl);
           if (reportedLan && String(reportedLan).trim()) {
@@ -1407,6 +1620,7 @@ function xuntingApp() {
         },
         onSchedules: (snapshot) => {
           this.applyScheduleSnapshot(snapshot, true);
+          this.markSyncedNow();
           this.finishBoot();
           this._finishModeSwitchingIfRestored();
         }
@@ -1415,6 +1629,7 @@ function xuntingApp() {
       if (this.transportMode === 'LOCAL') {
         this.transport = new window.XuntingTransport.LocalHttpTransport(this.pairForm.pin, callbacks);
       } else {
+        this._startInitialProbeWindow();
         this.transport = new window.XuntingTransport.MqttTransport(this.pairForm, callbacks);
         this._updateRemoteTimeoutWatch();
       }
@@ -1432,6 +1647,34 @@ function xuntingApp() {
       this.toastTimer = setTimeout(() => { this.toastText = ''; }, 2600);
     },
 
+    getWriteBlockInfo() {
+      // 居家局域网直连模式：绝不启用远程离线拦截，保持原有认证与直连语义
+      if (this.transportMode === 'LOCAL') return null;
+      if (!this.isPaired() || !this.transport) return null;
+      const ui = this.connUiState();
+      if (ui.state === 'device_offline') {
+        return { code: 'DEVICE_OFFLINE', message: '播放机当前离线，唤醒后可操作' };
+      }
+      if (ui.state === 'network_error') {
+        return {
+          code: 'NETWORK_OFFLINE',
+          message: this.browserOnline === false ? '当前手机网络已断开，恢复后可操作' : '当前网络异常，恢复连接后可操作'
+        };
+      }
+      if (ui.state === 'connecting') {
+        return { code: 'CONNECTING', message: '正在连接播放机，请稍候…' };
+      }
+      return null;
+    },
+
+    _blockWriteWithToast(silent) {
+      const blocked = this.getWriteBlockInfo();
+      if (!blocked) return false;
+      this.lastCmdError = new Error(blocked.code);
+      if (!silent) this.toast(blocked.message);
+      return true;
+    },
+
     async cmd(action, payload, silent) {
       this.lastCmdError = null;
       if (!this.transport) {
@@ -1439,8 +1682,20 @@ function xuntingApp() {
         if (!silent) this.toast('请先点击顶部「配对状态」完成设备配对');
         return null;
       }
+      const isReadOnly = window.XuntingTransport &&
+        typeof window.XuntingTransport.isReadOnlyAction === 'function' &&
+        window.XuntingTransport.isReadOnlyAction(action);
+      if (!isReadOnly && this._blockWriteWithToast(silent)) {
+        return null;
+      }
       try {
-        return await this.transport.sendCommand(action, payload);
+        const res = await this.transport.sendCommand(action, payload);
+        if (this.transportMode === 'MQTT' && !this.deviceOnline) {
+          this.deviceOnline = true;
+          this._finishInitialProbeWindow();
+        }
+        this.markSyncedNow();
+        return res;
       } catch (e) {
         this.lastCmdError = e;
         if (!silent) {
@@ -1752,8 +2007,69 @@ function xuntingApp() {
           authenticated: this.localAuthenticated === true,
           pinPresent: this.localPinPresent(),
           pinInvalid: this.localAuthError === 'PIN_INVALID'
+        },
+        {
+          browserOnline: this.browserOnline !== false,
+          initialProbePending: this.initialProbePending === true
         }
       );
+    },
+
+    offlineBannerState() {
+      // 居家直连模式永不显示远程离线/断网提示条
+      if (this.transportMode === 'LOCAL' || !this.isPaired() || this.switchingHandshake) return '';
+      const ui = this.connUiState();
+      if (ui.state === 'device_offline') return 'device_offline';
+      if (ui.state === 'network_error') {
+        return this.browserOnline === false ? 'browser_offline' : 'network_reconnecting';
+      }
+      return '';
+    },
+
+    async recheckDeviceOnline(opts) {
+      const silent = !!(opts && opts.silent);
+      if (this.recheckingOffline) return false;
+      if (this.transportMode !== 'MQTT' || !this.transport) return false;
+      if (this.browserOnline === false) {
+        if (!silent) this.toast('当前手机网络已断开，恢复后会自动重连');
+        return false;
+      }
+      this.recheckingOffline = true;
+      let timer = null;
+      try {
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('TIMEOUT')), 6000);
+        });
+        const probe = Promise.resolve(this.transport.sendCommand('GET_STATUS', null));
+        probe.catch(() => {});
+        const snap = await Promise.race([probe, timeout]);
+        if (snap && typeof snap === 'object') {
+          this.deviceOnline = true;
+          this._finishInitialProbeWindow();
+          this.applyStatusSnapshot(snap);
+          this.markSyncedNow();
+          this._loadCurrentTabData(true);
+          if (!silent) this.toast('播放机已重新上线');
+          return true;
+        }
+        if (!silent) this.toast('播放机仍未响应，请确认设备已开机联网');
+        return false;
+      } catch (_) {
+        if (!silent) this.toast('播放机仍未响应，请确认设备已开机联网');
+        return false;
+      } finally {
+        if (timer) clearTimeout(timer);
+        this.recheckingOffline = false;
+      }
+    },
+
+    retryNetworkConnection() {
+      if (this.browserOnline === false) {
+        this.toast('当前手机网络已断开，恢复后会自动重连');
+        return;
+      }
+      this.startTransport();
+      this.toast('正在重新连接…');
     },
 
     isControlsDisabled() {
@@ -2380,7 +2696,155 @@ function xuntingApp() {
     },
 
     cancelRemotePinPrompt() {
-      this.remotePinPrompt = { open: false, pin: '', error: '', busy: false, remoteBase: '' };
+      this.remotePinPrompt = { open: false, pin: '', error: '', busy: false, remoteBase: '', purpose: 'remote' };
+    },
+
+    // ==================== 分享连接到其他设备（有什么分享什么） ====================
+
+    canShowShareEntry() {
+      const hasLan = !!(this.savedLanUrl || (this.pairForm && this.pairForm.lan));
+      return !!(this.isPaired() || hasLan);
+    },
+
+    _currentShareLanUrl() {
+      const direct = String(this.savedLanUrl || (this.pairForm && this.pairForm.lan) || '').trim();
+      if (direct) return direct;
+      if (this.transportMode === 'LOCAL' && typeof window !== 'undefined' && window.location && window.location.origin) {
+        return window.location.origin;
+      }
+      return '';
+    },
+
+    _presentShareModal(forceLanOnly) {
+      const cfg = Object.assign({}, this.pairForm || {});
+      const lanUrl = this._currentShareLanUrl();
+      const remoteBase = this.remoteSwitchTargetUrl();
+      const bundle = window.XuntingTransport.buildSharePairingBundle(cfg, {
+        remoteBase,
+        lanUrl,
+        forceLanOnly: !!forceLanOnly
+      });
+      if (!bundle || !bundle.ok) {
+        this.toast((bundle && bundle.error) || '暂无可分享的连接信息');
+        return false;
+      }
+      let svg = '';
+      if (typeof window !== 'undefined' && window.XuntingQrEncoder && typeof window.XuntingQrEncoder.renderQrSvg === 'function') {
+        try {
+          svg = window.XuntingQrEncoder.renderQrSvg(bundle.shareUrl, { quietZone: 4 });
+        } catch (_) {
+          svg = '';
+        }
+      }
+      this.shareBundle = bundle;
+      this.shareQrSvg = svg;
+      this.shareOpen = true;
+      return true;
+    },
+
+    async openSharePairing() {
+      if (this.shareBusy) return;
+      this.shareBusy = true;
+      try {
+        const cfg = this.pairForm || {};
+        const hasValidRemote = Boolean(
+          cfg.d && cfg.k &&
+          (cfg.m !== 'private' || window.XuntingTransport.parsePrivateWssUrl(cfg.wss))
+        );
+        // 居家直连模式下若本地尚未缓存远程密钥：先复用已存 PIN（或免 PIN）向播放机拉取，不直接报错拦截
+        if (this.transportMode === 'LOCAL' && !hasValidRemote) {
+          const remoteBase = this.remoteSwitchTargetUrl();
+          const info = await window.XuntingTransport.fetchLocalInfo();
+          const hasInfo = !!(info && info.mode === 'LOCAL_FALLBACK');
+          const storedPin = String(cfg.pin || '').trim();
+          const pinNotRequired = hasInfo && info.pinRequired === false;
+          if (hasInfo && (storedPin || pinNotRequired)) {
+            const res = await this._tryFetchAndApplyLocalPairing(storedPin, remoteBase);
+            if (res && res.ok) {
+              this._presentShareModal(false);
+              return;
+            }
+            if (res && res.error === 'PIN_INVALID') {
+              this.remotePinPrompt = {
+                open: true,
+                pin: storedPin,
+                error: 'PIN 码不正确，也可选择仅分享局域网地址',
+                busy: false,
+                remoteBase,
+                purpose: 'share'
+              };
+              return;
+            }
+            // 其他情况（如设备未启用远程控制或网络波动）：自动降级为纯局域网直连分享
+            this._presentShareModal(true);
+            return;
+          }
+          if (hasInfo && info.pinRequired !== false && !storedPin) {
+            this.remotePinPrompt = {
+              open: true,
+              pin: '',
+              error: '',
+              busy: false,
+              remoteBase,
+              purpose: 'share'
+            };
+            return;
+          }
+          this._presentShareModal(true);
+          return;
+        }
+        this._presentShareModal(false);
+      } finally {
+        this.shareBusy = false;
+      }
+    },
+
+    closeSharePairing() {
+      this.shareOpen = false;
+    },
+
+    async copyShareText(text, successMsg) {
+      const value = String(text || '');
+      if (!value) {
+        this.toast('当前没有可复制的内容');
+        return false;
+      }
+      try {
+        if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+          await navigator.clipboard.writeText(value);
+          this.toast(successMsg);
+          return true;
+        }
+      } catch (_) {}
+      try {
+        if (typeof document !== 'undefined' && document.createElement && document.body) {
+          const ta = document.createElement('textarea');
+          ta.value = value;
+          ta.setAttribute('readonly', 'readonly');
+          ta.style.position = 'fixed';
+          ta.style.opacity = '0';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.select();
+          const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+          document.body.removeChild(ta);
+          if (ok) {
+            this.toast(successMsg);
+            return true;
+          }
+        }
+      } catch (_) {}
+      this.toast('复制失败，请长按链接手动复制');
+      return false;
+    },
+
+    async copyShareUrl() {
+      return this.copyShareText(this.shareBundle && this.shareBundle.shareUrl, '直连链接已复制');
+    },
+
+    async copyShareJson() {
+      if (!this.shareBundle || !this.shareBundle.canCopyJson) return false;
+      return this.copyShareText(this.shareBundle.shareJson, '配置信息已复制');
     },
 
     /**
@@ -2406,8 +2870,14 @@ function xuntingApp() {
     },
 
     skipRemotePinAndOpen() {
+      const isShare = !!(this.remotePinPrompt && this.remotePinPrompt.purpose === 'share');
       const remoteBase = (this.remotePinPrompt && this.remotePinPrompt.remoteBase) || this.remoteSwitchTargetUrl();
       this.cancelRemotePinPrompt();
+      if (isShare) {
+        // 跳过 PIN 时不拦截，自动降级为纯局域网直连分享（情况 C）
+        this._presentShareModal(true);
+        return;
+      }
       if (!remoteBase) {
         this.toast('尚未配置公网控制页地址，请先在播放端「远程控制」填写公网地址，或通过公网地址扫码一次后自动记忆');
         this.openPairing();
@@ -2420,6 +2890,7 @@ function xuntingApp() {
 
     async submitRemotePinPrompt() {
       if (!this.remotePinPrompt || this.remotePinPrompt.busy) return;
+      const isShare = this.remotePinPrompt.purpose === 'share';
       const pin = String(this.remotePinPrompt.pin || '').trim();
       if (!pin) {
         this.remotePinPrompt.error = '请输入远程控制 PIN 码';
@@ -2430,6 +2901,11 @@ function xuntingApp() {
       try {
         const res = await this._tryFetchAndApplyLocalPairing(pin, this.remotePinPrompt.remoteBase);
         if (!res.ok) {
+          if (isShare && res.error !== 'PIN_INVALID') {
+            this.cancelRemotePinPrompt();
+            this._presentShareModal(true);
+            return;
+          }
           this.remotePinPrompt.error = res.error === 'PIN_INVALID'
             ? 'PIN 码不正确，请在播放端「系统设置 → 远程控制」查看'
             : (res.error && res.error !== 'PAIRING_FETCH_FAILED' && res.error !== 'PAIRING_PARSE_FAILED'
@@ -2439,6 +2915,10 @@ function xuntingApp() {
         }
         const targetBase = res.remoteBase || this.remotePinPrompt.remoteBase;
         this.cancelRemotePinPrompt();
+        if (isShare) {
+          this._presentShareModal(false);
+          return;
+        }
         this._navigateToRemoteWithConfig(targetBase, this.pairForm);
       } finally {
         if (this.remotePinPrompt) this.remotePinPrompt.busy = false;
@@ -2938,19 +3418,34 @@ function xuntingApp() {
     },
 
     async updateScheduleSpeakerVol(vol) {
+      if (this._blockWriteWithToast()) return;
+      if (!this.status.settings) this.status.settings = {};
+      const prev = this.status.settings.speakerDefaultVol;
       this.status.settings.speakerDefaultVol = vol;
       await this.cmd('UPDATE_SETTINGS', { speakerDefaultVol: vol });
+      if (this.lastCmdError) {
+        this.status.settings.speakerDefaultVol = prev;
+        return;
+      }
       this.toast('排课外放音量已设为 ' + vol + '%');
     },
 
     async updateScheduleHeadsetVol(vol) {
+      if (this._blockWriteWithToast()) return;
+      if (!this.status.settings) this.status.settings = {};
+      const prev = this.status.settings.scheduleHeadsetVol;
       this.status.settings.scheduleHeadsetVol = vol;
       await this.cmd('UPDATE_SETTINGS', { scheduleHeadsetVol: vol });
+      if (this.lastCmdError) {
+        this.status.settings.scheduleHeadsetVol = prev;
+        return;
+      }
       this.toast('排课耳机音量已设为 ' + vol + '%');
     },
 
     async toggleLongHoliday() {
       if (this.pending.longHoliday) return;
+      if (this._blockWriteWithToast()) return;
       this.pending.longHoliday = true;
       const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       const ctrl = this.scheduleState.control || (this.scheduleState.control = {});
@@ -4342,6 +4837,7 @@ function xuntingApp() {
     async toggleSlotEnabled(slot, enabled) {
       const key = 'slotEnabled_' + slot.id;
       if (this.pending[key]) return;
+      if (this._blockWriteWithToast()) return;
       const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
       const prev = !!slot.enabled;
       // 乐观更新开关态，失败自动回滚
@@ -5992,6 +6488,7 @@ function xuntingApp() {
         this.toast('请先点击顶部「配对状态」完成设备配对');
         return;
       }
+      if (this._blockWriteWithToast()) return;
       const prev = !!(this.status && this.status.playing);
       const next = !prev;
       this.status.playing = next;
@@ -6126,6 +6623,12 @@ function xuntingApp() {
       this.activeSliderKind = null;
       try { if (g.el.hasPointerCapture && g.el.hasPointerCapture(g.pointerId)) g.el.releasePointerCapture(g.pointerId); } catch (_) {}
       if (!g.dragging) return;
+      if (this._blockWriteWithToast()) {
+        this.seekDragRatio = null;
+        this.speedDraft = null;
+        this.volumeDraft = null;
+        return;
+      }
       if (g.kind === 'seek') {
         const ratio = this.seekDragRatio != null ? this.seekDragRatio : this._sliderRatioFromClientX(g.rect, e.clientX);
         await this.onSeekCommit(ratio);
@@ -6216,6 +6719,10 @@ function xuntingApp() {
     async setSpeed(val, opts) {
       const skipGuard = !!(opts && opts.skipGuard);
       if (!skipGuard && this.pending.speed) return null;
+      if (this._blockWriteWithToast()) {
+        this.speedDraft = null;
+        return null;
+      }
       if (!skipGuard) this.pending.speed = true;
       const prev = (this.status && this.status.speed != null) ? this.status.speed : 1.0;
       const clamped = this.snapSpeed(val);
@@ -6510,6 +7017,10 @@ function xuntingApp() {
     async setVolume(val, opts) {
       const skipGuard = !!(opts && opts.skipGuard);
       if (!skipGuard && this.pending.volume) return null;
+      if (this._blockWriteWithToast()) {
+        this.volumeDraft = null;
+        return null;
+      }
       if (!skipGuard) this.pending.volume = true;
       const prev = Number((this.status.volume && this.status.volume.current) || 0);
       const v = this.snapVolume(val);
@@ -6531,6 +7042,7 @@ function xuntingApp() {
 
     async toggleLoudnessNorm() {
       if (this.pending.loudness) return;
+      if (this._blockWriteWithToast()) return;
       this.pending.loudness = true;
       const prev = !!(this.status.settings && this.status.settings.loudnessNorm);
       const next = !prev;
@@ -6559,6 +7071,7 @@ function xuntingApp() {
 
     async setCacheLimitMb(val) {
       if (this.pending.cacheLimit) return;
+      if (this._blockWriteWithToast()) return;
       this.pending.cacheLimit = true;
       const limitMb = Math.max(0, Math.round(Number(val) || 0));
       if (!this.status.settings) this.status.settings = {};
@@ -7570,6 +8083,7 @@ onWheelScroll(e) {
 
     async playCloudEntry(entry) {
       if (!entry) return;
+      if (this._blockWriteWithToast()) return;
       if (entry.isDirectory) {
         const res = await this.cmd('PLAY_CLOUD_DIR', {
           sourceId: this.cloudSource ? this.cloudSource.id : null,
@@ -7590,6 +8104,7 @@ onWheelScroll(e) {
 
     async cacheCloudEntry(entry) {
       if (!entry) return;
+      if (this._blockWriteWithToast()) return;
       if (!entry.isDirectory) {
         if (this.pending.cacheCloudFile) return;
         this.pending.cacheCloudFile = true;
@@ -8370,6 +8885,8 @@ onWheelScroll(e) {
         this.refreshStats();
       }
       this.saveStatusCacheThrottled();
+      this.saveStatsCacheThrottled();
+      this.markSyncedNow();
       this.finishBoot();
       this._finishModeSwitchingIfRestored();
     },
@@ -9247,10 +9764,14 @@ onWheelScroll(e) {
     savePairingAndConnect() {
       this.resetBatchSelectionState();
       this.invalidateDirCache('all');
+      const prevDev = String((this.pairForm && this.pairForm.d) || '').trim();
       const normalized = window.XuntingTransport.normalizeConfig(this.pairForm);
       if (normalized.m === 'private' && !window.XuntingTransport.parsePrivateWssUrl(normalized.wss)) {
         this.toast('私有模式请填写有效的 WSS 地址后再保存');
         return;
+      }
+      if (prevDev && normalized.d && prevDev !== normalized.d) {
+        this.clearDeviceDataCaches();
       }
       this.pairForm = normalized;
       window.XuntingTransport.saveConfig(this.pairForm);
@@ -9282,6 +9803,11 @@ onWheelScroll(e) {
           if (this.transport) this.transport.disconnect();
           this.transport = null;
           window.XuntingTransport.clearConfig();
+          this.clearDeviceDataCaches();
+          this.shareOpen = false;
+          this.shareBundle = null;
+          this.shareQrSvg = '';
+          this._finishInitialProbeWindow();
           this.pairForm = { v: 2, m: 'pool', d: '', k: '', lan: this.savedLanUrl || '', pub: this.savedRemoteUrl || window.XuntingTransport.DEFAULT_REMOTE_URL || '', wss: '', u: '', p: '', pin: '', rev: '' };
           this.localAuthenticated = false;
           this.localAuthError = '';

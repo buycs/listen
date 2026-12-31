@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: AGPL-3.0-only */
+/* Copyright (c) 2026 buycs (拾级伴听 / 拾级远控) — https://github.com/buycs/listen */
 [x-cloak] { display: none !important; }
 
 /* ============================================================
@@ -655,6 +657,52 @@ button.row:disabled { opacity: .45; cursor: not-allowed; }
   font-weight: 500;
 }
 .notice-pill.err { background: var(--danger-soft); color: var(--danger); }
+.notice-pill.warn { background: var(--amber-soft); color: var(--amber); }
+.notice-pill.calm-offline {
+  background: var(--surface-2);
+  color: var(--ink-2);
+  border: 1px solid var(--line, rgba(29, 27, 24, 0.08));
+}
+.status-banner-wrap {
+  max-width: var(--max-w, 520px);
+  margin: 0 auto;
+  padding-top: 2px;
+}
+.share-qr-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding-top: 4px;
+}
+/* 无论日间/夜间主题，二维码卡片强制纯白底深黑码，保证手机相机稳定识别 */
+.share-qr-card,
+html[data-theme="dark"] .share-qr-card {
+  width: 100%;
+  max-width: 236px;
+  aspect-ratio: 1 / 1;
+  padding: 10px;
+  border-radius: 18px;
+  background: #FFFFFF;
+  border: 1px solid rgba(29, 27, 24, 0.08);
+  box-shadow: 0 6px 20px rgba(29, 27, 24, 0.08);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+.share-qr-box {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.share-qr-box svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
 .notice-pill .n-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .notice-pill .n-sub { font-size: 11.5px; opacity: .86; overflow-wrap: anywhere; }
 .notice-pill .n-act { font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }

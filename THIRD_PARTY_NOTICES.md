@@ -53,7 +53,7 @@ GPLv3 与 AGPLv3 依 AGPLv3 第 13 条互相兼容，Apache-2.0 与 GPLv3/AGPLv3
 | JUnit | 4.13.2 | 单元测试（仅测试期） | EPL-1.0 | JUnit 团队 |
 | kotlinx-coroutines-test | 1.9.0 | 协程单元测试（仅测试期） | Apache-2.0 | JetBrains |
 
-## 局域网内置控制页前端库（`app/src/main/assets/web/`，零构建 PWA）
+## Web 远控前端库（`app/src/main/assets/web/`，零构建 PWA）
 
 | 组件 | 版本 | 用途 | 许可证 | 归属 |
 | --- | --- | --- | --- | --- |
@@ -69,12 +69,12 @@ GPLv3 与 AGPLv3 依 AGPLv3 第 13 条互相兼容，Apache-2.0 与 GPLv3/AGPLv3
 >
 > THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-（注：随 APK 冻结分发的 `app/src/main/assets/web/js/vendor/alpine.min.js` 压缩文件本体不含头部注释，完整版权与 MIT 许可声明通过本文件随包分发保留。）
+（注：`app/src/main/assets/web/js/vendor/alpine.min.js` 首行已保留 MIT 版权头，完整版权与 MIT 许可声明亦通过本文件随包分发保留。）
 
 ## 外部公共服务（非随包分发）
 
 - **EMQX 公共 MQTT 节点**（`broker-cn.emqx.io` / `broker.emqx.io`）：由 EMQX 提供的免费公共测试服务，仅供个人家用轻量远控，不提供 SLA 可用性保证；可随时在应用「系统设置 → 远程控制 → 远程高级设置」切换为自建 MQTT 节点。
-- **官方公网遥控托管入口**（`https://listen.xtbox.top`）：独立闭源运维的免费静态托管服务入口，非强制依赖；本应用可纯本地或居家局域网独立使用，不承诺永久可用。
+- **官方公网遥控托管入口**（`https://listen.xtbox.top`）：基于本仓同源开源前端部署的官方免费静态托管入口，方便免自建直接使用，非强制依赖；本应用可纯本地或居家局域网独立使用，不承诺永久可用。
 
 ## 许可证全文参考
 

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 buycs (拾级伴听 / 拾级远控) — https://github.com/buycs/listen
 /**
  * 统一双模传输抽象层（支持居家 Ktor HTTP + 外出公共节点池 / 私有 EMQX + AES-256-GCM + URL Hash 配对）：
  * - https: 协议直接跳过局域网 /api/info 探测，直入外出模式（MqttTransport）
@@ -611,6 +613,26 @@
   }
 
   /**
+   * 构造与 encodePairingHash 完全同构的紧凑 v2 配对对象（私有模式无有效地址时返回 null）
+   */
+  function buildCompactPairingObject(cfg) {
+    const cryptoApi = getCrypto();
+    const n = normalizeConfig(cfg);
+    if (!n.d || !cryptoApi || !cryptoApi.isValidKeyBase64(n.k)) return null;
+    const compact = { v: 2, m: n.m, d: n.d, k: n.k };
+    if (n.lan) compact.lan = n.lan;
+    if (n.pub) compact.pub = n.pub;
+    if (n.pin) compact.pin = n.pin;
+    if (n.rev) compact.rev = n.rev;
+    if (n.m === 'private') {
+      const parsed = parsePrivateWssUrl(n.wss);
+      if (!parsed) return null;
+      compact.b = { h: parsed.h, p: parsed.p, u: n.u || '', w: n.p || '', path: parsed.path || '/mqtt' };
+    }
+    return compact;
+  }
+
+  /**
    * 编码为紧凑 v2 `#cfg=<base64url>`（用于居家切外出免二次扫码携带参数）
    * 私有模式缺少有效 WSS 时返回空串，严禁生成缺少 b 的残缺 hash。
    */
@@ -629,6 +651,88 @@
       compact.b = { h: parsed.h, p: parsed.p, u: n.u || '', w: n.p || '', path: parsed.path || '/mqtt' };
     }
     return '#cfg=' + cryptoApi.encodeBase64UrlUtf8(JSON.stringify(compact));
+  }
+
+  /**
+   * 生成「分享连接到其他设备」数据包（遵循“有什么分享什么”原则）：
+   * - 情况 A（有远程 + 有局域网）：完整 #cfg= 直连链接 + 同构 JSON（含 lan / pin / 远程参数）
+   * - 情况 B（仅有远程、无局域网）：不含 lan 的 #cfg= 直连链接 + 同构 JSON
+   * - 情况 C（仅有局域网、无有效远程配置）：不报错拦截，降级为纯局域网直连分享，隐藏配置 JSON 按钮
+   */
+  function buildSharePairingBundle(cfg, options) {
+    const opts = options || {};
+    const cryptoApi = getCrypto();
+    const forceLanOnly = opts.forceLanOnly === true;
+    const n = normalizeConfig(cfg);
+    const cleanLan = normalizeUrlBase(opts.lanUrl !== undefined ? opts.lanUrl : n.lan);
+    const privateNodeOk = n.m !== 'private' || !!parsePrivateWssUrl(n.wss);
+    const hasRemote = !forceLanOnly && Boolean(n.d && cryptoApi && cryptoApi.isValidKeyBase64(n.k) && privateNodeOk);
+
+    if (hasRemote) {
+      const remoteBase = normalizeUrlBase(resolveRemoteUrl(opts.remoteBase, n.pub));
+      const fullCfg = {
+        ...n,
+        lan: cleanLan || '',
+        pub: remoteBase || n.pub || ''
+      };
+      const compact = buildCompactPairingObject(fullCfg);
+      const hash = encodePairingHash(fullCfg);
+      if (!compact || !hash || !remoteBase) {
+        return { ok: false, error: '当前连接信息不完整，请先重新配对后再分享' };
+      }
+      const lineLabel = n.m === 'private' ? '自建线路' : '云端线路';
+      const shareKind = cleanLan ? 'remote_and_lan' : 'remote_only';
+      return {
+        ok: true,
+        shareKind,
+        mode: n.m,
+        deviceId: n.d,
+        shareUrl: remoteBase + '/' + hash,
+        shareJson: JSON.stringify(compact, null, 2),
+        canCopyJson: true,
+        subtitle: `设备 ${n.d} · ${lineLabel}`,
+        safetyTip: '包含远控密码，仅限发给自己或家人使用，请勿发到公开群或朋友圈。'
+      };
+    }
+
+    if (cleanLan) {
+      return {
+        ok: true,
+        shareKind: 'lan_only',
+        mode: 'local',
+        deviceId: n.d || '',
+        shareUrl: cleanLan,
+        shareJson: '',
+        canCopyJson: false,
+        subtitle: '仅居家局域网可用 · 同一 Wi-Fi 下可直接访问',
+        safetyTip: '仅限连接同一家庭 Wi-Fi 的设备访问。'
+      };
+    }
+
+    return { ok: false, error: '暂无可分享的连接信息，请先完成设备配对' };
+  }
+
+  /**
+   * 判定命令是否为只读/探活类动作（离线拦截时仅放行只读命令）
+   */
+  const READ_ONLY_ACTIONS = new Set([
+    'GET_STATUS',
+    'GET_SCHEDULE_STATE',
+    'GET_STATS',
+    'GET_DAY_LOGS',
+    'LIST_LOCAL_DIR',
+    'LIST_CLOUD_DIR',
+    'LIST_PLAN_TRACKS',
+    'LIST_DOWNLOADS',
+    'LIST_DOWNLOAD_TASKS',
+    'PREVIEW_STEP',
+    'PREVIEW_CACHE_CLOUD_DIR',
+    'PREVIEW_DELETE_LOCAL_PATH'
+  ]);
+
+  function isReadOnlyAction(action) {
+    const clean = String(action || '').trim().toUpperCase();
+    return READ_ONLY_ACTIONS.has(clean);
   }
 
   /** 私有模式配置必须能解析出有效 WSS，杜绝残缺私有载荷被应用 */
@@ -716,6 +820,7 @@
       const parsed = JSON.parse(text);
       const cfg = normalizeConfig(parsed);
       if (!cfg.d) throw new Error('配对 JSON 缺少设备 ID');
+      if (cryptoApi && !cryptoApi.isValidKeyBase64(cfg.k)) throw new Error('配对信息 AES 密钥无效');
       return assertValidPairingConfig(cfg);
     }
 
@@ -725,9 +830,25 @@
       const parsed = JSON.parse(jsonStr);
       const cfg = normalizeConfig(parsed);
       if (!cfg.d) throw new Error('配对信息缺少设备 ID');
+      if (!cryptoApi.isValidKeyBase64(cfg.k)) throw new Error('配对信息 AES 密钥无效');
       return assertValidPairingConfig(cfg);
     }
     throw new Error('无法识别的配对格式');
+  }
+
+  /**
+   * 清理地址栏中的 #cfg= 敏感参数（优先 replaceState，异常时降级清空 hash）
+   */
+  function clearLocationHashSafely() {
+    try {
+      if (window.history && window.history.replaceState) {
+        window.history.replaceState(null, '', window.location.pathname + window.location.search);
+        return;
+      }
+    } catch (_) {}
+    try {
+      if (window.location) window.location.hash = '';
+    } catch (_) {}
   }
 
   /**
@@ -752,24 +873,21 @@
         finalCfg = merged.cfg;
       }
       saveConfig(finalCfg);
-      if (window.history && window.history.replaceState) {
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
-      }
+      clearLocationHashSafely();
       return finalCfg;
     } catch (err) {
       // 解析失败也尽快清理无效 hash，避免污染地址栏
-      if (window.history && window.history.replaceState) {
-        window.history.replaceState(null, '', window.location.pathname + window.location.search);
-      }
+      clearLocationHashSafely();
       return { _parseError: err && err.message ? err.message : '配对链接解析失败' };
     }
   }
 
   /**
-   * 统一 3 态连接 UI 状态推导（纯函数，供 UI 与 Node.js 自动化测试复用）
-   * 返回 { level: 'ok'|'warn'|'offline'|'error', label, detail, controlsDisabled }
+   * 统一连接 UI 状态推导（纯函数，供 UI 与 Node.js 自动化测试复用）
+   * 第 7 参数 runtimeOpts 可选：{ browserOnline, initialProbePending }（完全向后兼容旧 6 参数调用）
+   * 返回 { level: 'ok'|'warn'|'offline'|'error', state?, label, detail, controlsDisabled }
    */
-  function deriveConnectionUiState(transportMode, connPhase, deviceOnline, activeNodeLabel, paired, localAuth) {
+  function deriveConnectionUiState(transportMode, connPhase, deviceOnline, activeNodeLabel, paired, localAuth, runtimeOpts) {
     if (transportMode === 'LOCAL') {
       const auth = localAuth && typeof localAuth === 'object' ? localAuth : {};
       const pinPresent = auth.pinPresent === true;
@@ -808,39 +926,62 @@
       };
     }
 
-    // 远程控制 3 态：1 红认证/密钥错误，2 黄重连中(含节点名)，3 灰远程已连·播放端离线
+    const opts = runtimeOpts && typeof runtimeOpts === 'object' ? runtimeOpts : {};
+    const browserOnline = opts.browserOnline !== false;
+    const initialProbePending = opts.initialProbePending === true;
+
+    // 远程控制硬错误优先：认证/密钥错误、非 HTTPS
     if (connPhase === 'auth_error') {
-      return { level: 'error', label: '认证失败', detail: AUTH_ERROR_MSG, controlsDisabled: true };
+      return { level: 'error', state: 'auth_error', label: '认证失败', detail: AUTH_ERROR_MSG, controlsDisabled: true };
     }
     if (connPhase === 'key_error') {
-      return { level: 'error', label: '密钥不匹配', detail: KEY_ERROR_MSG, controlsDisabled: true };
+      return { level: 'error', state: 'key_error', label: '密钥不匹配', detail: KEY_ERROR_MSG, controlsDisabled: true };
     }
     if (connPhase === 'crypto_unavailable') {
-      return { level: 'error', label: '需 HTTPS', detail: '加密通道需在 HTTPS 域名下使用', controlsDisabled: true };
+      return { level: 'error', state: 'crypto_unavailable', label: '需 HTTPS', detail: '加密通道需在 HTTPS 域名下使用', controlsDisabled: true };
     }
-    if (connPhase === 'error') {
-      return { level: 'error', label: '连接异常', detail: '请检查网络或重新配对', controlsDisabled: true };
+    if (!paired) {
+      return { level: 'offline', state: 'unpaired', label: '未配对', detail: '请扫码或粘贴配对链接', controlsDisabled: true };
     }
-    if (connPhase === 'connecting' || connPhase === 'reconnecting') {
+    // 浏览器本机断网：与播放机离线明确区分
+    if (!browserOnline) {
+      return {
+        level: 'error',
+        state: 'network_error',
+        label: '网络异常',
+        detail: '当前手机网络已断开，恢复后自动重连',
+        controlsDisabled: true
+      };
+    }
+    // 建连中，或刚连上节点仍处于 <=6 秒首次状态探测宽限窗内：保持「连接中」态防误报离线
+    if (connPhase === 'connecting' || (connPhase === 'connected' && !deviceOnline && initialProbePending)) {
       const nodeTip = activeNodeLabel ? `（${activeNodeLabel}）` : '';
       return {
         level: 'warn',
+        state: 'connecting',
         label: '连接中',
-        detail: `正在连接远程节点${nodeTip}…`,
+        detail: `正在连接播放机${nodeTip}…`,
+        controlsDisabled: true
+      };
+    }
+    // 节点不可达 / 断线重连中：与播放机离线明确区分
+    if (connPhase === 'reconnecting' || connPhase === 'error') {
+      return {
+        level: 'warn',
+        state: 'network_error',
+        label: '网络重连中',
+        detail: '网络连接异常，正在自动重连…',
         controlsDisabled: true
       };
     }
     if (connPhase === 'connected') {
       if (deviceOnline) {
         const nodeTip = activeNodeLabel ? ` · ${activeNodeLabel}` : '';
-        return { level: 'ok', label: '远程已连', detail: `远程控制已连接${nodeTip}`, controlsDisabled: false };
+        return { level: 'ok', state: 'online', label: '远程已连', detail: `远程控制已连接${nodeTip}`, controlsDisabled: false };
       }
-      return { level: 'offline', label: '播放端离线', detail: '远程节点已连 · 播放端离线', controlsDisabled: true };
+      return { level: 'offline', state: 'device_offline', label: '播放机离线', detail: '播放机当前离线', controlsDisabled: true };
     }
-    if (!paired) {
-      return { level: 'offline', label: '未配对', detail: '请扫码或粘贴配对链接', controlsDisabled: true };
-    }
-    return { level: 'offline', label: '未连接', detail: '远程连接未建立', controlsDisabled: true };
+    return { level: 'offline', state: 'offline', label: '未连接', detail: '远程连接未建立', controlsDisabled: true };
   }
 
   class LocalHttpTransport {
@@ -1825,6 +1966,8 @@
     mergePairingConfig,
     parsePrivateWssUrl,
     encodePairingHash,
+    buildSharePairingBundle,
+    isReadOnlyAction,
     parsePairingInput,
     extractAndClearHashPairing,
     deriveConnectionUiState,

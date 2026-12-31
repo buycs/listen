@@ -1,19 +1,22 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 buycs (拾级伴听 / 拾级远控) — https://github.com/buycs/listen
 /**
  * 家庭熏听机离线防白屏 Service Worker（Network-First 网络优先、失败回退缓存）
  * - 仅在 https: 或 localhost 环境注册，局域网 HTTP 环境不注册
  * - 显式绕过 /cdn-cgi/trace 与 /api/ 请求，确保同网检测与接口永远走真实网络
  */
-const CACHE_NAME = 'xunting-shell-v242';
+const CACHE_NAME = 'xunting-shell-v244';
 const SHELL_ASSETS = [
   './',
   './index.html',
   './manifest.json',
   './icon.svg',
-  './css/style.css?v=242',
-  './js/crypto.js?v=242',
-  './js/transport.js?v=242',
-  './js/qr-decoder.js?v=242',
-  './js/app.js?v=242',
+  './css/style.css?v=244',
+  './js/crypto.js?v=244',
+  './js/transport.js?v=244',
+  './js/qr-decoder.js?v=244',
+  './js/qr-encoder.js?v=244',
+  './js/app.js?v=244',
   './js/vendor/mqtt.min.js',
   './js/vendor/jsQR.js',
   './js/vendor/alpine.min.js'

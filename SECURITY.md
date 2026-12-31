@@ -4,7 +4,7 @@
 
 ## 适用范围
 
-本政策仅适用于本开源仓库中的 Android 客户端应用及随包内置的居家局域网基础控制页（`app/src/main/assets/web/`）。
+本政策适用于本开源仓库中的 Android 客户端应用及局域网/公网通用的 Web 远控前端（`app/src/main/assets/web/`）。
 
 ## 私密上报渠道
 

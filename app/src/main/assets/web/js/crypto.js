@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (c) 2026 buycs (拾级伴听 / 拾级远控) — https://github.com/buycs/listen
 /**
  * 跨端 AES-256-GCM 端到端加密模块（与 Android AesGcmCrypto.kt 字节级完全互通）
  * - 算法：AES-GCM，256-bit Key，12B 随机 IV，128-bit Auth Tag
