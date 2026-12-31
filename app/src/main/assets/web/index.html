@@ -1579,10 +1579,10 @@
       <div class="sh-b">
         <div class="group" x-show="!!schedSlotMenuSlot">
           <button type="button" class="row" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); startSlot(s)"><span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-play-o"/></svg></span><div class="r-main"><div class="r-t">立即播放本时段</div></div></button>
-          <button type="button" class="row" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); openSlotEditor(s)"><span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-edit"/></svg></span><div class="r-main"><div class="r-t">编辑</div></div><svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
+          <button type="button" class="row" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); openSlotEditor(s)"><span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-edit"/></svg></span><div class="r-main"><div class="r-t">编辑时段与步骤</div></div><svg class="i sm faint" aria-hidden="true"><use href="#i-chev-r"/></svg></button>
           <button type="button" class="row" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); packSlot(s)"><span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-download"/></svg></span><div class="r-main"><div class="r-t">离线预缓存</div></div></button>
           <button type="button" class="row" :disabled="isScheduleWriteDisabled()" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); directCopySingleSlot(s)"><span class="r-ic"><svg class="i sm" aria-hidden="true"><use href="#i-copy"/></svg></span><div class="r-main"><div class="r-t" x-text="schedSlotMenuSlot ? ('复制到' + scheduleTableShortLabel(oppositeScheduleTable(schedSlotMenuSlot.mode))) : '复制'"></div></div></button>
-          <button type="button" class="row" :disabled="isScheduleWriteDisabled()" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); deleteSlot(s)"><span class="r-ic" style="color:var(--danger)"><svg class="i sm" aria-hidden="true"><use href="#i-trash"/></svg></span><div class="r-main"><div class="r-t" style="color:var(--danger)">删除</div></div></button>
+          <button type="button" class="row" :disabled="isScheduleWriteDisabled()" @click="const s = schedSlotMenuSlot; closeSchedSlotMenu(); deleteSlot(s)"><span class="r-ic" style="color:var(--danger)"><svg class="i sm" aria-hidden="true"><use href="#i-trash"/></svg></span><div class="r-main"><div class="r-t" style="color:var(--danger)">删除此时段</div></div></button>
         </div>
       </div>
     </div>
@@ -1737,16 +1737,31 @@
                   </div>
                   <div class="pe-ro-val num" x-text="planEditorPlayedDaysText()"></div>
                 </div>
+                <div class="pe-row" x-show="planEditDraft.windowAdvance === 'DAILY' && planEditorCanResetWindow()">
+                  <div class="r-main">
+                    <div class="r-t">当前窗口进度</div>
+                    <div class="r-s">保留起始集数，从第 1 天重新计次</div>
+                  </div>
+                  <button type="button" class="btn tonal sm pe-reset-inline" @click="resetSlidingWindowProgressDraft()">重置本窗进度</button>
+                </div>
                 <div class="pe-row" x-show="planEditDraft.windowAdvance === 'BY_ROUNDS'">
                   <div class="r-main">
                     <div class="r-t">每组遍数</div>
-                    <div class="r-s num" x-text="'第 ' + (Math.min(Math.max(1, Number(planEditDraft.targetRounds) || 1), (Number(planEditDraft.currentRound) || 0) + 1)) + '/' + Math.max(1, Number(planEditDraft.targetRounds) || 1) + ' 遍 · 跨天不清零'"></div>
+                    <div class="r-s num" x-text="planEditorRoundsSubtitle()"></div>
                   </div>
                   <div class="pe-mini">
                     <button type="button" :disabled="Number(planEditDraft.targetRounds) <= 1" @click="stepPlanTargetRounds(-1)" aria-label="减少每组遍数"><svg class="i xs" aria-hidden="true"><use href="#i-minus"/></svg></button>
                     <input type="number" inputmode="numeric" min="1" max="99" class="num" x-model.number="planEditDraft.targetRounds" @blur="clampPlanNumber('targetRounds', 1, 99, 3)" aria-label="每组遍数" />
                     <button type="button" :disabled="Number(planEditDraft.targetRounds) >= 99" @click="stepPlanTargetRounds(1)" aria-label="增加每组遍数"><svg class="i xs" aria-hidden="true"><use href="#i-plus"/></svg></button>
                   </div>
+                </div>
+                <div class="pe-inline-hint" x-show="planEditDraft.windowAdvance === 'BY_ROUNDS' && planEditorWillResetSliding()">保存后将从第 1 遍重新计次</div>
+                <div class="pe-row" x-show="planEditDraft.windowAdvance === 'BY_ROUNDS' && !planEditorWillResetSliding() && planEditorCanResetWindow()">
+                  <div class="r-main">
+                    <div class="r-t">当前窗口进度</div>
+                    <div class="r-s">保留起始集数，从第 1 遍重头播放</div>
+                  </div>
+                  <button type="button" class="btn tonal sm pe-reset-inline" @click="resetSlidingWindowProgressDraft()">重置本窗进度</button>
                 </div>
                 <button type="button" class="pe-row pe-fold-btn" :class="planSlidingAdvOpen ? 'open' : ''" @click="planSlidingAdvOpen = !planSlidingAdvOpen">
                   <div class="r-main">

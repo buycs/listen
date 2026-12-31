@@ -77,6 +77,7 @@ import com.xunting.domain.compiler.SlotSessionCompiler
 import com.xunting.domain.compiler.SlidingBreakpointWrite
 import com.xunting.domain.compiler.SlidingProgressCommitter
 import com.xunting.domain.compiler.SlidingProgressWriteRequest
+import com.xunting.domain.compiler.SlidingRoundSettlementGuard
 import com.xunting.domain.schedule.ManualReplayProgressPolicy
 import com.xunting.domain.schedule.ResumeHighWaterTracker
 import com.xunting.domain.schedule.SeqResumeFlushReason
@@ -107,6 +108,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
@@ -315,6 +318,10 @@ class XuntingPlaybackService : MediaSessionService() {
     private var lastSeqResumeMediaId: String? = null
     // 续播断点高水位追踪器：防计划级大回退后短听覆盖倒退（SEQ_RESUME / BY_ROUNDS / 当日接力共用）
     private val resumeHighWaterTracker = ResumeHighWaterTracker()
+    // 滑窗落库串行互斥锁：消除 onCurrentTrackEnded 与 onMediaItemTransition 并发乱序竞态
+    private val slidingProgressMutex = Mutex()
+    // BY_ROUNDS 单场防双计锁：同一 (sessionGeneration, queueIndex) 仅结算一次本窗末曲遍数
+    private val slidingRoundSettlementGuard = SlidingRoundSettlementGuard()
     private var pendingPreemptSlotId: Long? = null
     private var pendingPreemptStepId: Long? = null
     private var pendingPreemptManual: Boolean = false
@@ -1718,6 +1725,7 @@ class XuntingPlaybackService : MediaSessionService() {
         stopSeqResumeHeartbeat()
         lastSeqResumeMediaId = null
         slotSessionGeneration++
+        slidingRoundSettlementGuard.clear()
         activePlan = plan
         activePlanStepIds = stepIds
         queueUnits = plan.units
@@ -1760,7 +1768,9 @@ class XuntingPlaybackService : MediaSessionService() {
         val sourceUri: String = "",
         val source: String = "",
         /** 滑窗：销毁/划走时的统一写回请求（含推进载荷与断点，经乐观锁单事务落盘） */
-        val slidingWriteRequest: SlidingProgressWriteRequest? = null
+        val slidingWriteRequest: SlidingProgressWriteRequest? = null,
+        val slidingSessionGen: Long = 0L,
+        val slidingQueueIndex: Int = -1
     )
 
     /** 校验库内最新计划与当前运行态/快照源标识一致；不一致时打日志并拒绝反写 */
@@ -1935,8 +1945,28 @@ class XuntingPlaybackService : MediaSessionService() {
         if (activeSlotManual && unit.sourceStepId !in manualEffectiveStepIds) return
         val binding = activeSlotSteps[unit.sourceStepId] ?: return
         if (!isSlidingByRounds(binding)) return
-        val request = buildSlidingProgressWriteRequest(binding, unit, index, positionMs, durationMs, completedUnit) ?: return
-        SlidingProgressCommitter.commit(app.database, request, scene = "sliding_progress")
+        val sessionGen = slotSessionGeneration
+        slidingProgressMutex.withLock {
+            val allowRoundSettlement = !slidingRoundSettlementGuard.isSettled(sessionGen, index)
+            val request = buildSlidingProgressWriteRequest(
+                binding = binding,
+                unit = unit,
+                index = index,
+                positionMs = positionMs,
+                durationMs = durationMs,
+                completedUnit = completedUnit,
+                allowRoundSettlement = allowRoundSettlement
+            ) ?: return@withLock
+            val result = SlidingProgressCommitter.commitWithResult(app.database, request, scene = "sliding_progress")
+            if (result.committed) {
+                if (result.settledWindowLastTrack) {
+                    slidingRoundSettlementGuard.markSettled(sessionGen, index)
+                }
+                if (result.cursorChanged || result.roundChanged) {
+                    app.notifyRemoteChannels(pushSchedules = true)
+                }
+            }
+        }
     }
 
     /**
@@ -1949,7 +1979,8 @@ class XuntingPlaybackService : MediaSessionService() {
         index: Int,
         positionMs: Long,
         durationMs: Long,
-        completedUnit: Boolean
+        completedUnit: Boolean,
+        allowRoundSettlement: Boolean = true
     ): SlidingProgressWriteRequest? {
         val mark = resolveSlidingMark(unit, index, binding) ?: return null
         val safeDurationMs = durationMs.takeIf { it > 0L } ?: unit.durationMs.coerceAtLeast(0L)
@@ -1978,7 +2009,9 @@ class XuntingPlaybackService : MediaSessionService() {
             breakpoint = breakpoint,
             expectedWindowAdvance = binding.windowAdvance,
             expectedWindowSize = binding.windowSize,
-            expectedStepSize = binding.stepSize
+            expectedStepSize = binding.stepSize,
+            totalTracks = binding.trackCount,
+            allowRoundSettlement = allowRoundSettlement
         )
     }
 
@@ -2013,13 +2046,15 @@ class XuntingPlaybackService : MediaSessionService() {
         }
         if (isSlidingByRounds(binding)) {
             // 滑窗：构造与心跳/完播同款的统一写回请求，销毁/划走时经乐观锁单事务落盘
+            val allowRoundSettlement = !slidingRoundSettlementGuard.isSettled(slotSessionGeneration, currentIndex)
             val request = buildSlidingProgressWriteRequest(
                 binding = binding,
                 unit = unit,
                 index = currentIndex,
                 positionMs = player.currentPosition,
                 durationMs = player.duration,
-                completedUnit = false
+                completedUnit = false,
+                allowRoundSettlement = allowRoundSettlement
             ) ?: return null
             return SeqResumeSnapshot(
                 planId = binding.planId,
@@ -2027,7 +2062,9 @@ class XuntingPlaybackService : MediaSessionService() {
                 positionMs = effectivePosMs,
                 sourceUri = binding.sourceUri,
                 source = binding.source,
-                slidingWriteRequest = request
+                slidingWriteRequest = request,
+                slidingSessionGen = slotSessionGeneration,
+                slidingQueueIndex = currentIndex
             )
         }
         return null
@@ -2035,7 +2072,17 @@ class XuntingPlaybackService : MediaSessionService() {
 
     private suspend fun writeSeqResumeSnapshot(snapshot: SeqResumeSnapshot) {
         snapshot.slidingWriteRequest?.let { request ->
-            SlidingProgressCommitter.commit(app.database, request, scene = "final_snapshot")
+            val result = slidingProgressMutex.withLock {
+                SlidingProgressCommitter.commitWithResult(app.database, request, scene = "final_snapshot")
+            }
+            if (result.committed) {
+                if (result.settledWindowLastTrack && snapshot.slidingQueueIndex >= 0) {
+                    slidingRoundSettlementGuard.markSettled(snapshot.slidingSessionGen, snapshot.slidingQueueIndex)
+                }
+                if (result.cursorChanged || result.roundChanged) {
+                    app.notifyRemoteChannels(pushSchedules = true)
+                }
+            }
             return
         }
         val dao = app.database.listeningPlanDao()
@@ -2111,6 +2158,17 @@ class XuntingPlaybackService : MediaSessionService() {
         val playbackState = runCatching { player.playbackState }.getOrDefault(Player.STATE_IDLE)
         val playerPosMs = runCatching { player.currentPosition }.getOrDefault(0L)
         val playLogState = playLogRecorder.state
+        val slidingStepConfigs = activeSlotSteps.values
+            .filter { it.playMode == PlaybackMode.SLIDING_WINDOW }
+            .associate { step ->
+                step.stepId to SlidingStepSnapshotConfig(
+                    planId = step.planId,
+                    windowAdvance = step.windowAdvance,
+                    targetRounds = step.targetRounds,
+                    windowSize = step.windowSize,
+                    stepSize = step.stepSize
+                )
+            }
         val snapshot = PlaybackSessionSnapshotPolicy.createSnapshot(
             units = queueUnits,
             currentIndex = currentIndex,
@@ -2131,7 +2189,8 @@ class XuntingPlaybackService : MediaSessionService() {
             activePlayLogDateStr = playLogState.dateStr,
             activePlayLogAccumulatedSec = playLogState.accumulatedSec,
             activePlayLogCountedCompleted = playLogState.countedCompleted,
-            activeRoleIdsJson = unit.roleIdsJson
+            activeRoleIdsJson = unit.roleIdsJson,
+            slidingStepConfigs = slidingStepConfigs
         ) ?: return null
         return runCatching { queueJson.encodeToString(snapshot) }.getOrNull()
     }
@@ -2199,7 +2258,12 @@ class XuntingPlaybackService : MediaSessionService() {
             // 快照锚定的滑窗窗口已跨日待推进，或库内 cursor_index 已被手调/其它会话改写：整体作废，
             // 改用按当前库状态重编的今日队列，禁止沿用旧窗口继续播或借心跳反写旧游标
             val staleSnapshot = freshSession != null &&
-                PlaybackRestoreStalenessPolicy.isStale(snapshot.units, freshSession.steps, snapshot.index)
+                PlaybackRestoreStalenessPolicy.isStale(
+                    snapshotUnits = snapshot.units,
+                    freshBindings = freshSession.steps,
+                    snapshotIndex = snapshot.index,
+                    snapshotStepConfigs = snapshot.slidingStepConfigs
+                )
             var idx = snapshot.index.coerceIn(0, snapshot.units.lastIndex)
             var restoredPosMs = snapshot.positionMs.coerceAtLeast(0L)
             var restoredManual = snapshot.activeSlotManual
@@ -2308,6 +2372,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 queueEndedStandby = false
                 queueUnits = restoredUnits
                 slotSessionGeneration++
+                slidingRoundSettlementGuard.clear()
                 consumedUnitStartIndices.clear()
                 committedDailyAdvanceStepIds.clear()
                 committedEbbinghausAdvanceStepIds.clear()
@@ -2783,6 +2848,7 @@ class XuntingPlaybackService : MediaSessionService() {
     private fun clearSlotSession() {
         stopSeqResumeHeartbeat()
         slotSessionGeneration++
+        slidingRoundSettlementGuard.clear()
         lastSeqResumeMediaId = null
         resumeHighWaterTracker.clear()
         consumedUnitStartIndices.clear()
@@ -3135,14 +3201,16 @@ class XuntingPlaybackService : MediaSessionService() {
             if (isClearingQueue || queueEndedStandby) return
             val binding = currentProgressTrackedBinding()
             val mediaId = mediaItem?.mediaId
+            // 去重键包含队列下标，避免窗口大小=1或新旧曲重复导致同 trackId 相邻单元漏写
+            val transitionKey = if (mediaId != null) "$currentIndex:$mediaId" else null
             if (binding != null) {
                 startSeqResumeHeartbeat()
                 // 首次装载当前步骤首曲（lastSeqResumeMediaId == null）不写 0，防止冲掉回退起播断点；
-                // 仅在真正切到不同曲目时落库新曲开头
+                // 仅在真正切到不同队列单元时落库新曲开头
                 if (lastSeqResumeMediaId == null) {
-                    lastSeqResumeMediaId = mediaId
-                } else if (mediaId == null || mediaId != lastSeqResumeMediaId) {
-                    lastSeqResumeMediaId = mediaId
+                    lastSeqResumeMediaId = transitionKey
+                } else if (transitionKey == null || transitionKey != lastSeqResumeMediaId) {
+                    lastSeqResumeMediaId = transitionKey
                     val idxSnapshot = currentIndex
                     if (binding.playMode == PlaybackMode.SEQ_RESUME) {
                         serviceScope.launch {
@@ -3165,7 +3233,7 @@ class XuntingPlaybackService : MediaSessionService() {
                     }
                 }
             } else {
-                lastSeqResumeMediaId = mediaId
+                lastSeqResumeMediaId = transitionKey
                 stopSeqResumeHeartbeat()
             }
         }

@@ -1137,6 +1137,7 @@ private fun ScheduleOverlayEditors(
             sharedHint = sharedPlanHint(plan.id, ui.slots, ui.stepsBySlot, customModeName),
             onChangeSource = { onChangeSourceFromPlanEditor(plan.id) },
             onResetEbbinghaus = { onResetEbbinghausFromPlanEditor(plan.id) },
+            onResetSlidingProgress = { adv -> viewModel.resetSlidingWindowProgress(plan.id, adv) },
             onDismiss = onDismissEditingPlan,
             onSave = {
                 onDismissEditingPlan()
@@ -2070,7 +2071,7 @@ private fun ScheduleSlotMenuSheet(
             )
             HearthSheetDivider()
             HearthSheetActionRow(
-                title = "编辑",
+                title = "编辑时段与步骤",
                 icon = HearthIcons.Sliders,
                 showChevron = true,
                 onClick = onEditSlot
@@ -2090,7 +2091,7 @@ private fun ScheduleSlotMenuSheet(
             )
             HearthSheetDivider()
             HearthSheetActionRow(
-                title = "删除",
+                title = "删除此时段",
                 icon = HearthIcons.Trash,
                 isDestructive = true,
                 onClick = onDeleteSlot

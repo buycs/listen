@@ -23,10 +23,85 @@ data class SourceChangeResult(
     val newPlan: ListeningPlanEntity? = null
 )
 
+/** 计划保存时的 4 档重置裁决（仅在点击「保存」时对比库内原计划 vs 本次提交参数） */
+enum class PlanEditResetTier {
+    /** 第 1 档：跨取数模式或换音频源（含非顺序组选曲变更）——清空全部旧进度 */
+    TIER_1_CROSS_MODE_OR_SOURCE,
+
+    /** 第 2 档：滑窗内改结构、切换推进方式或改起始集数——清空全部窗内进度标记 */
+    TIER_2_SLIDING_STRUCTURE_OR_CURSOR,
+
+    /** 第 3 档：同推进方式下仅调目标数值（targetRounds / advanceEveryNDays）或行为参数——保留已播进度，BY_ROUNDS 调小目标时安全截断 */
+    TIER_3_TARGET_OR_BEHAVIOR_ONLY,
+
+    /** 第 4 档：仅改名称或无影响运行的变更——零进度变动 */
+    TIER_4_NAME_OR_NOOP
+}
+
 /**
  * 共享计划的解绑、孤儿清理与精准 Diff（SPEC 1.4 / 7.2 / 7.4）。
  */
 object PlanBinding {
+
+    /**
+     * 判定计划编辑落库应命中的 4 档重置级别：
+     * - 顺序大模式内（ALL ↔ SEQ_RESUME）仅开关断点续播归入第 3 档，不清空进度；
+     * - 仅改计划名称或无实质参数变化归入第 4 档。
+     */
+    fun classifyPlanEditTier(
+        old: ListeningPlanEntity,
+        edited: ListeningPlanEntity
+    ): PlanEditResetTier {
+        val normalizedOldUri = old.sourceUri.trim('/')
+        val normalizedEditedUri = edited.sourceUri.trim('/')
+        val normalizedOldSource = com.xunting.data.model.LibrarySource.normalize(old.source)
+        val normalizedEditedSource = com.xunting.data.model.LibrarySource.normalize(edited.source)
+        val sourceChanged = normalizedEditedUri != normalizedOldUri ||
+            normalizedEditedSource != normalizedOldSource
+        val seqGroupBoth = isSequentialGroup(old.playMode) && isSequentialGroup(edited.playMode)
+        val crossGroupModeChanged = edited.playMode != old.playMode && !seqGroupBoth
+        val selectionChanged = isSelectionChanged(old, edited)
+
+        // 第 1 档：跨取数模式或换音频源（含非顺序组选曲变更）
+        if (sourceChanged || crossGroupModeChanged || (selectionChanged && !seqGroupBoth)) {
+            return PlanEditResetTier.TIER_1_CROSS_MODE_OR_SOURCE
+        }
+
+        val bothSliding = old.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW &&
+            edited.playMode == com.xunting.data.db.PlaybackMode.SLIDING_WINDOW
+        if (bothSliding) {
+            val windowStructureChanged = edited.windowSize != old.windowSize ||
+                edited.stepSize != old.stepSize ||
+                edited.oldTrackRepeat != old.oldTrackRepeat ||
+                edited.newTrackRepeat != old.newTrackRepeat ||
+                edited.windowAdvance != old.windowAdvance ||
+                edited.cursorIndex != old.cursorIndex
+            if (windowStructureChanged) {
+                return PlanEditResetTier.TIER_2_SLIDING_STRUCTURE_OR_CURSOR
+            }
+        } else if (edited.cursorIndex != old.cursorIndex ||
+            edited.ebbinghausDayIndex != old.ebbinghausDayIndex ||
+            (seqGroupBoth && selectionChanged)
+        ) {
+            return PlanEditResetTier.TIER_2_SLIDING_STRUCTURE_OR_CURSOR
+        }
+
+        val oldParams = com.xunting.domain.compiler.PlanModeParams.parse(old.modeParamsJson)
+        val editedParams = com.xunting.domain.compiler.PlanModeParams.parse(edited.modeParamsJson)
+        val behaviorChanged = edited.advanceEveryNDays != old.advanceEveryNDays ||
+            (seqGroupBoth && edited.playMode != old.playMode) ||
+            editedParams.targetRounds != oldParams.targetRounds ||
+            editedParams.resumeRewindSec != oldParams.resumeRewindSec ||
+            editedParams.resumeEnabled != oldParams.resumeEnabled ||
+            editedParams.dailyNew != oldParams.dailyNew ||
+            editedParams.intervals != oldParams.intervals ||
+            editedParams.reviewRepeat != oldParams.reviewRepeat ||
+            editedParams.newRepeat != oldParams.newRepeat
+        if (behaviorChanged) {
+            return PlanEditResetTier.TIER_3_TARGET_OR_BEHAVIOR_ONLY
+        }
+        return PlanEditResetTier.TIER_4_NAME_OR_NOOP
+    }
 
     fun decideSourceChange(sharedRefCount: Int): SourceChangeAction =
         if (sharedRefCount > 1) SourceChangeAction.REBIND_NEW_PLAN else SourceChangeAction.UPDATE_IN_PLACE
@@ -188,11 +263,11 @@ object PlanBinding {
     }
 
     /**
-     * 精准 Diff 落库：
-     * - 仅当 cursorIndex / ebbinghausDayIndex / 内容选择 实际变化时才清空 lastPlayedDate
-     * - 顺序组内（ALL ↔ SEQ_RESUME）仅开关断点续播不误清进度与 positionMs
-     * - 顺序组内修改内容范围时优先按真实曲目 ID 或 1-based 区间映射保留进度，越界/不在新集合自动归零
-     * - 仅改名称、loopAtEnd、resumeRewindSec、targetRounds 时不得误清进度与打卡日期
+     * 精准 Diff 落库（唯一真源 4 档重置裁决）：
+     * - 第 1 档（换源 / 跨取数模式 / 非顺序组选曲变更）：彻底清空全部旧进度（positionMs / windowPlayedDays / lastPlayedDate / 异模式游标）
+     * - 第 2 档（滑窗改结构 / 推进方式 / 游标，或非滑窗改游标 / 学习日）：清空窗内进度与打卡日期
+     * - 第 3 档（同推进方式仅调 targetRounds / advanceEveryNDays / 回退 / 续播开关）：保留已播进度（仅滑窗关续播清零 positionMs）
+     * - 第 4 档（仅改名称）：零进度变动
      */
     fun applyPlanEdit(
         old: ListeningPlanEntity,
@@ -218,6 +293,29 @@ object PlanBinding {
         val selectionChanged = isSelectionChanged(old, edited)
         val seqGroupBoth = isSequentialGroup(old.playMode) && isSequentialGroup(edited.playMode)
         val crossGroupModeChanged = edited.playMode != old.playMode && !seqGroupBoth
+        if (crossGroupModeChanged) {
+            // 第 1 档：跨取数模式保存，仅保留名称/目录与本次提交的选曲及新模式参数，彻底清空旧进度
+            val nextCursor = when (edited.playMode) {
+                com.xunting.data.db.PlaybackMode.SLIDING_WINDOW,
+                com.xunting.data.db.PlaybackMode.SEQ_RESUME -> edited.cursorIndex.coerceAtLeast(0)
+                else -> 0
+            }
+            val nextEbbDay = if (edited.playMode == com.xunting.data.db.PlaybackMode.EBBINGHAUS) {
+                edited.ebbinghausDayIndex.coerceAtLeast(0)
+            } else {
+                0
+            }
+            return edited.copy(
+                sourceUri = normalizedEditedUri,
+                source = normalizedEditedSource,
+                cursorIndex = nextCursor,
+                positionMs = 0L,
+                ebbinghausDayIndex = nextEbbDay,
+                windowPlayedDays = 0,
+                lastPlayedDate = null,
+                updatedAt = System.currentTimeMillis()
+            )
+        }
         val seqMapping = if (selectionChanged && seqGroupBoth) {
             resolveSequentialCursorAfterSelectionChange(old, edited, oldSelectedTrackIds, newSelectedTrackIds)
         } else {
@@ -243,7 +341,6 @@ object PlanBinding {
             com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(old.modeParamsJson) &&
             !com.xunting.domain.compiler.PlanModeParams.isSlidingResumeEnabled(edited.modeParamsJson)
         val positionShouldReset = (if (seqSelectionPreserved) false else effectiveCursorIndex != old.cursorIndex) ||
-            crossGroupModeChanged ||
             (selectionChanged && !seqSelectionPreserved) ||
             (involvesSlidingWindow && windowStructureChanged)
         val resetWindowDays = positionShouldReset || effectiveCursorIndex != old.cursorIndex

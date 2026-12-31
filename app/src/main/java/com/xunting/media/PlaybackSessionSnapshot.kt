@@ -1,9 +1,23 @@
 package com.xunting.media
 
 import androidx.media3.common.Player
+import com.xunting.data.db.WindowAdvance
+import com.xunting.data.db.XuntingDatabase
+import com.xunting.data.prefs.XuntingPreferences
 import com.xunting.domain.compiler.CompiledPlayUnit
 import com.xunting.domain.compiler.CompiledSlotStep
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** 滑窗步骤在快照生成时刻的关键配置（用于冷启动恢复时检测推进方式/结构/目标遍数变更） */
+@Serializable
+data class SlidingStepSnapshotConfig(
+    val planId: Long,
+    val windowAdvance: String,
+    val targetRounds: Int = 1,
+    val windowSize: Int = 3,
+    val stepSize: Int = 1
+)
 
 /**
  * 统一实时播放现场快照（同时覆盖「手动点播」与「定时计划播放」）：
@@ -32,7 +46,9 @@ data class PlaybackSessionSnapshot(
     val activePlayLogAccumulatedSec: Int = 0,
     val activePlayLogCountedCompleted: Boolean = false,
     /** 当前账本绑定的听众角色标签（强杀重启恢复后续写同一条记录时保持角色标签） */
-    val activeRoleIdsJson: String = "[]"
+    val activeRoleIdsJson: String = "[]",
+    /** 滑窗步骤快照时刻的配置映射（stepId -> config；旧快照缺省为空） */
+    val slidingStepConfigs: Map<Long, SlidingStepSnapshotConfig> = emptyMap()
 )
 
 /**
@@ -128,6 +144,7 @@ object PlaybackSessionSnapshotPolicy {
         activePlayLogAccumulatedSec: Int = 0,
         activePlayLogCountedCompleted: Boolean = false,
         activeRoleIdsJson: String = "[]",
+        slidingStepConfigs: Map<Long, SlidingStepSnapshotConfig> = emptyMap(),
         nowMs: Long = System.currentTimeMillis()
     ): PlaybackSessionSnapshot? {
         if (units.isEmpty() || currentIndex !in units.indices) return null
@@ -155,8 +172,40 @@ object PlaybackSessionSnapshotPolicy {
             activePlayLogDateStr = activePlayLogDateStr,
             activePlayLogAccumulatedSec = activePlayLogAccumulatedSec,
             activePlayLogCountedCompleted = activePlayLogCountedCompleted,
-            activeRoleIdsJson = com.xunting.data.model.ChildRolePolicy.normalizeRoleIdsJson(activeRoleIdsJson)
+            activeRoleIdsJson = com.xunting.data.model.ChildRolePolicy.normalizeRoleIdsJson(activeRoleIdsJson),
+            slidingStepConfigs = slidingStepConfigs
         )
+    }
+
+    /** 判断恢复快照是否引用了指定 planId（用于改配置或重置进度后主动失效旧快照） */
+    fun referencesPlan(
+        snapshot: PlaybackSessionSnapshot,
+        planId: Long,
+        planStepIds: Set<Long>
+    ): Boolean =
+        snapshot.slidingStepConfigs.values.any { it.planId == planId } ||
+            (planStepIds.isNotEmpty() && (
+                snapshot.planStepIds.any { it in planStepIds } ||
+                    snapshot.units.any { it.sourceStepId in planStepIds }
+                ))
+}
+
+/** 若磁盘上的实时播放恢复快照引用了指定 planId，立即清理以防冷启动恢复旧队列与旧遍数 */
+suspend fun invalidatePlaybackSnapshotForPlan(
+    db: XuntingDatabase,
+    prefs: XuntingPreferences,
+    planId: Long
+) {
+    val raw = prefs.readPlaybackQueueSnapshot() ?: return
+    val json = Json { ignoreUnknownKeys = true }
+    val snapshot = runCatching { json.decodeFromString<PlaybackSessionSnapshot>(raw) }.getOrNull() ?: return
+    val stepIds = db.scheduleStepDao().getAll()
+        .asSequence()
+        .filter { it.planId == planId }
+        .map { it.id }
+        .toSet()
+    if (PlaybackSessionSnapshotPolicy.referencesPlan(snapshot, planId, stepIds)) {
+        runCatching { prefs.clearPlaybackQueueSnapshot() }
     }
 }
 
@@ -170,7 +219,8 @@ object PlaybackRestoreStalenessPolicy {
     fun isStale(
         snapshotUnits: List<CompiledPlayUnit>,
         freshBindings: Collection<CompiledSlotStep>,
-        snapshotIndex: Int = 0
+        snapshotIndex: Int = 0,
+        snapshotStepConfigs: Map<Long, SlidingStepSnapshotConfig> = emptyMap()
     ): Boolean {
         val snapshotSlidingStepIds = snapshotUnits
             .filter { it.slidingRoundMark != null }
@@ -192,6 +242,17 @@ object PlaybackRestoreStalenessPolicy {
         if (slidingBindings.isEmpty()) return false
         // 任一滑窗步骤存在跨日待推进：快照锚定的是上个播放日的窗口
         if (slidingBindings.any { it.pendingDailyAdvance != null }) return true
+        // 校验滑窗配置是否变更（推进方式 / 窗口大小 / 步长 / BY_ROUNDS 目标遍数）
+        if (slidingBindings.any { binding ->
+                val cfg = snapshotStepConfigs[binding.stepId] ?: return@any false
+                cfg.windowAdvance != binding.windowAdvance ||
+                    cfg.windowSize != binding.windowSize ||
+                    cfg.stepSize != binding.stepSize ||
+                    (binding.windowAdvance == WindowAdvance.BY_ROUNDS && cfg.targetRounds != binding.targetRounds)
+            }
+        ) {
+            return true
+        }
         // 校验每个滑窗步骤在 snapshotIndex 处对应的预期窗口游标是否与当前库内游标一致
         return slidingBindings.any { binding ->
             val stepUnits = snapshotUnits.withIndex()

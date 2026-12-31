@@ -229,7 +229,11 @@ data class CompiledSlotStep(
     /** 编译期窗口大小（乐观锁）：结构变更后放弃旧会话写回 */
     val windowSize: Int = 0,
     /** 编译期每次步进（乐观锁）：结构变更后放弃旧会话写回 */
-    val stepSize: Int = 0
+    val stepSize: Int = 0,
+    /** 编译期 BY_ROUNDS 目标遍数（供冷启动恢复快照过期检测） */
+    val targetRounds: Int = PlanModeParams.MIN_TARGET_ROUNDS,
+    /** 编译期计划更新时间 */
+    val planUpdatedAt: Long = 0L
 )
 
 /**
@@ -763,6 +767,8 @@ class SlotSessionCompiler(
         source = com.xunting.data.model.LibrarySource.normalize(plan.source),
         baseCursorIndex = baseCursorIndex,
         windowSize = plan.windowSize,
-        stepSize = plan.stepSize
+        stepSize = plan.stepSize,
+        targetRounds = PlanModeParams.targetRounds(plan.modeParamsJson),
+        planUpdatedAt = plan.updatedAt
     )
 }

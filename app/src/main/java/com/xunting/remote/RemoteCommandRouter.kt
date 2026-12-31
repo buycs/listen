@@ -29,9 +29,11 @@ import com.xunting.domain.library.NetdiskCachePolicy
 import com.xunting.domain.library.visibleLocalFolderIds
 import com.xunting.domain.schedule.ListeningPlanRepository
 import com.xunting.domain.schedule.PlanBinding
+import com.xunting.domain.schedule.PlanEditResetTier
 import com.xunting.domain.schedule.ScheduleControlRepository
 import com.xunting.media.PlaybackHub
 import com.xunting.media.XuntingPlaybackService
+import com.xunting.media.invalidatePlaybackSnapshotForPlan
 import com.xunting.sync.CacheLruEvictor
 import com.xunting.sync.CloudCachePlanner
 import com.xunting.sync.DownloadManager
@@ -1000,7 +1002,10 @@ class RemoteCommandRouter(
                             cursorIndex = (p?.int("cursorIndex") ?: existing.cursorIndex).coerceAtLeast(0),
                             ebbinghausDayIndex = (p?.int("ebbinghausDayIndex") ?: existing.ebbinghausDayIndex).coerceAtLeast(0)
                         )
-                        ListeningPlanRepository(db).savePlanEdit(edited)
+                        val saveResult = ListeningPlanRepository(db).savePlanEditWithResult(edited)
+                        if (saveResult != null && saveResult.tier != PlanEditResetTier.TIER_4_NAME_OR_NOOP) {
+                            invalidatePlaybackSnapshotForPlan(db, prefs, planId)
+                        }
                         db.continueDailySnapshotDao().deleteByPlan(planId)
                     }
                     precachePlanAsync(planId)
@@ -1056,6 +1061,17 @@ class RemoteCommandRouter(
                     withContext(Dispatchers.IO) {
                         ListeningPlanRepository(db).resetEbbinghausProgress(planId)
                             ?: error("计划不存在")
+                    }
+                    onStateMutated(true)
+                    null
+                }
+
+                "RESET_SLIDING_PROGRESS" -> {
+                    val planId = p?.long("planId") ?: error("缺少 planId")
+                    withContext(Dispatchers.IO) {
+                        ListeningPlanRepository(db).resetSlidingWindowProgress(planId)
+                            ?: error("计划不存在")
+                        invalidatePlaybackSnapshotForPlan(db, prefs, planId)
                     }
                     onStateMutated(true)
                     null

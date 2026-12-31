@@ -44,8 +44,16 @@ data class SlidingRoundUnitMark(
     val trackIndexInWindow: Int,
     val nextCursorIndex: Int,
     val nextRound: Int,
-    val nextTrackIndexInWindow: Int
-)
+    val nextTrackIndexInWindow: Int,
+    /** 是否为当前窗口展开序列的最后一首（仅末首完播才触发遍数 +1 或满遍滑窗；null 兼容旧快照） */
+    val isWindowLastTrack: Boolean? = null
+) {
+    /** 兼容旧快照缺省 isWindowLastTrack：显式值优先，旧数据按 nextTrackIndexInWindow == 0 推断 */
+    fun resolvedIsWindowLastTrack(): Boolean = isWindowLastTrack ?: (
+        nextTrackIndexInWindow == 0 &&
+            (nextRound != currentRound || nextCursorIndex != cursorIndex || trackIndexInWindow > 0)
+        )
+}
 
 /** 满遍模式单次会话编排结果 */
 data class SlidingRoundsComposition(
@@ -175,10 +183,9 @@ object SlidingRoundsEngine {
         return Triple(slice.nextCursorIndex, 0, 0)
     }
 
-    /** 判断本次单元完播是否恰好完成一整遍（递增 currentRound 或满遍推进下一窗口） */
+    /** 判断本次单元完播是否恰好完成一整遍（解耦编译期写死的 nextRound，仅认本窗展开末曲标记） */
     fun isFullRoundCompletion(mark: SlidingRoundUnitMark): Boolean =
-        mark.nextTrackIndexInWindow == 0 &&
-            (mark.nextRound != mark.currentRound || mark.nextCursorIndex != mark.cursorIndex)
+        mark.resolvedIsWindowLastTrack()
 
     /**
      * 按当前步骤的停止条件展开连续播放序列，统一支持全部 4 种推进方式：
@@ -303,7 +310,8 @@ object SlidingRoundsEngine {
                         trackIndexInWindow = safeTrackIdx,
                         nextCursorIndex = nextCursor,
                         nextRound = nextRound,
-                        nextTrackIndexInWindow = nextTrackIdx
+                        nextTrackIndexInWindow = nextTrackIdx,
+                        isWindowLastTrack = (safeTrackIdx + 1 >= expanded.size)
                     )
                 } else {
                     // 非末遍播完仍停留在同一窗内单元，确保中途打断或未播满 N 遍时不跳过该首
@@ -313,7 +321,8 @@ object SlidingRoundsEngine {
                         trackIndexInWindow = safeTrackIdx,
                         nextCursorIndex = slice.startIndex,
                         nextRound = round,
-                        nextTrackIndexInWindow = safeTrackIdx
+                        nextTrackIndexInWindow = safeTrackIdx,
+                        isWindowLastTrack = false
                     )
                 }
 

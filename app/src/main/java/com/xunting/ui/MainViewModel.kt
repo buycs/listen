@@ -3397,17 +3397,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun updatePlan(plan: ListeningPlanEntity) {
         viewModelScope.launch(Dispatchers.IO) {
-            val saved = planRepository.savePlanEdit(plan)
+            val result = planRepository.savePlanEditWithResult(plan)
+            val saved = result?.plan
             // 先用落库结果更新 UI，避免刷新完成前重新打开计划设置看到旧值
-            if (saved != null) {
+            if (saved != null && result != null) {
+                if (result.tier != com.xunting.domain.schedule.PlanEditResetTier.TIER_4_NAME_OR_NOOP) {
+                    com.xunting.media.invalidatePlaybackSnapshotForPlan(app.database, app.preferences, saved.id)
+                }
+                val latestState = app.database.strategyStateDao().getByItemId(saved.id)
+                val updatedRoundsMap = if (latestState != null) {
+                    _scheduleUi.value.slidingRoundsByPlan + (
+                        saved.id to com.xunting.domain.schedule.SlidingRoundsCodec.decode(latestState.dailyQueueSnapshotJson)
+                        )
+                } else {
+                    _scheduleUi.value.slidingRoundsByPlan - saved.id
+                }
                 _scheduleUi.value = _scheduleUi.value.copy(
-                    plans = _scheduleUi.value.plans.map { if (it.id == saved.id) saved else it }
+                    plans = _scheduleUi.value.plans.map { if (it.id == saved.id) saved else it },
+                    slidingRoundsByPlan = updatedRoundsMap
                 )
             }
             precachePlanAsync(plan.id)
             app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
             _toastMessage.value = "计划参数已保存"
+        }
+    }
+
+    /** 重置滑窗当前窗口进度：保留 cursorIndex 不变，清零遍数/天数/断点并失效旧恢复快照 */
+    fun resetSlidingWindowProgress(planId: Long, windowAdvanceHint: String? = null) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = planRepository.resetSlidingWindowProgress(planId) ?: return@launch
+            com.xunting.media.invalidatePlaybackSnapshotForPlan(app.database, app.preferences, planId)
+            _scheduleUi.value = _scheduleUi.value.copy(
+                plans = _scheduleUi.value.plans.map { if (it.id == saved.id) saved else it },
+                slidingRoundsByPlan = _scheduleUi.value.slidingRoundsByPlan - planId
+            )
+            app.slotScheduler.scheduleNext()
+            app.notifyRemoteChannels(pushSchedules = true)
+            refreshScheduleUi()
+            val adv = windowAdvanceHint ?: saved.windowAdvance
+            _toastMessage.value = when (adv) {
+                com.xunting.data.db.WindowAdvance.BY_ROUNDS -> "已重置本窗进度，将从第 1 遍重头播放"
+                com.xunting.data.db.WindowAdvance.DAILY -> "已重置本窗进度，将从第 1 天重头计次"
+                else -> "已重置本窗进度"
+            }
         }
     }
 

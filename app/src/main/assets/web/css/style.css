@@ -2656,6 +2656,13 @@ svg.i.is-spinning { animation: lib-spin .8s linear infinite; }
   line-height: 1.4;
   color: var(--ink-3);
 }
+.plan-editor-sheet .pe-reset-inline {
+  flex-shrink: 0;
+  white-space: nowrap;
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12px;
+}
 .plan-editor-sheet .sh-f .btn {
   height: 42px;
   font-size: 14px;

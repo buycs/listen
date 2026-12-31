@@ -167,7 +167,8 @@ class ResumeAndSlidingRoundsTest {
             stepSize = 1,
             windowAdvance = WindowAdvance.BY_ROUNDS,
             cursorIndex = 0,
-            positionMs = 0L
+            positionMs = 0L,
+            modeParamsJson = PlanModeParams.encode(ModeParams(targetRounds = 2))
         )
         val settled = SlidingProgressCommitter.shouldWrite(
             dbPlan = basePlan,
@@ -177,7 +178,9 @@ class ResumeAndSlidingRoundsTest {
                 positionMs = 180_000L,
                 durationMs = 180_000L,
                 completedUnit = true
-            )
+            ),
+            existingRuntime = SlidingRoundsRuntime(v = 2, currentRound = 1, trackIndexInWindow = 1, windowCursorIndex = 0),
+            totalTracks = tracks.size
         )!!
         assertEquals(1, settled.cursorIndex)
         assertEquals(0L, settled.positionMs)
@@ -350,7 +353,9 @@ class ResumeAndSlidingRoundsTest {
                 positionMs = 180_000L,
                 durationMs = 180_000L,
                 completedUnit = true
-            )
+            ),
+            existingRuntime = runtime,
+            totalTracks = tracks.size
         )!!
         assertEquals(1, settled.cursorIndex)
         assertEquals(0L, settled.positionMs)

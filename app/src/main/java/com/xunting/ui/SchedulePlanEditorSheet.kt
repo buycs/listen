@@ -206,13 +206,18 @@ internal fun buildUpdatedPlanFromEditor(
     ebbinghausIntervals: String,
     ebbinghausReviewRepeat: String,
     ebbinghausNewRepeat: String,
-    totalTracks: Int = 0
+    totalTracks: Int = 0,
+    originalUiMode: String = mode
 ): ListeningPlanEntity {
     val effectivePlayMode = if (mode == PlaybackMode.ALL) {
         if (resumeEnabled) PlaybackMode.SEQ_RESUME else PlaybackMode.ALL
     } else {
         mode
     }
+    val crossGroupModeChanged = originalUiMode != mode && !(
+        (originalUiMode == PlaybackMode.ALL || originalUiMode == PlaybackMode.SEQ_RESUME) &&
+            (mode == PlaybackMode.ALL || mode == PlaybackMode.SEQ_RESUME)
+        )
     val mergedParams = PlanModeParams.normalize(
         initialPlanParams.copy(
             targetRounds = if (mode == PlaybackMode.SLIDING_WINDOW && advance == WindowAdvance.BY_ROUNDS) {
@@ -283,15 +288,102 @@ internal fun buildUpdatedPlanFromEditor(
         windowPlayedDays = plan.windowPlayedDays.coerceIn(0, 99),
         oldTrackRepeat = oldTrackRepeat.toIntOrNull()?.coerceIn(1, 10) ?: 1,
         newTrackRepeat = newTrackRepeat.toIntOrNull()?.coerceIn(1, 10) ?: 1,
-        cursorIndex = if (mode == PlaybackMode.SLIDING_WINDOW) {
-            val rawCursor = ((cursor.toIntOrNull() ?: (plan.cursorIndex + 1)) - 1).coerceIn(0, 9998)
-            if (totalTracks > 0) com.xunting.domain.schedule.PlanBinding.clampCursorIndex(rawCursor, totalTracks) else rawCursor
-        } else {
-            plan.cursorIndex
+        cursorIndex = when {
+            mode == PlaybackMode.SLIDING_WINDOW -> {
+                val fallbackCursor = if (crossGroupModeChanged) 1 else (plan.cursorIndex + 1)
+                val rawCursor = ((cursor.toIntOrNull() ?: fallbackCursor) - 1).coerceIn(0, 9998)
+                if (totalTracks > 0) com.xunting.domain.schedule.PlanBinding.clampCursorIndex(rawCursor, totalTracks) else rawCursor
+            }
+            crossGroupModeChanged -> 0
+            else -> plan.cursorIndex
         },
-        ebbinghausDayIndex = ((dayIndex.toIntOrNull() ?: (plan.ebbinghausDayIndex + 1)) - 1).coerceIn(0, 9998),
+        ebbinghausDayIndex = if (mode == PlaybackMode.EBBINGHAUS) {
+            val fallbackDay = if (crossGroupModeChanged) 1 else (plan.ebbinghausDayIndex + 1)
+            ((dayIndex.toIntOrNull() ?: fallbackDay) - 1).coerceIn(0, 9998)
+        } else if (crossGroupModeChanged) {
+            0
+        } else {
+            plan.ebbinghausDayIndex
+        },
         modeParamsJson = PlanModeParams.encode(mergedParams)
     )
+}
+
+/** 弹窗内单个大模式的草稿快照（仅存在于弹窗内存，绝不提前写库） */
+internal data class PlanModeDraftSnapshot(
+    val resumeEnabled: Boolean = false,
+    val slidingResumeEnabled: Boolean = true,
+    val windowSize: String = "3",
+    val stepSize: String = "1",
+    val advance: String = WindowAdvance.DAILY,
+    val cursor: String = "1",
+    val dayIndex: String = "1",
+    val advanceEveryDays: String = "1",
+    val oldTrackRepeat: String = "1",
+    val newTrackRepeat: String = "1",
+    val targetRounds: String = PlanModeParams.DEFAULT_UI_TARGET_ROUNDS.toString(),
+    val resumeRewindSec: String = PlanModeParams.DEFAULT_RESUME_REWIND_SEC.toString(),
+    val ebbinghausDailyNew: String = "1",
+    val ebbinghausIntervals: String = PlanModeParams.DEFAULT_INTERVALS.joinToString(","),
+    val ebbinghausReviewRepeat: String = "1",
+    val ebbinghausNewRepeat: String = "1"
+) {
+    companion object {
+        /** 首次切到非原大模式时的干净默认草稿（起始集数第 1 集，不带入旧模式游标） */
+        fun cleanDefaultFor(targetMode: String): PlanModeDraftSnapshot = PlanModeDraftSnapshot(
+            resumeEnabled = targetMode == PlaybackMode.ALL,
+            slidingResumeEnabled = true,
+            windowSize = "3",
+            stepSize = "1",
+            advance = WindowAdvance.DAILY,
+            cursor = "1",
+            dayIndex = "1",
+            advanceEveryDays = "1",
+            oldTrackRepeat = "1",
+            newTrackRepeat = "1",
+            targetRounds = PlanModeParams.DEFAULT_UI_TARGET_ROUNDS.toString(),
+            resumeRewindSec = PlanModeParams.DEFAULT_RESUME_REWIND_SEC.toString(),
+            ebbinghausDailyNew = "1",
+            ebbinghausIntervals = PlanModeParams.DEFAULT_INTERVALS.joinToString(","),
+            ebbinghausReviewRepeat = "1",
+            ebbinghausNewRepeat = "1"
+        )
+    }
+}
+
+/** 判断滑窗当前草稿是否触发第 1 档（跨大模式）或第 2 档（改结构/推进方式/游标）重置 */
+internal fun willResetSlidingOnSave(
+    originalPlan: ListeningPlanEntity,
+    currentMode: String,
+    advance: String,
+    windowSizeValue: Int,
+    stepSizeValue: Int,
+    oldRepeatValue: Int,
+    newRepeatValue: Int,
+    cursorValue: Int
+): Boolean {
+    if (currentMode != PlaybackMode.SLIDING_WINDOW) return false
+    if (originalPlan.playMode != PlaybackMode.SLIDING_WINDOW) return true
+    return advance != originalPlan.windowAdvance ||
+        windowSizeValue != originalPlan.windowSize.coerceIn(1, 99) ||
+        stepSizeValue != originalPlan.stepSize.coerceIn(1, 99) ||
+        oldRepeatValue != originalPlan.oldTrackRepeat.coerceIn(1, 10) ||
+        newRepeatValue != originalPlan.newTrackRepeat.coerceIn(1, 10) ||
+        (cursorValue - 1) != originalPlan.cursorIndex
+}
+
+/** 计算 BY_ROUNDS 编辑页展示的「第 X/Y 遍」（严格校验 windowCursorIndex 归属与待重置态） */
+internal fun resolveDisplayedByRounds(
+    plan: ListeningPlanEntity,
+    roundsRuntime: SlidingRoundsRuntime?,
+    targetRounds: Int,
+    willReset: Boolean
+): Int {
+    if (willReset) return 1
+    val matchesWindow = roundsRuntime != null &&
+        (roundsRuntime.windowCursorIndex == null || roundsRuntime.windowCursorIndex == plan.cursorIndex)
+    val rawRound = if (matchesWindow) roundsRuntime?.currentRound ?: 0 else 0
+    return rawRound.coerceIn(0, (targetRounds - 1).coerceAtLeast(0)) + 1
 }
 
 /** 计划编辑表单版本键：除计划 ID 与时间戳外，显式纳入来源与目录以防同时间戳换源漏重置 */
@@ -327,10 +419,18 @@ internal fun PlanEditorSheet(
     sharedHint: String? = null,
     onChangeSource: () -> Unit,
     onResetEbbinghaus: () -> Unit,
+    onResetSlidingProgress: (advanceHint: String) -> Unit = {},
     onDismiss: () -> Unit,
     onSave: (ListeningPlanEntity) -> Unit
 ) {
-    val versionKey = planEditorVersionKey(plan)
+    // 表单草稿键不包含 updatedAt，避免弹窗内点击「重置本窗进度」触发刷新时丢掉其他未保存草稿
+    val versionKey = Triple(plan.id, plan.sourceUri, plan.source)
+    val originalUiMode = remember(versionKey) {
+        if (plan.playMode == PlaybackMode.SEQ_RESUME) PlaybackMode.ALL else plan.playMode
+    }
+    val modeDraftSnapshots = remember(versionKey) {
+        mutableMapOf<String, PlanModeDraftSnapshot>()
+    }
     var name by remember(versionKey) { mutableStateOf(plan.name) }
     var targetType by remember(versionKey) { mutableStateOf(plan.targetType) }
     var prevTargetBeforePicker by remember(versionKey) { mutableStateOf(plan.targetType) }
@@ -341,6 +441,7 @@ internal fun PlanEditorSheet(
     }
     var tracks by remember { mutableStateOf<List<PlanTrackItem>>(emptyList()) }
     var showTrackPicker by remember { mutableStateOf(false) }
+    var showResetWindowConfirm by remember(versionKey) { mutableStateOf(false) }
     LaunchedEffect(plan.id, plan.sourceUri, plan.source) {
         tracks = loadTracks(plan.id)
         if (rangeEnd.isBlank() || rangeEnd.toIntOrNull() == 0) {
@@ -486,7 +587,8 @@ internal fun PlanEditorSheet(
                             ebbinghausIntervals = ebbinghausIntervals,
                             ebbinghausReviewRepeat = ebbinghausReviewRepeat,
                             ebbinghausNewRepeat = ebbinghausNewRepeat,
-                            totalTracks = totalTracks
+                            totalTracks = totalTracks,
+                            originalUiMode = originalUiMode
                         )
                     )
                 },
@@ -675,11 +777,47 @@ internal fun PlanEditorSheet(
                 }
             }
 
-            // 3. 播放模式（1×4 单行，切换时默认收起高级折叠）
+            // 3. 播放模式（1×4 单行，无损草稿切换：切至新大模式预览干净默认值，切回原模式完整还原）
             PlanSectionLabel("播放模式")
             ModeChoiceRow(
                 selected = mode,
                 onSelect = { next ->
+                    if (next == mode) return@ModeChoiceRow
+                    modeDraftSnapshots[mode] = PlanModeDraftSnapshot(
+                        resumeEnabled = resumeEnabled,
+                        slidingResumeEnabled = slidingResumeEnabled,
+                        windowSize = windowSize,
+                        stepSize = stepSize,
+                        advance = advance,
+                        cursor = cursor,
+                        dayIndex = dayIndex,
+                        advanceEveryDays = advanceEveryDays,
+                        oldTrackRepeat = oldTrackRepeat,
+                        newTrackRepeat = newTrackRepeat,
+                        targetRounds = targetRounds,
+                        resumeRewindSec = resumeRewindSec,
+                        ebbinghausDailyNew = ebbinghausDailyNew,
+                        ebbinghausIntervals = ebbinghausIntervals,
+                        ebbinghausReviewRepeat = ebbinghausReviewRepeat,
+                        ebbinghausNewRepeat = ebbinghausNewRepeat
+                    )
+                    val targetDraft = modeDraftSnapshots[next] ?: PlanModeDraftSnapshot.cleanDefaultFor(next)
+                    resumeEnabled = targetDraft.resumeEnabled
+                    slidingResumeEnabled = targetDraft.slidingResumeEnabled
+                    windowSize = targetDraft.windowSize
+                    stepSize = targetDraft.stepSize
+                    advance = targetDraft.advance
+                    cursor = targetDraft.cursor
+                    dayIndex = targetDraft.dayIndex
+                    advanceEveryDays = targetDraft.advanceEveryDays
+                    oldTrackRepeat = targetDraft.oldTrackRepeat
+                    newTrackRepeat = targetDraft.newTrackRepeat
+                    targetRounds = targetDraft.targetRounds
+                    resumeRewindSec = targetDraft.resumeRewindSec
+                    ebbinghausDailyNew = targetDraft.ebbinghausDailyNew
+                    ebbinghausIntervals = targetDraft.ebbinghausIntervals
+                    ebbinghausReviewRepeat = targetDraft.ebbinghausReviewRepeat
+                    ebbinghausNewRepeat = targetDraft.ebbinghausNewRepeat
                     mode = next
                     showSlidingAdvanced = false
                     showEbbinghausAdvanced = false
@@ -792,16 +930,23 @@ internal fun PlanEditorSheet(
                             fontSize = 12.5f
                         )
                     }
-                    // 推进方式 / 窗口 / 步进 / 重复遍数 / 起始集数任一调整都会让当前窗口重新计天（保存后 lastPlayedDate 与已播天数同步归零）
+                    // 跨大模式切换（第 1 档）或滑窗改结构/推进/起始集数（第 2 档）才触发保存后归零；第 3 档仅调目标不归零
                     val cursorValue = clampStepNumber(cursor, (plan.cursorIndex + 1).coerceAtLeast(1), 1, maxCursorInput)
-                    val windowStructureEdited = advance != plan.windowAdvance ||
-                        windowSizeValue != plan.windowSize.coerceIn(1, 99) ||
-                        stepSizeValue != plan.stepSize.coerceIn(1, 99) ||
-                        oldRepeatValue != plan.oldTrackRepeat.coerceIn(1, 10) ||
-                        newRepeatValue != plan.newTrackRepeat.coerceIn(1, 10)
-                    val cursorEdited = (cursorValue - 1) != plan.cursorIndex
-                    val willResetWindowDays = windowStructureEdited || cursorEdited
-                    if ((advance == WindowAdvance.DAILY || plan.windowAdvance == WindowAdvance.DAILY) && willResetWindowDays) {
+                    val willResetWindowDays = willResetSlidingOnSave(
+                        originalPlan = plan,
+                        currentMode = mode,
+                        advance = advance,
+                        windowSizeValue = windowSizeValue,
+                        stepSizeValue = stepSizeValue,
+                        oldRepeatValue = oldRepeatValue,
+                        newRepeatValue = newRepeatValue,
+                        cursorValue = cursorValue
+                    )
+                    val canResetCurrentWindow = plan.playMode == PlaybackMode.SLIDING_WINDOW &&
+                        mode == PlaybackMode.SLIDING_WINDOW &&
+                        advance == plan.windowAdvance &&
+                        (advance == WindowAdvance.DAILY || advance == WindowAdvance.BY_ROUNDS)
+                    if ((advance == WindowAdvance.DAILY || (plan.playMode == PlaybackMode.SLIDING_WINDOW && plan.windowAdvance == WindowAdvance.DAILY)) && willResetWindowDays) {
                         Text(
                             text = "调整后当前窗口将重新计天",
                             modifier = Modifier.padding(start = 15.dp, end = 15.dp, bottom = 8.dp),
@@ -833,11 +978,22 @@ internal fun PlanEditorSheet(
                                 "${plan.windowPlayedDays.coerceIn(0, 99)} / $everyDaysValue 天"
                             }
                         )
+                        if (canResetCurrentWindow) {
+                            PlanCardDivider()
+                            PlanResetWindowRow(
+                                subtitle = "保留起始集数，从第 1 天重新计次",
+                                onClick = { showResetWindowConfirm = true }
+                            )
+                        }
                     }
                     if (advance == WindowAdvance.BY_ROUNDS) {
                         val currentRoundsInt = clampStepNumber(targetRounds, 3, 1, 99)
-                        val doneRoundDisplay = (roundsRuntime?.currentRound ?: 0)
-                            .coerceIn(0, (currentRoundsInt - 1).coerceAtLeast(0)) + 1
+                        val doneRoundDisplay = resolveDisplayedByRounds(
+                            plan = plan,
+                            roundsRuntime = roundsRuntime,
+                            targetRounds = currentRoundsInt,
+                            willReset = willResetWindowDays
+                        )
                         PlanCardDivider()
                         PlanStepperRow(
                             title = "每组遍数",
@@ -848,6 +1004,22 @@ internal fun PlanEditorSheet(
                             fallback = 3,
                             onValueChange = { targetRounds = it }
                         )
+                        if (willResetWindowDays) {
+                            Text(
+                                text = "保存后将从第 1 遍重新计次",
+                                modifier = Modifier.padding(start = 15.dp, end = 15.dp, bottom = 8.dp),
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                                color = extended.ink3,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        } else if (canResetCurrentWindow) {
+                            PlanCardDivider()
+                            PlanResetWindowRow(
+                                subtitle = "保留起始集数，从第 1 遍重头播放",
+                                onClick = { showResetWindowConfirm = true }
+                            )
+                        }
                     }
                     PlanCardDivider()
                     PlanFoldRow(
@@ -1107,6 +1279,21 @@ internal fun PlanEditorSheet(
         }
     }
 
+    if (showResetWindowConfirm) {
+        HearthConfirmDialog(
+            title = "重置本窗进度？",
+            message = "将清零当前窗口的已播遍数、已播天数与曲目断点，起始集数保持不变。",
+            confirmLabel = "重置",
+            dismissLabel = "取消",
+            isDestructive = true,
+            onConfirm = {
+                showResetWindowConfirm = false
+                onResetSlidingProgress(advance)
+            },
+            onDismiss = { showResetWindowConfirm = false }
+        )
+    }
+
     if (showTrackPicker) {
         TrackPickerSheet(
             tracks = tracks,
@@ -1310,6 +1497,49 @@ private fun PlanSwitchRow(
             )
         }
         HearthSwitch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+/** 滑窗当前窗口进度轻量重置行（左说明 + 右侧轻量次按钮） */
+@Composable
+private fun PlanResetWindowRow(
+    subtitle: String,
+    onClick: () -> Unit
+) {
+    val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .padding(horizontal = 15.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = "当前窗口进度",
+                fontSize = 14.sp,
+                lineHeight = 19.sp,
+                fontWeight = FontWeight.Medium,
+                color = colors.onSurface
+            )
+            Text(
+                text = subtitle,
+                modifier = Modifier.padding(top = 2.dp),
+                fontSize = 12.sp,
+                lineHeight = 16.sp,
+                color = extended.ink3
+            )
+        }
+        HearthChip(
+            text = "重置本窗进度",
+            tone = HearthChipTone.SurfaceVariant,
+            height = 30.dp,
+            horizontalPadding = 11.dp,
+            fontSize = 12f,
+            onClick = onClick
+        )
     }
 }
 

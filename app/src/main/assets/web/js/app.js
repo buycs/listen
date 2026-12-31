@@ -4622,6 +4622,7 @@ function xuntingApp() {
       const slidingResumeEnabled = rawMode === 'SLIDING_WINDOW'
         ? this.isSlidingResumeEnabled(p)
         : true;
+      const runtimeMatches = this.slidingRuntimeMatchesWindow(p);
       this.planEditPlanId = Number(p.id);
       this.planEditStepId = Number(stepId) || 0;
       this.planEditDraft = {
@@ -4635,6 +4636,8 @@ function xuntingApp() {
         selectedCount: Array.isArray(p.trackIds) ? p.trackIds.length : 0,
         playMode: rawMode,
         uiMode: uiMode,
+        originalUiMode: uiMode,
+        draftByMode: {},
         resumeEnabled: resumeEnabled,
         slidingResumeEnabled: slidingResumeEnabled,
         windowSize: Math.max(1, Number(p.windowSize) || 3),
@@ -4648,8 +4651,8 @@ function xuntingApp() {
         originalWindowAdvance: savedAdvance,
         advanceEveryNDays: Math.min(99, Math.max(1, Number(p.advanceEveryNDays) || 1)),
         targetRounds: savedAdvance === 'BY_ROUNDS' ? savedTargetRounds : (savedTargetRounds > 1 ? savedTargetRounds : 3),
-        currentRound: this.slidingRuntimeMatchesWindow(p) ? (Number(p.currentRound) || 0) : 0,
-        trackIndexInWindow: this.slidingRuntimeMatchesWindow(p) ? (Number(p.trackIndexInWindow) || 0) : 0,
+        currentRound: runtimeMatches ? (Number(p.currentRound) || 0) : 0,
+        trackIndexInWindow: runtimeMatches ? (Number(p.trackIndexInWindow) || 0) : 0,
         windowCursorIndex: p.windowCursorIndex == null ? null : Number(p.windowCursorIndex),
         resumeRewindSec: savedRewindSec,
         rawModeParamsJson: p.modeParamsJson || '',
@@ -4678,11 +4681,74 @@ function xuntingApp() {
       this.planEditOpen = true;
     },
 
+    _snapshotPlanModeDraft(d) {
+      return {
+        resumeEnabled: !!d.resumeEnabled,
+        slidingResumeEnabled: d.slidingResumeEnabled !== false,
+        windowSize: d.windowSize,
+        stepSize: d.stepSize,
+        cursorInput: d.cursorInput,
+        dayInput: d.dayInput,
+        windowAdvance: d.windowAdvance,
+        advanceEveryNDays: d.advanceEveryNDays,
+        targetRounds: d.targetRounds,
+        resumeRewindSec: d.resumeRewindSec,
+        oldTrackRepeat: d.oldTrackRepeat,
+        newTrackRepeat: d.newTrackRepeat,
+        ebDailyNewInput: d.ebDailyNewInput,
+        ebIntervalsInput: d.ebIntervalsInput,
+        ebReviewRepeatInput: d.ebReviewRepeatInput,
+        ebNewRepeatInput: d.ebNewRepeatInput
+      };
+    },
+
+    _cleanPlanModeDraft(uiMode) {
+      return {
+        resumeEnabled: uiMode === 'SEQUENTIAL',
+        slidingResumeEnabled: true,
+        windowSize: 3,
+        stepSize: 1,
+        cursorInput: 1,
+        dayInput: 1,
+        windowAdvance: 'DAILY',
+        advanceEveryNDays: 1,
+        targetRounds: 3,
+        resumeRewindSec: 3,
+        oldTrackRepeat: 1,
+        newTrackRepeat: 1,
+        ebDailyNewInput: 1,
+        ebIntervalsInput: '1, 2, 4, 7, 15',
+        ebReviewRepeatInput: 1,
+        ebNewRepeatInput: 1
+      };
+    },
+
     selectPlanEditorMode(uiMode) {
-      if (!this.planEditDraft) return;
-      this.planEditDraft.uiMode = uiMode;
-      this.planEditDraft.playMode = uiMode === 'SEQUENTIAL'
-        ? (this.planEditDraft.resumeEnabled ? 'SEQ_RESUME' : 'ALL')
+      const d = this.planEditDraft;
+      if (!d || d.uiMode === uiMode) return;
+      if (!d.draftByMode || typeof d.draftByMode !== 'object') d.draftByMode = {};
+      // 仅在弹窗内存暂存当前大模式草稿，绝不提前写库；切回原模式时完整还原
+      d.draftByMode[d.uiMode] = this._snapshotPlanModeDraft(d);
+      const next = d.draftByMode[uiMode] || this._cleanPlanModeDraft(uiMode);
+      d.resumeEnabled = next.resumeEnabled;
+      d.slidingResumeEnabled = next.slidingResumeEnabled;
+      d.windowSize = next.windowSize;
+      d.stepSize = next.stepSize;
+      d.cursorInput = next.cursorInput;
+      d.dayInput = next.dayInput;
+      d.windowAdvance = next.windowAdvance;
+      d.advanceEveryNDays = next.advanceEveryNDays;
+      d.targetRounds = next.targetRounds;
+      d.resumeRewindSec = next.resumeRewindSec;
+      d.oldTrackRepeat = next.oldTrackRepeat;
+      d.newTrackRepeat = next.newTrackRepeat;
+      d.ebDailyNewInput = next.ebDailyNewInput;
+      d.ebIntervalsInput = next.ebIntervalsInput;
+      d.ebReviewRepeatInput = next.ebReviewRepeatInput;
+      d.ebNewRepeatInput = next.ebNewRepeatInput;
+      d.uiMode = uiMode;
+      d.playMode = uiMode === 'SEQUENTIAL'
+        ? (d.resumeEnabled ? 'SEQ_RESUME' : 'ALL')
         : uiMode;
       this.planSlidingAdvOpen = false;
       this.planEbAdvOpen = false;
@@ -4705,10 +4771,10 @@ function xuntingApp() {
       return total > 0 ? total : 9999;
     },
 
-    planEditorWindowWillResetDays() {
+    planEditorWillResetSliding() {
       const d = this.planEditDraft;
       if (!d || d.uiMode !== 'SLIDING_WINDOW') return false;
-      if (d.originalWindowAdvance !== 'DAILY' && d.windowAdvance !== 'DAILY') return false;
+      if (d.originalUiMode && d.originalUiMode !== 'SLIDING_WINDOW') return true;
       const win = Math.min(99, Math.max(1, Number(d.windowSize) || 1));
       const step = Math.min(99, Math.max(1, Number(d.stepSize) || 1));
       const oldRep = Math.min(10, Math.max(1, Number(d.oldTrackRepeat) || 1));
@@ -4720,6 +4786,32 @@ function xuntingApp() {
         oldRep !== Number(d.originalOldTrackRepeat) ||
         newRep !== Number(d.originalNewTrackRepeat) ||
         cur !== Number(d.originalCursorInput);
+    },
+
+    planEditorWindowWillResetDays() {
+      const d = this.planEditDraft;
+      if (!d || d.uiMode !== 'SLIDING_WINDOW') return false;
+      if (d.originalWindowAdvance !== 'DAILY' && d.windowAdvance !== 'DAILY') return false;
+      return this.planEditorWillResetSliding();
+    },
+
+    planEditorRoundsSubtitle() {
+      const d = this.planEditDraft;
+      if (!d) return '';
+      const target = Math.max(1, Number(d.targetRounds) || 1);
+      if (this.planEditorWillResetSliding()) {
+        return '第 1/' + target + ' 遍 · 跨天不清零';
+      }
+      const cur = Math.min(target, (Number(d.currentRound) || 0) + 1);
+      return '第 ' + cur + '/' + target + ' 遍 · 跨天不清零';
+    },
+
+    planEditorCanResetWindow() {
+      const d = this.planEditDraft;
+      if (!d || d.uiMode !== 'SLIDING_WINDOW') return false;
+      if (d.originalUiMode && d.originalUiMode !== 'SLIDING_WINDOW') return false;
+      return d.windowAdvance === d.originalWindowAdvance &&
+        (d.windowAdvance === 'DAILY' || d.windowAdvance === 'BY_ROUNDS');
     },
 
     planEditorPlayedDaysText() {
@@ -4804,6 +4896,48 @@ function xuntingApp() {
       }
     },
 
+    async resetSlidingWindowProgressDraft() {
+      const d = this.planEditDraft;
+      if (!d) return;
+      const planId = Number(this.planEditPlanId || d.id);
+      if (!planId) return;
+      const adv = d.windowAdvance || d.originalWindowAdvance || 'DAILY';
+      this.openConfirmDialog({
+        title: '重置本窗进度',
+        message: '将清零当前窗口的已播遍数、已播天数与曲目断点，起始集数保持不变。',
+        confirmText: '重置',
+        danger: true,
+        onConfirm: async () => {
+          const baseRev = Number((this._scheduleVer && this._scheduleVer.rev) || 0);
+          await this.cmd('RESET_SLIDING_PROGRESS', { planId: planId });
+          if (this.lastCmdError) return;
+          // 立刻刷新当前打开的编辑弹窗与内存计划进度，无需关窗重开
+          if (this.planEditDraft && Number(this.planEditDraft.id) === planId) {
+            this.planEditDraft.currentRound = 0;
+            this.planEditDraft.trackIndexInWindow = 0;
+            this.planEditDraft.windowPlayedDays = 0;
+            this.planEditDraft.lastPlayedDate = '';
+            this.planEditDraft.windowCursorIndex = null;
+          }
+          if (this.scheduleState && Array.isArray(this.scheduleState.plans)) {
+            this.scheduleState.plans = this.scheduleState.plans.map((item) =>
+              Number(item.id) === planId
+                ? { ...item, currentRound: 0, trackIndexInWindow: 0, windowPlayedDays: 0, lastPlayedDate: null, positionMs: 0, windowCursorIndex: null }
+                : item
+            );
+          }
+          this._schedulePostWriteFallback(baseRev);
+          if (adv === 'BY_ROUNDS') {
+            this.toast('已重置本窗进度，将从第 1 遍重头播放');
+          } else if (adv === 'DAILY') {
+            this.toast('已重置本窗进度，将从第 1 天重头计次');
+          } else {
+            this.toast('已重置本窗进度');
+          }
+        }
+      });
+    },
+
     async savePlanEditor() {
       const d = this.planEditDraft;
       if (!d) return;
@@ -4842,10 +4976,13 @@ function xuntingApp() {
       } else {
         payload.targetType = 'FOLDER';
       }
+      const crossGroupModeChanged = d.originalUiMode && d.originalUiMode !== d.uiMode;
       if (effectivePlayMode === 'SLIDING_WINDOW') {
         const rawCur = Math.max(0, (Number(d.cursorInput) || 1) - 1);
         const maxCur = this.planEditorMaxCursor();
         payload.cursorIndex = maxCur < 9999 ? Math.min(maxCur - 1, rawCur) : rawCur;
+      } else if (crossGroupModeChanged) {
+        payload.cursorIndex = 0;
       }
       if (effectivePlayMode === 'SLIDING_WINDOW') {
         payload.windowSize = Math.min(99, Math.max(1, Number(d.windowSize) || 1));

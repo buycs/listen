@@ -205,11 +205,14 @@ class PlanBindingTest {
     }
 
     @Test
-    fun `changing play mode resets position but keeps stamp`() {
-        val old = plan()
-        val saved = PlanBinding.applyPlanEdit(old, old.copy(playMode = PlaybackMode.SEQ_RESUME))
+    fun `changing play mode across groups clears all old progress under tier 1`() {
+        val old = plan().copy(windowPlayedDays = 3, ebbinghausDayIndex = 2)
+        val saved = PlanBinding.applyPlanEdit(old, old.copy(playMode = PlaybackMode.SEQ_RESUME, cursorIndex = 0))
+        assertEquals(0, saved.cursorIndex)
         assertEquals(0L, saved.positionMs)
-        assertEquals("2026-12-10", saved.lastPlayedDate)
+        assertEquals(0, saved.windowPlayedDays)
+        assertEquals(0, saved.ebbinghausDayIndex)
+        assertNull(saved.lastPlayedDate)
     }
 
     @Test
