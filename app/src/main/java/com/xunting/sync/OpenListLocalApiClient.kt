@@ -297,7 +297,7 @@ class OpenListLocalApiClient(
                     lower.contains("connect timed out") ||
                     lower.contains("timeout") ||
                     lower.contains("network is unreachable") -> {
-                    "本地 OpenList 服务未就绪，请等待服务启动完成或点击「一键重启」后重试"
+                    "本地 OpenList 服务未就绪，请等待服务启动完成或点击「重启」后重试"
                 }
                 (lower.contains("cookie") && (
                     lower.contains("expired") || lower.contains("invalid") ||
@@ -603,7 +603,7 @@ class OpenListLocalApiClient(
 
     private fun ensureStorageReady(providerLabel: String, item: OpenListStorageItem): OpenListStorageItem {
         if (item.disabled) {
-            error("${providerLabel}挂载处于停用状态，请在高级网盘管理中启用或解绑后重试")
+            error("${providerLabel}挂载处于停用状态，请在「OpenList 与 WebDAV」中启用或解绑后重试")
         }
         val status = item.status.trim()
         if (status.isNotEmpty() && !status.equals("work", ignoreCase = true)) {

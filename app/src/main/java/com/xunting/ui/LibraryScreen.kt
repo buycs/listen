@@ -315,7 +315,7 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 HearthPillButton(
-                    text = "仍要直连试播",
+                    text = "仍要直连播放",
                     onClick = {
                         largeCloudPlayConfirm = null
                         viewModel.playCloudEntry(entry)
@@ -627,7 +627,7 @@ private fun LocalLibraryPage(
                 softWrap = false
             )
             Text(
-                text = "文件夹单击进入 · 音频点开操作",
+                text = "目录单击进入 · 音频点开操作",
                 fontSize = 11.5.sp,
                 color = extended.ink3,
                 maxLines = 1,
@@ -677,7 +677,7 @@ private fun LocalFolderRow(
     val extended = LocalHearthColors.current
     val subtitle = if (folder.isAlbum == 1) {
         buildString {
-            append("专辑 · 断点第 ${folder.lastTrackIndex + 1} 首")
+            append("专辑 · 断点第 ${folder.lastTrackIndex + 1} 集")
             if (folder.lastPositionMs > 0) append(" (${formatMs(folder.lastPositionMs)})")
             folder.defaultSpeed?.let { append(" · 默认 ${it}x") }
         }
@@ -796,7 +796,7 @@ private fun LocalTrackRow(
                         horizontalPadding = 5.dp
                     ) {
                         Text(
-                            text = "损坏",
+                            text = "疑似损坏",
                             fontSize = 10.5.sp,
                             lineHeight = 12.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -1063,7 +1063,7 @@ private fun NetdiskLibraryPage(
             softWrap = false
         )
         Text(
-            text = "文件夹单击进入 · 音频点开操作",
+            text = "目录单击进入 · 音频点开操作",
             fontSize = 11.5.sp,
             color = extended.ink3,
             maxLines = 1,
@@ -1714,7 +1714,7 @@ private fun LocalDeleteConfirmDialog(
         )
         if (preview.cachedTrackCount > 0) {
             Text(
-                text = "其中 ${preview.cachedTrackCount} 首为网盘缓存：仅清除本地缓存，保留曲目记录与进度。",
+                text = "其中 ${preview.cachedTrackCount} 集为网盘缓存：仅清除本地缓存，保留音频记录、播放进度与账本。",
                 style = MaterialTheme.typography.bodySmall,
                 color = colors.onSurfaceVariant
             )

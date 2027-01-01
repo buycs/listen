@@ -27,7 +27,7 @@ assert.ok(menuHtml.includes('>删除此时段</div>'), '时段菜单应恢复为
 assert.ok(!menuHtml.includes('<div class="r-t">编辑</div>'), '时段菜单不应简写为「编辑」');
 
 // 2. 版本、版权头、首条 [x-cloak]、禁词校验
-assert.ok(html.includes('js/app.js?v=245') && sw.includes("xunting-shell-v245") && js.includes("webShellVersion: 'v245'"), 'Web 版本应保持 v245');
+assert.ok(html.includes('js/app.js?v=246') && sw.includes("xunting-shell-v246") && js.includes("webShellVersion: 'v246'"), 'Web 版本应保持 v245');
 const cssNoLead = css.replace(/^\uFEFF/, '').replace(/^\s*(?:\/\*[\s\S]*?\*\/\s*)*/, '');
 assert.ok(cssNoLead.startsWith('[x-cloak] { display: none !important; }'), 'style.css 首条规则必须为 [x-cloak]');
 assert.ok(!html.includes('切歌') && !js.includes('切歌'), 'Web 文案/代码严禁出现「切歌」');

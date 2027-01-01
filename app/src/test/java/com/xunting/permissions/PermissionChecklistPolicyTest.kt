@@ -87,7 +87,8 @@ class PermissionChecklistPolicyTest {
         }
         val desc = item(PermissionChecklistPolicy.evaluate(snapshot(sdkInt = 33)), PermissionItemId.STORAGE).desc
         assertTrue(desc.contains("所有文件访问权限"))
-        assertTrue(desc.contains("MANAGE_EXTERNAL_STORAGE"))
+        assertTrue(desc.contains("所有文件访问权限"))
+        assertTrue(!desc.contains("MANAGE_EXTERNAL_STORAGE"))
     }
 
     @Test

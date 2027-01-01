@@ -1260,7 +1260,7 @@ internal fun LedgerMasteryRankCard(
             title = "听熟度排行",
             trailing = {
                 HearthSegmentedControl(
-                    options = listOf("按专辑", "按单曲"),
+                    options = listOf("按专辑", "按单集"),
                     selectedIndex = rankMode,
                     onSelect = onSelectRankMode,
                     modifier = Modifier.width(136.dp),
@@ -1273,7 +1273,7 @@ internal fun LedgerMasteryRankCard(
             if (rankMode == 0) {
                 if (albums.isEmpty()) {
                     Text(
-                        text = if (!activeRoleName.isNullOrBlank()) "「${activeRoleName}」暂无专辑听熟记录" else "暂无专辑/目录听熟数据",
+                        text = if (!activeRoleName.isNullOrBlank()) "「${activeRoleName}」暂无专辑听熟记录" else "暂无专辑听熟数据",
                         fontSize = 12.5.sp,
                         color = extended.ink3,
                         modifier = Modifier.padding(horizontal = 15.dp, vertical = 14.dp)
@@ -1342,7 +1342,7 @@ internal fun LedgerMasteryRankCard(
                 val visibleTracks = topTracks.take(8)
                 if (visibleTracks.isEmpty()) {
                     Text(
-                        text = if (!activeRoleName.isNullOrBlank()) "「${activeRoleName}」暂无单曲听熟记录" else "还没有单曲听熟数据",
+                        text = if (!activeRoleName.isNullOrBlank()) "「${activeRoleName}」暂无单集听熟记录" else "还没有单集听熟数据",
                         fontSize = 12.5.sp,
                         color = extended.ink3,
                         modifier = Modifier.padding(horizontal = 15.dp, vertical = 14.dp)

@@ -62,11 +62,11 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
     ): Long = db.withTransaction {
         val slotDao = db.scheduleSlotDao()
         val stepDao = db.scheduleStepDao()
-        val source = slotDao.getById(slotId) ?: error("时间槽不存在")
-        require(source.mode != targetMode) { "不能复制到当前模式" }
+        val source = slotDao.getById(slotId) ?: error("时段不存在")
+        require(source.mode != targetMode) { "不能复制到当前课表" }
         val existing = slotDao.find(targetMode, source.startTime)
         if (!ScheduleCopyPlanner.canOverwrite(existing, overwrite)) {
-            error("目标模式已有 ${source.startTime} 时段")
+            error("目标课表已有 ${source.startTime} 时段")
         }
         if (existing != null) stepDao.deleteBySlot(existing.id)
         val plan = ScheduleCopyPlanner.copySlot(
@@ -94,7 +94,7 @@ class ListeningPlanRepository(private val db: XuntingDatabase) {
      */
     suspend fun copyMode(sourceMode: ScheduleMode, targetMode: ScheduleMode): List<Long> =
         db.withTransaction {
-            require(sourceMode != targetMode) { "源模式与目标模式不能相同" }
+            require(sourceMode != targetMode) { "源课表与目标课表不能相同" }
             val slotDao = db.scheduleSlotDao()
             val stepDao = db.scheduleStepDao()
             slotDao.getByMode(targetMode).forEach { slot ->

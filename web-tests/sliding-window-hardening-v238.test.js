@@ -13,9 +13,9 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 三处版本同步递增至 v238 且镜像一致
-assert.ok(html.includes('css/style.css?v=245') && html.includes('js/app.js?v=245'), 'index.html 未递增至 v238');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v245';") && sw.includes('./js/app.js?v=245'), 'sw.js 未递增至 v238');
-assert.ok(js.includes("webShellVersion: 'v245'"), 'app.js webShellVersion 未递增至 v238');
+assert.ok(html.includes('css/style.css?v=246') && html.includes('js/app.js?v=246'), 'index.html 未递增至 v238');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v246';") && sw.includes('./js/app.js?v=246'), 'sw.js 未递增至 v238');
+assert.ok(js.includes("webShellVersion: 'v246'"), 'app.js webShellVersion 未递增至 v238');
 
 // 2. HTML 只读「本窗已播天数」、重新计天提示与上界禁用
 assert.ok(html.includes('本窗已播天数'), 'index.html 缺少只读本窗已播天数文案');
@@ -90,7 +90,7 @@ app.toast = () => {};
   assert.equal(cross.cursor, 7);
   const preview = app.planPreview(tailPlan);
   assert.ok(!preview.includes('跨日待推进'), `触底预览不应含跨日待推进: ${preview}`);
-  assert.ok(preview.includes('窗内第 2 首'), `触底预览应保留窗内第 2 首: ${preview}`);
+  assert.ok(preview.includes('窗内第 2 集'), `触底预览应保留窗内第 2 集: ${preview}`);
 
   // windowCursorIndex 失配时隐藏旧窗口残留的窗内下标与遍数；缺省 null 向后兼容
   const mismatched = {
@@ -119,7 +119,7 @@ app.toast = () => {};
   app.openPlanEditor(tailPlan, 0);
   assert.equal(app.planEditorMaxCursor(), 10);
   assert.equal(app.planEditorWindowWillResetDays(), false);
-  assert.equal(app.planEditorPlayedDaysText(), '本窗已播 1 / 1 天');
+  assert.equal(app.planEditorPlayedDaysText(), '1 / 1 天');
   app.selectPlanWindowAdvance('PER_TRIGGER');
   assert.equal(app.planEditorWindowWillResetDays(), true);
   app.selectPlanWindowAdvance('DAILY');

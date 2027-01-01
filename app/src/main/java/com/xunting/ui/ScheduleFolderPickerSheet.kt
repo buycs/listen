@@ -52,7 +52,7 @@ internal enum class AudioFolderSourceTab {
 }
 
 /** 统一目录选择弹层来源标签（与 Web 端目录选择弹层语义对齐） */
-internal fun audioFolderSourceTabLabels(): List<String> = listOf("本机目录", "网盘目录")
+internal fun audioFolderSourceTabLabels(): List<String> = listOf("本地目录", "网盘目录")
 
 /** 点击本地目录行的交互动作 */
 internal enum class LocalFolderRowTapAction {
@@ -264,7 +264,7 @@ internal fun AudioFolderPickerSheet(
 
             if (sourceTab == AudioFolderSourceTab.CLOUD) {
                 Text(
-                    text = "只同步目录与曲目信息，不下载音频；请进入具体专辑目录再选择。",
+                    text = "只同步目录与音频信息，不下载音频；请进入具体专辑目录再选择。",
                     fontSize = 12.sp,
                     lineHeight = 16.sp,
                     color = extended.ink3

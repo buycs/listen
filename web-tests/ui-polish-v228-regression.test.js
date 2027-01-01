@@ -24,9 +24,9 @@ const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 
 // 0. 版本号三处同步 v244
-assert.ok(html.includes('css/style.css?v=245') && html.includes('js/app.js?v=245'));
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v245'"));
-assert.ok(appSource.includes("webShellVersion: 'v245'"));
+assert.ok(html.includes('css/style.css?v=246') && html.includes('js/app.js?v=246'));
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v246'"));
+assert.ok(appSource.includes("webShellVersion: 'v246'"));
 
 // 1. 计划 Hero 音量胶囊补齐耳机图标与文字
 assert.ok(html.includes('<symbol id="i-headphones" viewBox="0 0 24 24">'), '缺少 #i-headphones SVG 图标');
@@ -117,7 +117,7 @@ assert.ok(html.includes('<header class="topbar" x-cloak>'), '.topbar 必须带 x
 assert.ok(html.includes('<h1 x-show="tab === \'schedules\' && planSeg !== \'lib\'" x-cloak>播放计划</h1>'), '播放计划顶栏 h1 必须带 x-cloak');
 assert.ok(html.includes('<h1 x-show="tab === \'library\'" x-cloak>资源库</h1>'), '资源库顶栏 h1 必须带 x-cloak');
 assert.ok(html.includes('<h1 x-show="tab === \'stats\'" x-cloak>熏听账本</h1>'), '熏听账本顶栏 h1 必须带 x-cloak');
-assert.ok(topbarMatch && !topbarMatch[0].includes('refreshStatsWithFeedback()') && !topbarMatch[0].includes('aria-label="刷新统计"'), '顶栏不应再保留统计圆底刷新按钮');
+assert.ok(topbarMatch && !topbarMatch[0].includes('refreshStatsWithFeedback()') && !topbarMatch[0].includes('aria-label="刷新账本"'), '顶栏不应再保留统计圆底刷新按钮');
 const statsTodayEyeMatch = html.match(/<div class="hero-eye stats-hero-eye">\s*<span class="ellipsis">今日有效熏听<\/span>([\s\S]*?)<\/div>/);
 assert.ok(statsTodayEyeMatch, '「今日有效熏听」行应使用 .hero-eye.stats-hero-eye 布局');
 assert.ok(statsTodayEyeMatch[1].includes('class="ibtn faint stats-refresh-btn"'), '账本刷新按钮应复用 .ibtn.faint 轻量图标样式');

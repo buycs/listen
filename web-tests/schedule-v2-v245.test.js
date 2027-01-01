@@ -22,12 +22,12 @@ const appJs = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 const transportJs = fs.readFileSync(path.join(webRoot, 'js/transport.js'), 'utf8');
 
 // 1. 版本号、版权头、页脚、禁词校验
-for (const asset of ['css/style.css?v=245', 'js/crypto.js?v=245', 'js/transport.js?v=245', 'js/qr-decoder.js?v=245', 'js/qr-encoder.js?v=245', 'js/app.js?v=245']) {
+for (const asset of ['css/style.css?v=246', 'js/crypto.js?v=246', 'js/transport.js?v=246', 'js/qr-decoder.js?v=246', 'js/qr-encoder.js?v=246', 'js/app.js?v=246']) {
   assert.ok(html.includes(asset), `index.html 缺少 ${asset}`);
   assert.ok(sw.includes('./' + asset), `sw.js 缺少 ./${asset}`);
 }
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v245';"), 'sw.js 缓存名应为 xunting-shell-v245');
-assert.ok(appJs.includes("webShellVersion: 'v245'"), 'app.js webShellVersion 应为 v245');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v246';"), 'sw.js 缓存名应为 xunting-shell-v246');
+assert.ok(appJs.includes("webShellVersion: 'v246'"), 'app.js webShellVersion 应为 v245');
 assert.ok(html.includes('<span>拾级远控 </span><span x-text="webShellVersion"></span><span> · AGPL-3.0</span>'), '页脚应保留 AGPL-3.0');
 assert.ok(html.includes('https://xtbox.top/sponsor'), '页脚应保留赞助链接');
 assert.ok(html.indexOf('<!DOCTYPE html>') < html.indexOf('SPDX-License-Identifier: AGPL-3.0-only'), 'index.html SPDX 头应位于 DOCTYPE 之后');

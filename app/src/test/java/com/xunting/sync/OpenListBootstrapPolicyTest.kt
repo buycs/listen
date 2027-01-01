@@ -254,7 +254,7 @@ class OpenListBootstrapPolicyTest {
         val err429 = OpenListApiException(429, "Too many unsuccessful sign-in attempts")
         assertTrue(OpenListBootstrapPolicy.isRateLimitError(err429))
         assertTrue(OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE.contains("HTTP 429"))
-        assertTrue(OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE.contains("一键重启"))
+        assertTrue(OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE.contains("「重启」"))
         assertEquals(
             OpenListBootstrapPolicy.RATE_LIMIT_MESSAGE,
             OpenListLocalApiClient.formatOpenListApiError(429, "Too many unsuccessful sign-in attempts", "登录")

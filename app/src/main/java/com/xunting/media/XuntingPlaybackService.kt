@@ -1707,7 +1707,7 @@ class XuntingPlaybackService : MediaSessionService() {
         }
         if (session == null || session.plan.units.isEmpty()) {
             clearWakeupTraceAndReleaseRelay("slot_empty_queue")
-            publishAlert(if (stepId != null) "该步骤暂无可播放曲目" else "该时间槽暂无可播放曲目")
+            publishAlert(if (stepId != null) "该步骤暂无可播放音频" else "该时段暂无可播放音频")
             return
         }
         activeSlotId = session.slotId
@@ -2334,7 +2334,7 @@ class XuntingPlaybackService : MediaSessionService() {
                             if (!canAttach) {
                                 Log.w(
                                     TAG,
-                                    "冷启动恢复丢弃跨日或曲目不匹配的艾宾浩斯待提交快照: step=${step.stepId} plan=${step.planId} savedAt=${snapshot.savedAt} today=$todayIso"
+                                    "冷启动恢复丢弃跨日或音频不匹配的艾宾浩斯待提交快照: step=${step.stepId} plan=${step.planId} savedAt=${snapshot.savedAt} today=$todayIso"
                                 )
                                 step.copy(pendingEbbinghausAdvance = null)
                             } else {
@@ -3582,7 +3582,7 @@ class XuntingPlaybackService : MediaSessionService() {
         if (consecutiveErrorCount >= MAX_CONSECUTIVE_ERRORS) {
             Log.e(TAG, "连续 $MAX_CONSECUTIVE_ERRORS 首音频解码失败，触发熔断停止！")
             pausePlayback(saveDailySnapshot = true)
-            publishAlert("连续 3 首音频解码失败（$reason），已自动熔断停止播放")
+            publishAlert("连续 3 集音频解码失败（$reason），已自动熔断停止播放")
             return
         }
         publishAlert(
@@ -4427,7 +4427,7 @@ class XuntingPlaybackService : MediaSessionService() {
                 nextSlot.slot.mode,
                 customModeName
             )
-            "下一场 $hhmm ${nextSlot.slot.label.ifBlank { "时间槽 ${nextSlot.slot.startTime}" }} · $modeText"
+            "下一场 $hhmm ${nextSlot.slot.label.ifBlank { "时段 ${nextSlot.slot.startTime}" }} · $modeText"
         } else {
             "暂无待播课表"
         }
@@ -5177,13 +5177,13 @@ class XuntingPlaybackService : MediaSessionService() {
             .setCategory(NotificationCompat.CATEGORY_TRANSPORT)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             // 精简保留 3 个标准媒体按钮：0 上一首 | 1 播放/暂停 | 2 下一首
-            .addAction(R.drawable.ic_notif_prev, "上一首", prevPi)
+            .addAction(R.drawable.ic_notif_prev, "上一集", prevPi)
             .addAction(
                 if (isPlaying) R.drawable.ic_notif_pause else R.drawable.ic_notif_play,
                 if (isPlaying) "暂停" else "播放",
                 playPausePi
             )
-            .addAction(R.drawable.ic_notif_next, "下一首", nextPi)
+            .addAction(R.drawable.ic_notif_next, "下一集", nextPi)
 
         mediaSession?.let { session ->
             builder.setStyle(

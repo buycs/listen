@@ -167,13 +167,13 @@ internal fun StepParamsSheet(
     }
     val stopValueLabel = when (stopType) {
         StepStopType.BY_ROUNDS -> "播放轮数"
-        StepStopType.BY_PER_TRACK -> "每首遍数"
-        StepStopType.BY_TOTAL_PLAYS -> "累计首数"
+        StepStopType.BY_PER_TRACK -> "每集遍数"
+        StepStopType.BY_TOTAL_PLAYS -> "累计集数"
         else -> "目标时长"
     }
     val stopValueUnit = when (stopType) {
         StepStopType.BY_ROUNDS -> "轮"
-        StepStopType.BY_PER_TRACK -> "遍/首"
+        StepStopType.BY_PER_TRACK -> "遍/集"
         StepStopType.BY_TOTAL_PLAYS -> "首"
         else -> "分钟"
     }
@@ -224,10 +224,10 @@ internal fun StepParamsSheet(
         )
     }
     val previewHint = when {
-        previewSource == null -> "正在加载曲目…"
+        previewSource == null -> "正在加载音频…"
         previewSource?.plan?.playMode == PlaybackMode.EBBINGHAUS &&
             previewSource?.ebbinghausTracks.isNullOrEmpty() -> "艾宾浩斯按当日复习队列生成，暂无可预览内容"
-        previewSource?.tracks?.isEmpty() == true -> "该目录暂无可播曲目"
+        previewSource?.tracks?.isEmpty() == true -> "该目录暂无可播音频"
         else -> null
     }
     val advancedSummary = remember(parsedSpeeds, gapMs) {
@@ -245,7 +245,7 @@ internal fun StepParamsSheet(
     }
 
     HearthBottomSheet(
-        title = "步骤播放方式",
+        title = if (step.id == 0L) "添加播放步骤" else "步骤播放方式",
         subtitle = "放什么 · 放多久 · 怎么放",
         onDismissRequest = onDismiss,
         sheetHeightFraction = 0.90f,
@@ -258,7 +258,7 @@ internal fun StepParamsSheet(
                 modifier = Modifier.weight(1f)
             )
             HearthPillButton(
-                text = "保存步骤",
+                text = if (step.id == 0L) "添加步骤" else "保存步骤",
                 onClick = { onSave(draftStep) },
                 variant = HearthButtonVariant.Primary,
                 height = 42.dp,
@@ -347,12 +347,12 @@ internal fun StepParamsSheet(
                 )
                 StepProtoChip(
                     selected = stopType == StepStopType.BY_PER_TRACK,
-                    label = "每首遍数",
+                    label = "每集遍数",
                     onClick = { stopType = StepStopType.BY_PER_TRACK }
                 )
                 StepProtoChip(
                     selected = stopType == StepStopType.BY_TOTAL_PLAYS,
-                    label = "累计首数",
+                    label = "累计集数",
                     onClick = { stopType = StepStopType.BY_TOTAL_PLAYS }
                 )
                 StepProtoChip(
@@ -419,7 +419,7 @@ internal fun StepParamsSheet(
                 )
                 if (preview != null) {
                     Text(
-                        text = "共 ${preview.totalCount} 首 · 约 ${((preview.totalWallMs + 59_999) / 60_000).coerceAtLeast(1)} 分钟",
+                        text = "共 ${preview.totalCount} 集 · 约 ${((preview.totalWallMs + 59_999) / 60_000).coerceAtLeast(1)} 分钟",
                         modifier = Modifier.weight(1f),
                         fontSize = 12.sp,
                         color = extended.ink3,

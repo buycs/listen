@@ -19,6 +19,8 @@ enum class HomeOnboardingStep {
 
 data class HomeOnboardingBannerSpec(
     val step: HomeOnboardingStep,
+    val stepLabel: String,
+    val body: String,
     val text: String,
     val actionLabel: String
 )
@@ -49,17 +51,23 @@ data class HomeOnboardingDecision(
 object HomeOnboardingGuidePolicy {
     private val STEP_PERMISSIONS = HomeOnboardingBannerSpec(
         step = HomeOnboardingStep.PERMISSIONS,
-        text = "上手 1/3 · 先去设置开启定时与后台权限",
+        stepLabel = "1/3",
+        body = "开启定时与后台权限",
+        text = "上手 1/3 · 开启定时与后台权限",
         actionLabel = "去设置"
     )
     private val STEP_RESOURCES = HomeOnboardingBannerSpec(
         step = HomeOnboardingStep.RESOURCES,
-        text = "上手 2/3 · 添加本地音频或绑定网盘资源",
+        stepLabel = "2/3",
+        body = "添加本地音频或绑定网盘",
+        text = "上手 2/3 · 添加本地音频或绑定网盘",
         actionLabel = "去添加"
     )
     private val STEP_SCHEDULE = HomeOnboardingBannerSpec(
         step = HomeOnboardingStep.SCHEDULE,
-        text = "上手 3/3 · 选个排课样板，建好第一条定时计划",
+        stepLabel = "3/3",
+        body = "建一条自动播放课表",
+        text = "上手 3/3 · 建一条自动播放课表",
         actionLabel = "去排课"
     )
 

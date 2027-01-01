@@ -84,7 +84,7 @@ internal fun planEditorSheetTitle(name: String): String {
 
 /** 4 种播放模式的一句话通俗说明（统一使用「时段」，严禁出现「时间槽」） */
 internal fun planEditorModeDescription(mode: String): String = when (mode) {
-    PlaybackMode.ALL, PlaybackMode.SEQ_RESUME -> "按曲目顺序播放；开启断点续播后跨时段共享进度"
+    PlaybackMode.ALL, PlaybackMode.SEQ_RESUME -> "按音频顺序播放；开启断点续播后跨时段共享进度"
     PlaybackMode.SLIDING_WINDOW -> "每天新旧交替往前推进；支持跨时段断点续播"
     PlaybackMode.SHUFFLE -> "每轮基于完整目录重新洗牌，跨轮防首尾重复"
     PlaybackMode.EBBINGHAUS -> "按实际学习日安排新学与复习，支持全部 5 种停止条件"
@@ -723,7 +723,7 @@ internal fun PlanEditorSheet(
                             PlanCardDivider()
                             PlanStepperRow(
                                 title = "结束序号",
-                                subtitle = "共 ${tracks.size} 首可选",
+                                subtitle = "共 ${tracks.size} 集可选",
                                 value = rangeEnd,
                                 min = 1,
                                 max = 9999,
@@ -751,7 +751,7 @@ internal fun PlanEditorSheet(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "已选 ${selectedIds.size} / 共 ${tracks.size} 首",
+                            text = "已选 ${selectedIds.size} / 共 ${tracks.size} 集",
                             fontSize = 13.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = colors.onSurface,
@@ -767,7 +767,7 @@ internal fun PlanEditorSheet(
                 }
                 else -> {
                     Text(
-                        text = "整个目录：共 ${tracks.size} 首",
+                        text = "整个目录：共 ${tracks.size} 集",
                         modifier = Modifier.padding(top = 6.dp, start = 2.dp),
                         fontSize = 12.sp,
                         lineHeight = 16.sp,
@@ -856,7 +856,7 @@ internal fun PlanEditorSheet(
                 PlanParamCard {
                     PlanStepperRow(
                         title = "窗口大小",
-                        subtitle = "每次循环的曲目数",
+                        subtitle = "每次循环的集数",
                         value = windowSize,
                         min = 1,
                         max = 99,
@@ -866,7 +866,7 @@ internal fun PlanEditorSheet(
                     PlanCardDivider()
                     PlanStepperRow(
                         title = "每次步进",
-                        subtitle = "每次推进的曲目数",
+                        subtitle = "每次推进的集数",
                         value = stepSize,
                         min = 1,
                         max = 99,
@@ -875,7 +875,7 @@ internal fun PlanEditorSheet(
                     )
                     if (windowPreview != null) {
                         Text(
-                            text = "本次窗口：旧曲 ${windowPreview.oldCount} 首、新曲 ${windowPreview.newCount} 首，共 ${windowPreview.totalPlays} 首",
+                            text = "本次窗口：旧集 ${windowPreview.oldCount} 集、新集 ${windowPreview.newCount} 集，共 ${windowPreview.totalPlays} 集",
                             modifier = Modifier.padding(start = 15.dp, end = 15.dp, bottom = 10.dp),
                             fontSize = 12.sp,
                             lineHeight = 16.sp,
@@ -1024,7 +1024,7 @@ internal fun PlanEditorSheet(
                     PlanCardDivider()
                     PlanFoldRow(
                         title = "高级重复设置",
-                        subtitle = "旧曲 $oldRepeatValue 遍 / 新曲 $newRepeatValue 遍",
+                        subtitle = "旧集 $oldRepeatValue 遍 / 新集 $newRepeatValue 遍",
                         expanded = showSlidingAdvanced,
                         onToggle = { showSlidingAdvanced = !showSlidingAdvanced }
                     )
@@ -1036,7 +1036,7 @@ internal fun PlanEditorSheet(
                         Column {
                             PlanCardDivider()
                             PlanStepperRow(
-                                title = "旧曲复习遍数",
+                                title = "旧集复习遍数",
                                 subtitle = "1~10 遍",
                                 value = oldTrackRepeat,
                                 min = 1,
@@ -1046,7 +1046,7 @@ internal fun PlanEditorSheet(
                             )
                             PlanCardDivider()
                             PlanStepperRow(
-                                title = "新曲重点遍数",
+                                title = "新集重点遍数",
                                 subtitle = "1~10 遍",
                                 value = newTrackRepeat,
                                 min = 1,
@@ -1269,7 +1269,7 @@ internal fun PlanEditorSheet(
                     onConfirm = { activeDetail = null }
                 ) {
                     Text(
-                        text = "系统按实际学习日连续推进（第 1 天、第 2 天……）。中途停听数日后恢复，不会跳过或丢失未完成的复习节点。每日自动组合待复习旧曲与新学曲目，可在高级参数中调整新学集数、重复遍数与复习间隔天数。",
+                        text = "系统按实际学习日连续推进（第 1 天、第 2 天……）。中途停听数日后恢复，不会跳过或丢失未完成的复习节点。每日自动组合待复习旧集与新学音频，可在高级参数中调整新学集数、重复遍数与复习间隔天数。",
                         fontSize = 14.sp,
                         lineHeight = 21.sp,
                         color = colors.onSurfaceVariant
@@ -1281,8 +1281,8 @@ internal fun PlanEditorSheet(
 
     if (showResetWindowConfirm) {
         HearthConfirmDialog(
-            title = "重置本窗进度？",
-            message = "将清零当前窗口的已播遍数、已播天数与曲目断点，起始集数保持不变。",
+            title = "重置本窗进度",
+            message = "将清零当前窗口的已播遍数、已播天数与音频断点，起始集数保持不变。",
             confirmLabel = "重置",
             dismissLabel = "取消",
             isDestructive = true,

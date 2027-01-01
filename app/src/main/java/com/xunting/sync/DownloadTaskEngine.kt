@@ -488,7 +488,7 @@ class DownloadTaskEngine(
         val root = rootDirProvider()
         val target = File(initial.localTargetPath)
         if (!isInsideRoot(target, root)) {
-            markFailed(initial, "目标路径不在曲库根目录内")
+            markFailed(initial, "目标路径不在本地资源根目录内")
             return
         }
         target.parentFile?.mkdirs()

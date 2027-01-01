@@ -60,7 +60,7 @@ internal fun HomeOnboardingGuideBanner(
                 .padding(horizontal = 7.dp, vertical = 3.dp)
         ) {
             Text(
-                text = onboardingStepLabel(banner.step),
+                text = banner.stepLabel,
                 fontSize = 11.sp,
                 lineHeight = 14.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -71,7 +71,7 @@ internal fun HomeOnboardingGuideBanner(
             )
         }
         Text(
-            text = onboardingStepBody(banner.step),
+            text = banner.body,
             modifier = Modifier.weight(1f),
             fontSize = 12.5.sp,
             lineHeight = 17.sp,
@@ -99,20 +99,4 @@ internal fun HomeOnboardingGuideBanner(
             )
         }
     }
-}
-
-/** 步骤胶囊文案（1/3 ~ 3/3） */
-private fun onboardingStepLabel(step: HomeOnboardingStep): String = when (step) {
-    HomeOnboardingStep.PERMISSIONS -> "1/3"
-    HomeOnboardingStep.RESOURCES -> "2/3"
-    HomeOnboardingStep.SCHEDULE -> "3/3"
-    HomeOnboardingStep.NONE -> ""
-}
-
-/** 单行正文（均不超过 10 字，已去掉与右侧按钮重复的动词） */
-private fun onboardingStepBody(step: HomeOnboardingStep): String = when (step) {
-    HomeOnboardingStep.PERMISSIONS -> "开启定时与后台权限"
-    HomeOnboardingStep.RESOURCES -> "挂载网盘或本地音频"
-    HomeOnboardingStep.SCHEDULE -> "建一条自动播放课表"
-    HomeOnboardingStep.NONE -> ""
 }

@@ -173,7 +173,7 @@ class ScheduleBulkServiceTest {
                     )
                 }.exceptionOrNull()
                 assertTrue(failure is IllegalArgumentException)
-                assertEquals("源模式与目标模式不能相同", failure?.message)
+                assertEquals("源课表与目标课表不能相同", failure?.message)
             }
         }
         assertEquals(before, store.snapshot())
@@ -617,7 +617,7 @@ class ScheduleBulkServiceTest {
             )
         }.exceptionOrNull()
         assertTrue(failure is IllegalArgumentException)
-        assertEquals("没有可复制的时间槽", failure?.message)
+        assertEquals("没有可复制的时段", failure?.message)
         assertEquals(before, emptyCopyStore.snapshot())
 
         // 空数组同样视为无槽可复制
@@ -631,7 +631,7 @@ class ScheduleBulkServiceTest {
             )
         }.exceptionOrNull()
         assertTrue(emptyIdsFailure is IllegalArgumentException)
-        assertEquals("没有可复制的时间槽", emptyIdsFailure?.message)
+        assertEquals("没有可复制的时段", emptyIdsFailure?.message)
         assertEquals(before, emptyCopyStore.snapshot())
 
         // 批量删除同样过滤跨模式 ID

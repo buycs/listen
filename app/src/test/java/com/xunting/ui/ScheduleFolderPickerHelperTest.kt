@@ -125,7 +125,7 @@ class ScheduleFolderPickerHelperTest {
     }
 
     @Test
-    fun `目录选择弹层来源标签统一为本机目录与网盘目录`() {
-        assertEquals(listOf("本机目录", "网盘目录"), audioFolderSourceTabLabels())
+    fun `目录选择弹层来源标签统一为本地目录与网盘目录`() {
+        assertEquals(listOf("本地目录", "网盘目录"), audioFolderSourceTabLabels())
     }
 }

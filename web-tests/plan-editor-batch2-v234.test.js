@@ -18,7 +18,7 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 版本锁定 v238
-assert.ok(html.includes('js/app.js?v=245') && sw.includes('xunting-shell-v245') && js.includes("webShellVersion: 'v245'"));
+assert.ok(html.includes('js/app.js?v=246') && sw.includes('xunting-shell-v246') && js.includes("webShellVersion: 'v246'"));
 
 // 2. 全局弹层位置与层级关系
 const slotMenuPos = html.indexOf('<!-- 时段更多操作弹层 -->');
@@ -83,7 +83,7 @@ assert.ok(planMenuHtml.includes('编辑计划设置') && planMenuHtml.includes('
   '计划库快捷菜单应包含编辑/换目录/删除 3 项');
 
 // 选曲弹层：确定按钮 + 轻圆角方框勾选
-const trackStart = html.indexOf('<!-- 点选曲目（三级子弹层） -->');
+const trackStart = html.indexOf('<!-- 点选音频（三级子弹层） -->');
 const trackEnd = html.indexOf('<!-- 共享计划详情轻浮层', trackStart);
 const trackHtml = html.slice(trackStart, trackEnd);
 assert.ok(trackHtml.includes('class="modal-sheet tall plan-track-picker-sheet"'), '选曲弹层应使用 .plan-track-picker-sheet');
@@ -238,7 +238,7 @@ app.loadScheduleState = async () => {};
   app.selectPlanEditorMode('SLIDING_WINDOW');
 
   // 已播天数改为只读状态：修改结构后提示重新计天，savePlanEditor 不再回传 windowPlayedDays
-  assert.equal(app.planEditorPlayedDaysText(), '本窗已播 1 / 3 天');
+  assert.equal(app.planEditorPlayedDaysText(), '1 / 3 天');
   assert.equal(app.planEditorWindowWillResetDays(), false);
   app.planEditDraft.windowSize = 5;
   assert.equal(app.planEditorWindowWillResetDays(), true);

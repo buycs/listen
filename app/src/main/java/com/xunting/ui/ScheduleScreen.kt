@@ -1836,7 +1836,7 @@ private fun SchedulePlanLibrarySubpage(
                             val stepLabel = if (totalTracks > 0) {
                                 "${plan.cursorIndex + 1}/${totalTracks}集"
                             } else {
-                                "${plan.cursorIndex + 1}集"
+                                "第 ${plan.cursorIndex + 1} 集"
                             }
                             Row(
                                 modifier = Modifier
@@ -1960,7 +1960,7 @@ private fun ScheduleDefaultVolumeSheet(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             HearthSegmentedControl(
-                options = listOf("外放音量", "耳机音量"),
+                options = listOf("外放默认音量", "耳机默认音量"),
                 selectedIndex = volTab,
                 onSelect = { volTab = it }
             )
@@ -2277,7 +2277,7 @@ private fun ScheduleConfirmDialogs(
     }
     resettingEbbinghausPlanId?.let { planId ->
         HearthConfirmDialog(
-            title = "重置学习进度？",
+            title = "重置学习进度",
             message = "将清零学习日、起始集数与断点，并清空该计划的艾宾浩斯复习历史。此操作不可撤销。",
             confirmLabel = "重置",
             dismissLabel = "取消",
@@ -2288,7 +2288,7 @@ private fun ScheduleConfirmDialogs(
     }
     pendingGlobalSourcePlanId?.let { planId ->
         HearthConfirmDialog(
-            title = "更换计划目录？",
+            title = "更换计划目录",
             message = "该计划可能被多个时段共用。更换目录将影响所有引用它的时段；若只想改当前步骤，请从该步骤进入计划设置。",
             confirmLabel = "影响全部并继续",
             dismissLabel = "取消",
@@ -3359,7 +3359,7 @@ private fun PlanPickerSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             HearthPillButton(
-                text = "新建音频计划",
+                text = "新建计划",
                 icon = HearthIcons.Plus,
                 onClick = onCreateNew,
                 variant = HearthButtonVariant.Tonal,
@@ -3375,7 +3375,7 @@ private fun PlanPickerSheet(
             )
             if (plans.isEmpty()) {
                 Text(
-                    text = "还没有共享计划，请先新建音频计划",
+                    text = "还没有共享计划，请先新建计划后再添加",
                     fontSize = 13.sp,
                     color = extended.ink3,
                     modifier = Modifier.padding(vertical = 12.dp)
@@ -3650,7 +3650,7 @@ internal fun planSummary(
                 val target = PlanModeParams.targetRounds(plan.modeParamsJson)
                 val cur = (if (runtimeMatchesWindow) roundsRuntime?.currentRound ?: 0 else 0)
                     .coerceIn(0, (target - 1).coerceAtLeast(0)) + 1
-                val winSuffix = if (slidingResumeEnabled && inWindowIdx > 0) " · 窗内第 ${inWindowIdx + 1} 首" else ""
+                val winSuffix = if (slidingResumeEnabled && inWindowIdx > 0) " · 窗内第 ${inWindowIdx + 1} 集" else ""
                 "起始第 ${plan.cursorIndex + 1} 集 · 第 $cur/$target 遍$winSuffix"
             } else {
                 val (previewStart, pending) = if (totalTracks > 0) {
@@ -3670,7 +3670,7 @@ internal fun planSummary(
                     val next = plan.cursorIndex + if (isPending) plan.stepSize.coerceAtLeast(1) else 0
                     next to isPending
                 }
-                val winSuffix = if (slidingResumeEnabled && !pending && inWindowIdx > 0) " · 窗内第 ${inWindowIdx + 1} 首" else ""
+                val winSuffix = if (slidingResumeEnabled && !pending && inWindowIdx > 0) " · 窗内第 ${inWindowIdx + 1} 集" else ""
                 "起始第 ${previewStart + 1} 集$winSuffix" + if (pending) " · 跨日待推进" else ""
             }
         }
@@ -3688,10 +3688,10 @@ internal fun planSummary(
     val stepPart = step?.let {
         when (it.stopType) {
             StepStopType.BY_ROUNDS -> "整体 ${it.repeatCount.coerceAtLeast(1)} 轮"
-            StepStopType.BY_PER_TRACK -> "每首 ${it.repeatCount.coerceAtLeast(1)} 遍"
-            StepStopType.BY_TOTAL_PLAYS -> "累计 ${it.repeatCount.coerceAtLeast(1)} 首"
-            StepStopType.BY_DURATION_HARD -> "到点即停 ${it.durationLimitMin.coerceAtLeast(1)} 分钟"
-            else -> "限 ${it.durationLimitMin.coerceAtLeast(1)} 分钟"
+            StepStopType.BY_PER_TRACK -> "每集 ${it.repeatCount.coerceAtLeast(1)} 遍"
+            StepStopType.BY_TOTAL_PLAYS -> "累计 ${it.repeatCount.coerceAtLeast(1)} 集"
+            StepStopType.BY_DURATION_HARD -> "到点即停（${it.durationLimitMin.coerceAtLeast(1)} 分钟）"
+            else -> "到点播完（${it.durationLimitMin.coerceAtLeast(1)} 分钟）"
         }
     } ?: ""
     return listOf(mode, progress, stepPart).filter { it.isNotBlank() }.joinToString(" · ")
@@ -3746,7 +3746,7 @@ internal fun planProgressText(
         val runtimeMatchesWindow = roundsRuntime != null &&
             (roundsRuntime.windowCursorIndex == null || roundsRuntime.windowCursorIndex == plan.cursorIndex)
         val inWindowIdx = if (slidingResumeEnabled && runtimeMatchesWindow) roundsRuntime?.trackIndexInWindow ?: 0 else 0
-        val winText = if (slidingResumeEnabled && inWindowIdx > 0) " · 窗内第 ${inWindowIdx + 1} 首" else ""
+        val winText = if (slidingResumeEnabled && inWindowIdx > 0) " · 窗内第 ${inWindowIdx + 1} 集" else ""
         val posText = if (slidingResumeEnabled && plan.positionMs > 0L) " · ${formatMs(plan.positionMs)}" else ""
         if (plan.windowAdvance == WindowAdvance.BY_ROUNDS) {
             val target = PlanModeParams.targetRounds(plan.modeParamsJson)

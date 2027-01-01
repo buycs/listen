@@ -132,7 +132,7 @@ internal fun RemoteSection(
                 if (pairingUrl != null) {
                     showQrSheet = true
                 } else if (settings.mqttMode == "private") {
-                    viewModel.showToast("请先在「高级设置」填写 WSS 地址")
+                    viewModel.showToast("请先在「远程高级设置」填写 WSS 地址")
                 } else {
                     viewModel.showToast("正在初始化配对信息，请稍候")
                 }
@@ -171,7 +171,7 @@ internal fun RemoteSection(
         SettingsListRow(
             icon = HearthIcons.Sliders,
             iconTone = SettingsBadgeTone.Neutral,
-            title = "高级设置",
+            title = "远程高级设置",
             desc = "设备 ID、4 位 PIN、节点池 / 私有 EMQX、重置密钥",
             onClick = onOpenAdvanced
         )
@@ -321,7 +321,7 @@ internal fun RemoteAdvancedSubPage(
 
         // 3. 公网遥控页网址（点行编辑，右侧复制网址图标）
         SettingsActionRow(
-            title = "公网遥控页网址",
+            title = "公网遥控页地址",
             desc = effectivePublicUrl,
             onClick = { editField = "publicUrl" }
         ) {
@@ -797,7 +797,7 @@ private fun RemoteFieldEditDialogs(
             onSave = { onSavePin(it.trim()) }
         )
         "publicUrl" -> SettingsEditDialog(
-            title = "公网遥控页网址",
+            title = "公网遥控页地址",
             initialValue = publicWebUrl,
             placeholder = AppBrandConfig.DEFAULT_PUBLIC_WEB_BASE_URL,
             hint = "留空使用默认地址",

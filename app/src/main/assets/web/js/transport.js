@@ -680,7 +680,7 @@
       if (!compact || !hash || !remoteBase) {
         return { ok: false, error: '当前连接信息不完整，请先重新配对后再分享' };
       }
-      const lineLabel = n.m === 'private' ? '自建线路' : '云端线路';
+      const lineLabel = n.m === 'private' ? '私有 EMQX' : '公共节点池';
       const shareKind = cleanLan ? 'remote_and_lan' : 'remote_only';
       return {
         ok: true,
@@ -960,7 +960,7 @@
         level: 'warn',
         state: 'connecting',
         label: '连接中',
-        detail: `正在连接播放机${nodeTip}…`,
+        detail: `正在连接播放端${nodeTip}…`,
         controlsDisabled: true
       };
     }
@@ -979,7 +979,7 @@
         const nodeTip = activeNodeLabel ? ` · ${activeNodeLabel}` : '';
         return { level: 'ok', state: 'online', label: '远程已连', detail: `远程控制已连接${nodeTip}`, controlsDisabled: false };
       }
-      return { level: 'offline', state: 'device_offline', label: '播放机离线', detail: '播放机当前离线', controlsDisabled: true };
+      return { level: 'offline', state: 'device_offline', label: '播放端离线', detail: '播放端当前离线', controlsDisabled: true };
     }
     return { level: 'offline', state: 'offline', label: '未连接', detail: '远程连接未建立', controlsDisabled: true };
   }
@@ -1620,7 +1620,7 @@
       client.removeAllListeners('error');
       client.removeAllListeners('close');
 
-      this.cb.onConnState('connected', winner.deviceOnline ? `已连接 ${label}` : `公网已连（${label}）· 家里设备离线`, label);
+      this.cb.onConnState('connected', winner.deviceOnline ? `已连接 ${label}` : `公网已连（${label}）· 播放端离线`, label);
       if (!winner.deviceOnline) {
         this.cb.onOnline({ online: false });
         // 全池探活未命中 online:true 时按 15s -> 30s -> 60s 退避重探，防止设备真关机时死循环风暴

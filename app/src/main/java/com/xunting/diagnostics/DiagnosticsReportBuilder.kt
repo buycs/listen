@@ -40,7 +40,7 @@ data class DiagnosticsReportInput(
  */
 object DiagnosticsReportBuilder {
     private const val DEFAULT_MAX_LOG_LINES = 80
-    const val SANITIZE_NOTICE = "已自动脱敏：不含密码、PIN、密钥、Wi-Fi 名称、IP 与真实曲名"
+    const val SANITIZE_NOTICE = "已自动脱敏：不含密码、PIN、密钥、Wi-Fi 名称、IP 与真实音频名"
 
     fun build(input: DiagnosticsReportInput, maxLogLines: Int = DEFAULT_MAX_LOG_LINES): String {
         val limit = maxLogLines.coerceAtLeast(0)

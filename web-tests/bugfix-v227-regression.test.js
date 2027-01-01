@@ -17,14 +17,14 @@ const sw = fs.readFileSync(path.join(webRoot, 'sw.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(webRoot, 'js/app.js'), 'utf8');
 
 // 1. 三处版本号同步为 v234
-assert.ok(html.includes('css/style.css?v=245'), 'index.html style.css 版本应为 v234');
-assert.ok(html.includes('js/crypto.js?v=245'), 'index.html crypto.js 版本应为 v234');
-assert.ok(html.includes('js/transport.js?v=245'), 'index.html transport.js 版本应为 v234');
-assert.ok(html.includes('js/qr-decoder.js?v=245'), 'index.html qr-decoder.js 版本应为 v234');
-assert.ok(html.includes('js/app.js?v=245'), 'index.html app.js 版本应为 v234');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v245';"), 'sw.js CACHE_NAME 应为 xunting-shell-v245');
-assert.ok(sw.includes('./js/app.js?v=245'), 'sw.js SHELL_ASSETS 应为 v234');
-assert.ok(appSource.includes("webShellVersion: 'v245'"), 'app.js webShellVersion 应为 v234');
+assert.ok(html.includes('css/style.css?v=246'), 'index.html style.css 版本应为 v234');
+assert.ok(html.includes('js/crypto.js?v=246'), 'index.html crypto.js 版本应为 v234');
+assert.ok(html.includes('js/transport.js?v=246'), 'index.html transport.js 版本应为 v234');
+assert.ok(html.includes('js/qr-decoder.js?v=246'), 'index.html qr-decoder.js 版本应为 v234');
+assert.ok(html.includes('js/app.js?v=246'), 'index.html app.js 版本应为 v234');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v246';"), 'sw.js CACHE_NAME 应为 xunting-shell-v246');
+assert.ok(sw.includes('./js/app.js?v=246'), 'sw.js SHELL_ASSETS 应为 v234');
+assert.ok(appSource.includes("webShellVersion: 'v246'"), 'app.js webShellVersion 应为 v234');
 
 // 2. Bug 2 HTML 结构与层级断言
 const cameraInputMatch = html.match(/<input[^>]*x-ref="qrCameraInput"[^>]*>/);
@@ -93,7 +93,7 @@ const sandbox = {
 };
 vm.runInNewContext(appSource, sandbox);
 const app = sandbox.xuntingApp();
-assert.equal(app.webShellVersion, 'v245');
+assert.equal(app.webShellVersion, 'v246');
 
 const calls = [];
 app.$refs = {

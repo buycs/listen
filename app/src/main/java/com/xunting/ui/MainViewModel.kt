@@ -1033,7 +1033,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _toastMessage.value = res.lastError
             } else {
                 runCatching { app.preferences.markSourceSplitLocalScanDone() }
-                _toastMessage.value = "扫描完成：${res.foldersFound} 个目录，${res.tracksFound} 首音频"
+                _toastMessage.value = "扫描完成：${res.foldersFound} 个目录，${res.tracksFound} 集音频"
                 app.notifyRemoteChannels(pushSchedules = true)
                 checkPendingRestoreAfterScan()
             }
@@ -1414,7 +1414,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _toastMessage.value = if (added > 0) {
                     "已加入缓存队列：${entry.name}"
                 } else {
-                    "该曲目已缓存或已在缓存队列"
+                    "该音频已缓存或已在缓存队列"
                 }
                 if (_netdiskLibrary.value.loaded) loadCloudDir(_netdiskLibrary.value.path)
             }.onFailure {
@@ -1477,7 +1477,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             val preview = app.localMediaDeletionRepository.previewTrack(track.id)
             if (preview == null) {
-                _toastMessage.value = "曲目不存在或已被删除"
+                _toastMessage.value = "音频不存在或已被删除"
                 return@launch
             }
             _deleteDialog.value = LocalDeleteDialogState(
@@ -1647,7 +1647,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> "未删除本地文件"
         }
         val details = buildList {
-            if (result.removedTrackRecords > 0) add("移除 ${result.removedTrackRecords} 条纯本地曲目")
+            if (result.removedTrackRecords > 0) add("移除 ${result.removedTrackRecords} 条纯本地音频记录")
             if (result.clearedCacheRecords > 0) add("清除 ${result.clearedCacheRecords} 条网盘缓存")
             if (result.removedFolderRecords > 0) add("清理 ${result.removedFolderRecords} 个空目录")
         }
@@ -1818,7 +1818,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val localWebState = app.localFallbackServer.state.value
         val currentSettings = app.preferences.getSettings()
         val envLabel = when (app.deviceEnvironmentDetector.snapshot.value.env) {
-            DeviceEnv.HOME_WIFI -> "在家 Wi-Fi"
+            DeviceEnv.HOME_WIFI -> "居家 Wi-Fi"
             DeviceEnv.OUTSIDE_WIFI -> "外出 Wi-Fi"
             DeviceEnv.CELLULAR -> "移动网络"
             DeviceEnv.WIFI_UNSET -> "Wi-Fi（未设居家）"
@@ -2392,7 +2392,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 raw.contains("Connection refused", ignoreCase = true) ||
                 raw.contains("timeout", ignoreCase = true) ||
                 raw.contains("Unable to resolve host", ignoreCase = true) -> {
-                "本地 OpenList 服务未就绪，请等待启动完成或点击「一键重启」后重试"
+                "本地 OpenList 服务未就绪，请等待启动完成或点击「重启」后重试"
             }
             else -> "${providerLabel}挂载已写入，但目录读取失败：${raw.take(120).ifBlank { "请稍后重试" }}"
         }
@@ -2606,14 +2606,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setLockScreenPlayerEnabled(enabled: Boolean) {        viewModelScope.launch(Dispatchers.IO) {
             app.preferences.setLockScreenPlayerEnabled(enabled)
-            _toastMessage.value = if (enabled) "已开启全屏锁屏播控页" else "已关闭全屏锁屏播控页"
+            _toastMessage.value = if (enabled) "已开启锁屏快捷播控页" else "已关闭锁屏快捷播控页"
         }
     }
 
     fun setBtSpeakerContinueOnDisconnect(enabled: Boolean) {
         viewModelScope.launch(Dispatchers.IO) {
             app.preferences.setBtSpeakerContinueOnDisconnect(enabled)
-            _toastMessage.value = if (enabled) "蓝牙音箱断开时将继续播放" else "蓝牙音箱断开时将暂停播放"
+            _toastMessage.value = if (enabled) "指定音箱断开时将继续播放" else "指定音箱断开时将暂停播放"
         }
     }
 
@@ -3186,7 +3186,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 refreshScheduleUi()
                 _toastMessage.value = "已复制${modeLabel(sourceMode)}到${modeLabel(targetMode)}"
             }.onFailure {
-                _toastMessage.value = it.message ?: "复制模式失败"
+                _toastMessage.value = it.message ?: "复制课表失败"
             }
         }
     }
@@ -3270,7 +3270,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 refreshScheduleUi()
             }.onFailure {
-                _toastMessage.value = it.message ?: "清空模式失败"
+                _toastMessage.value = it.message ?: "清空课表失败"
             }
         }
     }
@@ -3420,7 +3420,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             precachePlanAsync(plan.id)
             app.notifyRemoteChannels(pushSchedules = true)
             refreshScheduleUi()
-            _toastMessage.value = "计划参数已保存"
+            _toastMessage.value = "计划已保存"
         }
     }
 
@@ -3608,9 +3608,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { app.downloadManager.packScheduleOffline(slotId) }
                 .onSuccess { added ->
                     _toastMessage.value = if (added > 0) {
-                        "已将 $added 首曲目加入离线缓存队列"
+                        "已将 $added 集音频加入离线缓存队列"
                     } else {
-                        "该时段曲目均已离线就绪"
+                        "该时段音频均已离线就绪"
                     }
                 }
                 .onFailure {

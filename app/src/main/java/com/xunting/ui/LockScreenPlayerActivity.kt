@@ -461,7 +461,7 @@ private fun LockScreenPlayerContent(
                 ) {
                     Icon(
                         imageVector = Icons.Default.SkipPrevious,
-                        contentDescription = "上一首",
+                        contentDescription = "上一集",
                         tint = textPrimary,
                         modifier = Modifier.size(32.dp)
                     )
@@ -494,7 +494,7 @@ private fun LockScreenPlayerContent(
                 ) {
                     Icon(
                         imageVector = Icons.Default.SkipNext,
-                        contentDescription = "下一首",
+                        contentDescription = "下一集",
                         tint = textPrimary,
                         modifier = Modifier.size(32.dp)
                     )
@@ -509,13 +509,13 @@ private fun LockScreenPlayerContent(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 LockScreenTempPausePill(
-                    label = if (is5Active) "取消暂停" else "暂停 5 分钟",
+                    label = if (is5Active) "立即续播" else "暂停 5 分钟",
                     active = is5Active,
                     onClick = onPause5,
                     modifier = Modifier.weight(1f)
                 )
                 LockScreenTempPausePill(
-                    label = if (is10Active) "取消暂停" else "暂停 10 分钟",
+                    label = if (is10Active) "立即续播" else "暂停 10 分钟",
                     active = is10Active,
                     onClick = onPause10,
                     modifier = Modifier.weight(1f)

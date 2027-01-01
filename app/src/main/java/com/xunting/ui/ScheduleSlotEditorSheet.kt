@@ -128,7 +128,7 @@ internal fun AddOrEditSlotSheet(
         sheetHeightFraction = if (isEditing) 0.86f else null,
         footer = {
             HearthPillButton(
-                text = if (saving) "保存中…" else if (isEditing) "保存时段" else "添加",
+                text = if (saving) (if (isEditing) "保存中…" else "添加中…") else if (isEditing) "保存时段" else "添加",
                 enabled = !saving,
                 onClick = {
                     val orderedDays = selectedDays.sorted()
@@ -171,7 +171,7 @@ internal fun AddOrEditSlotSheet(
         ) {
             if (!isEditing && prefillTemplate != null) {
                 HearthNoticeBanner(
-                    text = "已套用样板 · 建议 ${prefillTemplate.timeRangeText}（${prefillTemplate.daysBadgeText}，保存后生效）",
+                    text = "已套用样板 · 建议 ${prefillTemplate.timeRangeText}（${prefillTemplate.daysBadgeText}，添加后生效）",
                     tone = HearthChipTone.AccentSoft,
                     icon = HearthIcons.Timer
                 )
@@ -404,7 +404,7 @@ private fun SlotWeekdayPickerSection(
                 )
                 if (selectedDays.isEmpty()) {
                     Text(
-                        text = "请至少选一天",
+                        text = "请至少选择一天",
                         fontSize = 11.sp,
                         lineHeight = 14.sp,
                         color = colors.error,

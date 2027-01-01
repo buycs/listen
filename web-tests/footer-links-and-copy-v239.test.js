@@ -16,15 +16,15 @@ const appJs = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const transportJs = fs.readFileSync(path.join(root, 'js/transport.js'), 'utf8');
 
 // 1. 版本号同步递增至 v245
-assert.ok(html.includes('css/style.css?v=245'), 'index.html style.css 应为 v244');
-assert.ok(html.includes('js/crypto.js?v=245'), 'index.html crypto.js 应为 v244');
-assert.ok(html.includes('js/transport.js?v=245'), 'index.html transport.js 应为 v244');
-assert.ok(html.includes('js/qr-decoder.js?v=245'), 'index.html qr-decoder.js 应为 v244');
-assert.ok(html.includes('js/qr-encoder.js?v=245'), 'index.html qr-encoder.js 应为 v244');
-assert.ok(html.includes('js/app.js?v=245'), 'index.html app.js 应为 v244');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v245';"), 'sw.js CACHE_NAME 应为 xunting-shell-v245');
-assert.ok(sw.includes('./js/transport.js?v=245') && sw.includes('./js/app.js?v=245'), 'sw.js SHELL_ASSETS 应为 v244');
-assert.ok(appJs.includes("webShellVersion: 'v245'"), 'app.js webShellVersion 应为 v244');
+assert.ok(html.includes('css/style.css?v=246'), 'index.html style.css 应为 v244');
+assert.ok(html.includes('js/crypto.js?v=246'), 'index.html crypto.js 应为 v244');
+assert.ok(html.includes('js/transport.js?v=246'), 'index.html transport.js 应为 v244');
+assert.ok(html.includes('js/qr-decoder.js?v=246'), 'index.html qr-decoder.js 应为 v244');
+assert.ok(html.includes('js/qr-encoder.js?v=246'), 'index.html qr-encoder.js 应为 v244');
+assert.ok(html.includes('js/app.js?v=246'), 'index.html app.js 应为 v244');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v246';"), 'sw.js CACHE_NAME 应为 xunting-shell-v246');
+assert.ok(sw.includes('./js/transport.js?v=246') && sw.includes('./js/app.js?v=246'), 'sw.js SHELL_ASSETS 应为 v244');
+assert.ok(appJs.includes("webShellVersion: 'v246'"), 'app.js webShellVersion 应为 v244');
 
 // 2. transport.js 超时提示文案
 assert.ok(transportJs.includes('设备响应超时，请确认播放端在线'), 'transport.js 应提示播放端在线');
@@ -45,7 +45,7 @@ assert.ok(
   html.includes('<span>拾级远控 </span><span x-text="webShellVersion"></span><span> · AGPL-3.0</span>'),
   '页脚应显示 AGPL-3.0 标识'
 );
-assert.ok(html.includes('>项目主页</a>'), '页脚链接文案应为「项目主页」');
+assert.ok(html.includes('>开源仓库</a>'), '页脚链接文案应为「开源仓库」');
 assert.ok(!html.includes('播放端开源仓库'), '页脚不应再使用「播放端开源仓库」旧文案');
 
 const firstPartyFiles = [

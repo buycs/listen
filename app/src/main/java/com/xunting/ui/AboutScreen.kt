@@ -167,7 +167,7 @@ internal fun AboutSection(viewModel: MainViewModel) {
 
     SettingsGroupCard {
         AboutMenuRow(
-            title = "使用指南",
+            title = "使用文档",
             desc = "快速上手、排课挂载与防断播说明",
             onClick = { openExternal(AboutPagePolicy.USER_GUIDE_URL) }
         )
@@ -630,7 +630,7 @@ private fun AboutFeedbackSheet(
                 }
             )
             AboutFeedbackCard(
-                title = "GitHub Issues",
+                title = "问题反馈",
                 desc = "面向技术用户的公开问题与建议入口",
                 onClick = { openExternal(AppBrandConfig.PROJECT_ISSUES_URL) }
             )

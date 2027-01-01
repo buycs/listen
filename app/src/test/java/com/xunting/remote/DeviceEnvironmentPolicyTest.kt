@@ -29,7 +29,7 @@ class DeviceEnvironmentPolicyTest {
             home = home
         )
         assertEquals(DeviceEnv.HOME_WIFI, snapshot.env)
-        assertEquals("居家Wi-Fi", snapshot.label)
+        assertEquals("居家 Wi-Fi", snapshot.label)
         assertEquals("MyHomeWiFi", snapshot.currentWifiSsid)
         assertTrue(snapshot.isHomeNetworkConfigured)
     }
@@ -46,7 +46,7 @@ class DeviceEnvironmentPolicyTest {
             home = home.copy(ssid = "")
         )
         assertEquals(DeviceEnv.HOME_WIFI, snapshot.env)
-        assertEquals("居家Wi-Fi", snapshot.label)
+        assertEquals("居家 Wi-Fi", snapshot.label)
     }
 
     @Test
@@ -63,7 +63,7 @@ class DeviceEnvironmentPolicyTest {
             home = home
         )
         assertEquals(DeviceEnv.HOME_WIFI, snapshot.env)
-        assertEquals("居家Wi-Fi", snapshot.label)
+        assertEquals("居家 Wi-Fi", snapshot.label)
         assertEquals("", snapshot.currentWifiSsid)
         assertEquals("192.168.124.x", snapshot.currentSubnet)
     }
@@ -82,7 +82,7 @@ class DeviceEnvironmentPolicyTest {
             home = home
         )
         assertEquals(DeviceEnv.OUTSIDE_WIFI, snapshot.env)
-        assertEquals("外部Wi-Fi", snapshot.label)
+        assertEquals("外出 Wi-Fi", snapshot.label)
         assertEquals("CoffeeShopWiFi", snapshot.currentWifiSsid)
         assertEquals("10.0.0.x", snapshot.currentSubnet)
         assertTrue(snapshot.isHomeNetworkConfigured)
@@ -116,7 +116,7 @@ class DeviceEnvironmentPolicyTest {
             home = HomeNetworkFingerprint()
         )
         assertEquals(DeviceEnv.WIFI_UNSET, snapshot.env)
-        assertEquals("Wi-Fi(未设家)", snapshot.label)
+        assertEquals("Wi-Fi（未设居家）", snapshot.label)
         assertFalse(snapshot.isHomeNetworkConfigured)
         assertEquals("AnyWiFi", snapshot.currentWifiSsid)
     }

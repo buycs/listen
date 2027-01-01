@@ -280,8 +280,8 @@ private fun openListPhaseLabel(phase: OpenListPhase): String = when (phase) {
     OpenListPhase.RUNNING -> "运行中"
     OpenListPhase.STARTING -> "启动中"
     OpenListPhase.MISSING_BINARY -> "未内置二进制"
-    OpenListPhase.ERROR -> "异常已停止"
-    OpenListPhase.STOPPED -> "已停止"
+    OpenListPhase.ERROR -> "服务异常"
+    OpenListPhase.STOPPED -> "未启动"
 }
 
 @Composable

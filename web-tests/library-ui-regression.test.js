@@ -88,7 +88,7 @@ assert.ok(html.includes('已达单次递归上限（最多 3 层 / 200 个文件
 assert.ok(js.includes('cloudEntryScanning') && js.includes('cancelCloudCacheScan') && js.includes('confirmCacheCloudDir'), '目录缓存扫描态/确认逻辑缺失');
 assert.ok(js.includes('downloadBadgeCount') && js.includes('downloadBadgeHasFailure'), '任务角标未实现');
 assert.ok(js.includes('syncDownloadPolling') && js.includes('setInterval') && js.includes('clearInterval'), '条件轮询未实现');
-assert.ok(html.includes('大文件直连播放提醒') && js.includes('isLargeOrVideoCloud') && html.includes('仍要直连试播'), '大文件直连提醒缺失');
+assert.ok(html.includes('大文件直连播放提醒') && js.includes('isLargeOrVideoCloud') && html.includes('仍要直连播放'), '大文件直连提醒缺失');
 assert.ok(html.includes('改为缓存'), '大文件提醒缺少改为缓存操作');
 assert.ok(css.includes('.ia button') && css.includes('height: 38px'), 'Hearth 展开大胶囊操作按钮样式缺失');
 assert.ok(css.includes('.badge-wrap') && css.includes('.badge-cnt'), '顶部任务角标样式缺失');
@@ -101,7 +101,7 @@ assert.ok(js.includes('_recordLibraryHistoryEntry') && js.includes("addEventList
 assert.ok(css.includes('.back-btn') && css.includes('.pathbar'), '返回上一级药丸与路径栏样式缺失');
 
 // 6. 版本号
-assert.ok(html.includes('?v=245') && sw.includes('xunting-shell-v245') && js.includes("webShellVersion: 'v245'"), 'Web 壳版本未升级至 v234');
+assert.ok(html.includes('?v=246') && sw.includes('xunting-shell-v246') && js.includes("webShellVersion: 'v246'"), 'Web 壳版本未升级至 v234');
 
 // 7. 设备本地新建目录 / 上传入口（收口至 Hearth + 写操作弹层）
 assert.ok(html.includes('libWriteSheetOpen = true'), '设备本地顶栏缺少 + 写操作入口');

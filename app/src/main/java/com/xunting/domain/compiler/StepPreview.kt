@@ -108,7 +108,7 @@ object StepPreviewCalculator {
                 }
                 notes += "满遍推进：当前第 ${currentRound + 1}/$targetRounds 遍"
             } else if (slidingResumeEnabled && !pendingCrossDay && (slidingRoundsRuntime?.trackIndexInWindow ?: 0) > 0) {
-                notes += "窗内第 ${(slidingRoundsRuntime?.trackIndexInWindow ?: 0) + 1} 首续播"
+                notes += "窗内第 ${(slidingRoundsRuntime?.trackIndexInWindow ?: 0) + 1} 集续播"
             }
         }
         if (plan.playMode == PlaybackMode.EBBINGHAUS) notes += "按今日复习队列"
@@ -134,7 +134,7 @@ object StepPreviewCalculator {
             notes += if (step.stopType == StepStopType.BY_DURATION_HARD) {
                 "到 $minutes 分钟立刻停止，列表不足会自动循环"
             } else {
-                "到 $minutes 分钟播完当前这首停止，列表不足会自动循环"
+                "到 $minutes 分钟播完当前本集停止，列表不足会自动循环"
             }
         }
 

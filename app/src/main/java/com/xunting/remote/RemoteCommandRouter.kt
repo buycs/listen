@@ -717,7 +717,7 @@ class RemoteCommandRouter(
                     val slotId = p?.long("slotId") ?: error("缺少 slotId")
                     val enabled = p?.bool("enabled") ?: true
                     withContext(Dispatchers.IO) {
-                        val slot = db.scheduleSlotDao().getById(slotId) ?: error("时间槽不存在")
+                        val slot = db.scheduleSlotDao().getById(slotId) ?: error("时段不存在")
                         db.scheduleSlotDao().update(slot.copy(enabled = enabled))
                         (context.applicationContext as XuntingApplication).slotScheduler.scheduleNext()
                     }
@@ -1245,7 +1245,7 @@ class RemoteCommandRouter(
                     val trackId = p?.long("trackId") ?: error("缺少 trackId")
                     val preview = withContext(Dispatchers.IO) {
                         localMediaDeletionRepository.previewTrack(trackId)
-                    } ?: error("曲目不存在或已被删除")
+                    } ?: error("音频不存在或已被删除")
                     json.encodeToJsonElement(preview)
                 }
                 "DELETE_LOCAL_TRACK" -> {

@@ -38,13 +38,13 @@ class LocalLanFileStore(
         if (!root.exists()) {
             val created = runCatching { root.mkdirs() }.getOrDefault(false)
             if (!created && !root.exists()) {
-                throw LocalLanApiException(500, "无法访问本地曲库根目录")
+                throw LocalLanApiException(500, "无法访问本地资源根目录")
             }
         }
         val canon = runCatching { root.canonicalFile }
-            .getOrElse { throw LocalLanApiException(500, "无法访问本地曲库根目录") }
+            .getOrElse { throw LocalLanApiException(500, "无法访问本地资源根目录") }
         if (!canon.exists() || !canon.isDirectory) {
-            throw LocalLanApiException(500, "本地曲库根目录不可用")
+            throw LocalLanApiException(500, "本地资源根目录不可用")
         }
         return canon
     }
@@ -57,10 +57,10 @@ class LocalLanFileStore(
         val rootPath = root.path.trimEnd(File.separatorChar)
         if (canon.path == rootPath) {
             if (allowRoot) return canon
-            throw LocalLanApiException(400, "路径越界：${label}必须严格位于本地曲库根目录内")
+            throw LocalLanApiException(400, "路径越界：${label}必须严格位于本地资源根目录内")
         }
         if (!canon.path.startsWith(rootPrefix(root))) {
-            throw LocalLanApiException(400, "路径越界：${label}必须严格位于本地曲库根目录内")
+            throw LocalLanApiException(400, "路径越界：${label}必须严格位于本地资源根目录内")
         }
         return canon
     }

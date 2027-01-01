@@ -13,9 +13,9 @@ const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 
 // 1. 版本号保持 v234
-assert.ok(html.includes('css/style.css?v=245') && html.includes('js/app.js?v=245'), 'index.html 版本号应保持 v234');
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v245'"), 'sw.js 版本号应保持 v234');
-assert.ok(js.includes("webShellVersion: 'v245'"), 'app.js 版本号应保持 v234');
+assert.ok(html.includes('css/style.css?v=246') && html.includes('js/app.js?v=246'), 'index.html 版本号应保持 v234');
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v246'"), 'sw.js 版本号应保持 v234');
+assert.ok(js.includes("webShellVersion: 'v246'"), 'app.js 版本号应保持 v234');
 
 // 2. HTML 与 CSS 契约
 assert.ok(html.includes('class="row health-row" :class="healthOpen ? \'is-open\' : \'\'"'), '体检卡头部应绑定展开态紧凑 class');
@@ -106,7 +106,7 @@ assert.equal(app.healthHasBatteryTemp(), true);
 assert.equal(app.healthBatterySubText(), '已充满 · 26°C');
 assert.equal(app.healthBatteryPctStyle(), '');
 assert.equal(app.healthTempStyle(), '');
-assert.equal(app.healthSummaryLine(), '电量 100% · 26℃ · 已充满 · 剩 87.5GB · 网盘正常');
+assert.equal(app.healthSummaryLine(), '电量 100% · 26°C · 已充满 · 剩 87.5GB · 运行中');
 
 app.status.health = { batteryPct: 100, charging: true, batteryTempC: 28, freeStorageGb: 87.5, totalStorageGb: 128, openListAlive: true, expiredCloudProviders: [] };
 assert.equal(app.healthBatterySubText(), '已充满 · 28°C');
@@ -118,15 +118,15 @@ assert.equal(app.healthBatterySubText(), '充电中');
 
 app.status.health = { batteryPct: 85, charging: true, batteryTempC: 31.2, freeStorageGb: 12.4, openListAlive: true, expiredCloudProviders: [] };
 assert.equal(app.healthChargingLabel(), '充电中');
-assert.equal(app.healthSummaryLine(), '电量 85% · 31℃ · 充电中 · 剩 12.4GB · 网盘正常');
+assert.equal(app.healthSummaryLine(), '电量 85% · 31°C · 充电中 · 剩 12.4GB · 运行中');
 
 app.status.health = { batteryPct: 100, charging: false, batteryTempC: 25, freeStorageGb: 87.5, openListAlive: true, expiredCloudProviders: [] };
 assert.equal(app.healthChargingLabel(), '未充电');
-assert.equal(app.healthSummaryLine(), '电量 100% · 25℃ · 剩 87.5GB · 网盘正常');
+assert.equal(app.healthSummaryLine(), '电量 100% · 25°C · 剩 87.5GB · 运行中');
 
 app.status.health = { batteryPct: 50, charging: false, batteryTempC: 25, freeStorageGb: 87.5, openListAlive: false, expiredCloudProviders: [] };
 assert.equal(app.healthChargingLabel(), '未充电');
-assert.equal(app.healthSummaryLine(), '电量 50% · 25℃ · 剩 87.5GB · 网盘未启');
+assert.equal(app.healthSummaryLine(), '电量 50% · 25°C · 剩 87.5GB · 未启动');
 
 // 3.2 异常判定边界值与 5 级优先级
 // 正常边界：pct=0 不报低电量；pct=15 充电中不报低电量；pct=16 未充不报低电量；tempC=41.9 不报高温；freeStorageGb=0 / 1.0 不报紧张
@@ -175,7 +175,7 @@ assert.equal(app.healthStorageStyle(), 'color:var(--danger)');
 
 // 1. 网盘失效 > 存储紧张
 app.status.health = { batteryPct: 10, charging: false, batteryTempC: 45, freeStorageGb: 0.5, openListAlive: true, expiredCloudProviders: [{ provider: 'aliyun', label: '阿里云盘' }] };
-assert.equal(app.healthHeadline(), '网盘服务需留意');
+assert.equal(app.healthHeadline(), '网盘服务异常');
 assert.equal(app.healthHeadlineStyle(), 'color:var(--danger)');
 
 // 3.3 initSubMarquee 两阶段状态机验证

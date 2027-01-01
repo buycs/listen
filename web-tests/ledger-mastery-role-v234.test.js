@@ -18,10 +18,10 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 保持 v234 版本一致性
-assert.ok(html.includes('css/style.css?v=245'), 'index.html CSS 版本应保持 v234');
-assert.ok(html.includes('js/app.js?v=245'), 'index.html JS 版本应保持 v234');
-assert.ok(js.includes("webShellVersion: 'v245'"), 'app.js webShellVersion 应保持 v234');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v245';"), 'sw.js 缓存名应保持 xunting-shell-v245');
+assert.ok(html.includes('css/style.css?v=246'), 'index.html CSS 版本应保持 v234');
+assert.ok(html.includes('js/app.js?v=246'), 'index.html JS 版本应保持 v234');
+assert.ok(js.includes("webShellVersion: 'v246'"), 'app.js webShellVersion 应保持 v234');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v246';"), 'sw.js 缓存名应保持 xunting-shell-v246');
 
 // 2. HTML 模板绑定核验
 assert.ok(html.includes('x-text="statsAlbumsEmptyText()"'), '专辑空态应绑定 statsAlbumsEmptyText()');
@@ -136,8 +136,8 @@ const roles = [
   app.applyStats(allStatsResponse, 'ALL');
   assert.deepEqual(Array.from(app.statsAlbums().map((a) => a.folderId)), [10, 20]);
   assert.deepEqual(Array.from(app.statsTopTracks().map((t) => `${t.trackId}:${t.playCount}`)), ['1:3', '2:2', '3:1']);
-  assert.equal(app.statsAlbumsEmptyText(), '暂无专辑/目录听熟数据');
-  assert.equal(app.statsTopTracksEmptyText(), '还没有单曲听熟数据');
+  assert.equal(app.statsAlbumsEmptyText(), '暂无专辑听熟数据');
+  assert.equal(app.statsTopTracksEmptyText(), '还没有单集听熟数据');
 
   // 切到 r_1
   await app.selectStatsRoleFilter('r_1');
@@ -154,7 +154,7 @@ const roles = [
   assert.deepEqual(Array.from(app.statsAlbums()), []);
   assert.deepEqual(Array.from(app.statsTopTracks()), []);
   assert.equal(app.statsAlbumsEmptyText(), '「三宝」暂无专辑听熟记录');
-  assert.equal(app.statsTopTracksEmptyText(), '「三宝」暂无单曲听熟记录');
+  assert.equal(app.statsTopTracksEmptyText(), '「三宝」暂无单集听熟记录');
 
   // 未命中缓存且请求未返回时，不得残留上一角色的排行数据
   app.statsByRole = {};

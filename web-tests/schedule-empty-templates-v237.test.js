@@ -16,9 +16,9 @@ const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 
 // 1. 版本号同步 v245
-assert.ok(html.includes('css/style.css?v=245') && html.includes('js/app.js?v=245'));
-assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v245'"));
-assert.ok(js.includes("webShellVersion: 'v245'"));
+assert.ok(html.includes('css/style.css?v=246') && html.includes('js/app.js?v=246'));
+assert.ok(sw.includes("CACHE_NAME = 'xunting-shell-v246'"));
+assert.ok(js.includes("webShellVersion: 'v246'"));
 
 // 2. HTML 与 CSS 契约
 assert.ok(html.includes('x-show="showEmptyScheduleTemplates()"'), '排期页应挂载整表空态样板区块');

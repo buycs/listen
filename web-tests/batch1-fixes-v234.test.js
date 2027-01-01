@@ -125,7 +125,7 @@ app.toast = () => {};
   assert.equal(app.formatStorageTotalGb(64.0), '64');
   assert.equal(app.formatStorageTotalGb(128.5), '128.5');
   const summary = app.healthSummaryLine();
-  assert.ok(summary.includes('31℃') && summary.includes('充电中'), '摘要应含 ℃ 与充电中');
+  assert.ok(summary.includes('31°C') && summary.includes('充电中'), '摘要应含 °C 与充电中');
 
   // 7. v245 已彻底下线旧星期角标与旧周映射写入
   assert.equal(typeof app.toggleWeekday, 'undefined', 'v245 不应再暴露 toggleWeekday');

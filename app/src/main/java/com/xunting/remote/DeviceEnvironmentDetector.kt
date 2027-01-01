@@ -20,10 +20,10 @@ import java.net.Inet4Address
  * 播放端所处网络环境（仅做只读状态检测，不影响任何播控参数）
  */
 enum class DeviceEnv(val label: String) {
-    HOME_WIFI("居家Wi-Fi"),
-    OUTSIDE_WIFI("外部Wi-Fi"),
+    HOME_WIFI("居家 Wi-Fi"),
+    OUTSIDE_WIFI("外出 Wi-Fi"),
     CELLULAR("移动网络"),
-    WIFI_UNSET("Wi-Fi(未设家)"),
+    WIFI_UNSET("Wi-Fi（未设居家）"),
     OFFLINE("未联网")
 }
 

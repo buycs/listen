@@ -99,7 +99,7 @@ internal fun PlaybackSecuritySection(
             desc = "超时渐弱停止并保存断点",
             value = "$softStopMin 分钟",
             infoTitle = "到点后最多续播",
-            infoBody = "到点时若本首剩余时长 ≤ 阈值则播完本首，超过则 2 秒渐弱停止并保存断点。",
+            infoBody = "到点时若本集剩余时长 ≤ 阈值则播完本集，超过则 2 秒渐弱停止并保存断点。",
             onShowInfo = onShowInfo,
             onClick = { showSoftStopSheet = true }
         )
@@ -113,7 +113,7 @@ internal fun PlaybackSecuritySection(
         )
         SettingsDivider(start = 15.dp)
         SettingsSwitchRow(
-            title = "音量自动平衡",
+            title = "响度均衡",
             desc = "拉平不同专辑音量差",
             checked = settings.loudnessNormEnabled,
             onCheckedChange = { viewModel.setLoudnessNorm(it) }

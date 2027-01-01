@@ -263,7 +263,7 @@ fun HomeScreen(
                 add(schedName)
             }
             if (pb.softStopPendingFinish) {
-                add("本首播完即停")
+                add("本集播完即停")
             }
         }.joinToString(" · ")
     }
@@ -987,7 +987,7 @@ private fun HomePlayerDeckSection(
                     .clickable(enabled = track != null, onClick = onToggleExpandTitle)
             ) {
                 Text(
-                    text = track?.title ?: "当前无播放曲目",
+                    text = track?.title ?: "当前无播放音频",
                     fontSize = 20.sp,
                     lineHeight = 27.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1165,7 +1165,7 @@ private fun HomePlayerDeckSection(
             if (sleepTimerActive) {
                 val remainMs = (pb.sleepTimerEndAtMs - nowMs).coerceAtLeast(0L)
                 HearthChip(
-                    text = if (pb.sleepTimerStopAfterTrack) "播完停" else formatMs(remainMs),
+                    text = if (pb.sleepTimerStopAfterTrack) "播完本集停" else formatMs(remainMs),
                     icon = HearthIcons.Timer,
                     tone = HearthChipTone.AccentSoft,
                     height = 30.dp,
@@ -1242,7 +1242,7 @@ private fun HomeTransportDeckRow(
         ) {
             Icon(
                 imageVector = HearthIcons.SkipPrev,
-                contentDescription = "上一首",
+                contentDescription = "上一集",
                 tint = colors.onSurface,
                 modifier = Modifier.size(28.dp)
             )
@@ -1323,7 +1323,7 @@ private fun HomeTransportDeckRow(
         ) {
             Icon(
                 imageVector = HearthIcons.SkipNext,
-                contentDescription = "下一首",
+                contentDescription = "下一集",
                 tint = colors.onSurface,
                 modifier = Modifier.size(28.dp)
             )
@@ -1337,7 +1337,7 @@ private fun HomeTransportDeckRow(
         ) {
             Icon(
                 imageVector = HearthIcons.Timer,
-                contentDescription = "定时关闭",
+                contentDescription = "定时停止",
                 tint = if (sleepTimerActive) colors.primary else colors.onSurfaceVariant,
                 modifier = Modifier.size(22.dp)
             )
@@ -1498,7 +1498,7 @@ private fun HomeVolumeDeckCard(
                     softWrap = false
                 )
                 HearthChip(
-                    text = "音量自动平衡 · ${if (loudnessNormEnabled) "开" else "关"}",
+                    text = "响度均衡 · ${if (loudnessNormEnabled) "开" else "关"}",
                     icon = HearthIcons.Wave,
                     tone = if (loudnessNormEnabled) {
                         HearthChipTone.AccentSoft
@@ -2397,7 +2397,7 @@ private fun SoundAndSpeedSheet(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             Text(
-                text = "播放倍速 (0.5x ~ 2.0x)",
+                text = "播放倍速（0.5x ～ 2.0x）",
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -2510,7 +2510,7 @@ private fun SoundAndSpeedSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "音量自动平衡",
+                            text = "响度均衡",
                             fontSize = 15.sp,
                             lineHeight = 20.sp,
                             fontWeight = FontWeight.Medium,
@@ -2608,7 +2608,7 @@ private fun PlaylistSheet(
 
     if (showClearConfirm) {
         HearthConfirmDialog(
-            title = "清空播放队列",
+            title = "清空播放列表",
             message = "清空当前待播队列？已保存的专辑与排课进度不会丢失。",
             confirmLabel = "清空",
             isDestructive = true,
@@ -2621,7 +2621,7 @@ private fun PlaylistSheet(
         )
     }
 
-    val queueSubtitle = "${scheduleName?.trim().takeUnless { it.isNullOrBlank() } ?: "当前队列"} · 共 ${queue.size} 首"
+    val queueSubtitle = "${scheduleName?.trim().takeUnless { it.isNullOrBlank() } ?: "当前队列"} · 共 ${queue.size} 集"
     HearthBottomSheet(
         title = "播放列表",
         subtitle = queueSubtitle,
@@ -2720,7 +2720,7 @@ private fun PlaylistRow(
             if (isCurrent) {
                 Icon(
                     imageVector = HearthIcons.AudioFile,
-                    contentDescription = "当前曲目",
+                    contentDescription = "当前音频",
                     tint = highlightFg,
                     modifier = Modifier.size(16.dp)
                 )
@@ -2813,7 +2813,7 @@ private fun SleepTimerSheet(
     } else null
 
     HearthBottomSheet(
-        title = "定时关闭",
+        title = "定时停止",
         subtitle = if (active) null else "到点后音量渐弱停止，保留断点与队列",
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -2864,7 +2864,7 @@ private fun SleepTimerSheet(
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = if (stopAfterTrack) "播完当前这首后停止" else "剩余倒计时",
+                            text = if (stopAfterTrack) "播完当前本集后停止" else "剩余倒计时",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = activeAccentText,
@@ -3026,7 +3026,7 @@ private fun SleepTimerSheet(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "播完当前这首再停",
+                            text = "播完当前本集再停",
                             fontSize = 14.5.sp,
                             fontWeight = FontWeight.Medium,
                             color = if (stopAfterTrack) activeAccentText else colors.onSurface,

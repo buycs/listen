@@ -138,7 +138,7 @@ object LocalLanFilePolicy {
 
     fun resolveSafe(root: File, segments: List<String>, allowRoot: Boolean): File {
         val rootCanon = runCatching { root.canonicalFile }
-            .getOrElse { throw LocalLanApiException(500, "无法访问本地曲库根目录") }
+            .getOrElse { throw LocalLanApiException(500, "无法访问本地资源根目录") }
         if (segments.isEmpty()) {
             if (!allowRoot) throw LocalLanApiException(400, "目标路径不能为空")
             return rootCanon
@@ -149,10 +149,10 @@ object LocalLanFilePolicy {
         val rootPath = rootCanon.path.trimEnd(File.separatorChar)
         if (canon.path == rootPath) {
             if (allowRoot) return canon
-            throw LocalLanApiException(400, "路径越界：目标必须严格位于本地曲库根目录内")
+            throw LocalLanApiException(400, "路径越界：目标必须严格位于本地资源根目录内")
         }
         if (!canon.path.startsWith(rootPath + File.separator)) {
-            throw LocalLanApiException(400, "路径越界：目标必须严格位于本地曲库根目录内")
+            throw LocalLanApiException(400, "路径越界：目标必须严格位于本地资源根目录内")
         }
         return canon
     }

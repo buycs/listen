@@ -98,7 +98,7 @@ fun LedgerScreen(
     var selectedDate by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedMonth by rememberSaveable { mutableStateOf<String?>(null) }
     var todayExpanded by rememberSaveable { mutableStateOf(false) }
-    var rankMode by rememberSaveable { mutableIntStateOf(0) } // 0=按专辑 1=按单曲
+    var rankMode by rememberSaveable { mutableIntStateOf(0) } // 0=按专辑 1=按单集
 
     var showGoalEditor by remember { mutableStateOf(false) }
     var editingRolesRecord by remember { mutableStateOf<PlayRecordDto?>(null) }
@@ -501,7 +501,7 @@ private fun LedgerTodaySection(
             )
             HearthRotatingRefreshButton(
                 refreshing = loading,
-                contentDescription = "刷新熏听账本",
+                contentDescription = "刷新账本",
                 onClick = onRefresh
             )
         }
@@ -592,7 +592,7 @@ private fun LedgerTodaySection(
             title = "今日收听流水",
             trailing = {
                 Text(
-                    text = if (allRecords.isNotEmpty()) "共 ${allRecords.size} 首" else "满 30 秒计入",
+                    text = if (allRecords.isNotEmpty()) "共 ${allRecords.size} 条" else "满 30 秒计入",
                     fontSize = 12.sp,
                     color = extended.ink3,
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
@@ -657,7 +657,7 @@ private fun LedgerTodayAlbumStrip(albums: List<TodayAlbumDto>) {
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${if (al.minutes > 0) "${al.minutes} 分钟" else "<1 分钟"} · ${al.playCount} 首",
+                            text = "${if (al.minutes > 0) "${al.minutes} 分钟" else "<1 分钟"} · ${al.playCount} 集",
                             fontSize = 11.5.sp,
                             lineHeight = 15.sp,
                             color = extended.ink3,

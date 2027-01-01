@@ -56,8 +56,6 @@ internal fun FamilyScheduleSection(
     var showRoleEditor by remember { mutableStateOf(false) }
     var editingRole by remember { mutableStateOf<ChildRole?>(null) }
     var pendingDeleteRole by remember { mutableStateOf<ChildRole?>(null) }
-    var customModeDraft by remember(settings.customModeName) { mutableStateOf(settings.customModeName) }
-    val previewCustomName = customModeDraft.trim().ifEmpty { "自定义" }
 
     SettingsGroupLabel(
         text = "孩子角色（≥2 个自动开启多孩）",
@@ -275,7 +273,7 @@ private fun HearthRoleEditorSheet(
             HearthTextField(
                 value = name,
                 onValueChange = { name = it.take(ChildRolePolicy.MAX_NAME_LENGTH) },
-                label = "昵称（最多 ${ChildRolePolicy.MAX_NAME_LENGTH} 字）",
+                label = "角色名称（最多 ${ChildRolePolicy.MAX_NAME_LENGTH} 字）",
                 placeholder = "例如：大宝、妹妹",
                 isError = name.isNotEmpty() && !nameValid,
                 supportingText = "${trimmedName.length}/${ChildRolePolicy.MAX_NAME_LENGTH}"

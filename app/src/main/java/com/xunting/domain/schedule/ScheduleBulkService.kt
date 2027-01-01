@@ -40,7 +40,7 @@ internal class ScheduleBulkService(private val store: ScheduleBulkStore) {
     }
 
     suspend fun copySlots(request: CopySlotsRequest): CopyResult {
-        require(request.sourceMode != request.targetMode) { "源模式与目标模式不能相同" }
+        require(request.sourceMode != request.targetMode) { "源课表与目标课表不能相同" }
 
         val sourceSlots = store.getSlotsByMode(request.sourceMode)
         val selectedSourceSlots = ScheduleDaysOfWeek.sortSlots(
@@ -52,7 +52,7 @@ internal class ScheduleBulkService(private val store: ScheduleBulkStore) {
             }
         )
 
-        require(selectedSourceSlots.isNotEmpty()) { "没有可复制的时间槽" }
+        require(selectedSourceSlots.isNotEmpty()) { "没有可复制的时段" }
 
         val bundles = selectedSourceSlots.map { slot ->
             IncomingSlotBundle(

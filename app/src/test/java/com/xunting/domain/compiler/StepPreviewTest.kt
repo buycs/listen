@@ -166,7 +166,7 @@ class StepPreviewTest {
         )!!
         assertFalse(preview.pendingCrossDay)
         assertEquals("曲目2", preview.items.first().title)
-        assertTrue(preview.note.orEmpty().contains("窗内第 3 首续播"))
+        assertTrue(preview.note.orEmpty().contains("窗内第 3 集续播"))
     }
 
     @Test

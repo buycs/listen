@@ -292,7 +292,7 @@ class SlidingWindowHardeningTest {
         val summary = planSummary(tailPlan, step = null, roundsRuntime = rt, totalTracks = 10, today = "2026-12-26")
         assertTrue("触底不应显示跨日待推进: $summary", !summary.contains("跨日待推进"))
         assertTrue("触底应保留起始第 8 集: $summary", summary.contains("起始第 8 集"))
-        assertTrue("触底应保留窗内第 2 首: $summary", summary.contains("窗内第 2 首"))
+        assertTrue("触底应保留窗内第 2 集: $summary", summary.contains("窗内第 2 集"))
 
         // 真正发生换窗预览时，positionMs 必须归零
         val normalPlan = slidingPlan(cursorIndex = 2, positionMs = 66_000L, windowSize = 3, stepSize = 2, lastPlayedDate = "2026-12-25")

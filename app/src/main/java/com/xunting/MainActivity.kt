@@ -59,9 +59,9 @@ class MainActivity : ComponentActivity() {
 
     private val viewModel: MainViewModel by viewModels()
 
-    // 前台音量键长按盲操：长按音量键 >= 600ms 触发回退 8 秒复读
+    // 前台音量键长按盲操：长按音量键 >= 600ms 触发回退 10 秒复读
     private val hardwareKeyHandler by lazy {
-        HardwareKeyHandler(onRewindRepeat8s = { viewModel.rewind8s() })
+        HardwareKeyHandler(onRewindRepeat8s = { viewModel.rewind10s() })
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -302,8 +302,8 @@ private fun XuntingMainApp(
                     append("检测到共享目录中的自动备份")
                     if (timeText.isNotBlank()) append("（$timeText）")
                     append("：\n")
-                    append("• 播放计划：${summary.planCount} 个，时间槽：${summary.slotCount} 个\n")
-                    append("• 曲目/目录进度：${summary.progressFolderCount} 个目录，${summary.progressTrackCount} 首曲目\n")
+                    append("• 播放计划：${summary.planCount} 个，时段：${summary.slotCount} 个\n")
+                    append("• 音频/目录进度：${summary.progressFolderCount} 个目录，${summary.progressTrackCount} 集音频\n")
                     append("• 熏听账本：${summary.playLogCount} 条（今日 ${summary.todayMinutes} 分钟）\n\n")
                     append("是否立即按路径与文件名还原全部进度、计划与账本？")
                 },

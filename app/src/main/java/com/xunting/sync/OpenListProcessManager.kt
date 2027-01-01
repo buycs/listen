@@ -452,7 +452,7 @@ class OpenListProcessManager(
                     OpenListProcessState(
                         phase = OpenListPhase.ERROR,
                         alive = false,
-                        message = "OpenList 异常退出达上限 ($MAX_CONSECUTIVE_RETRIES 次)，请点击一键重启",
+                        message = "OpenList 异常退出达上限 ($MAX_CONSECUTIVE_RETRIES 次)，请点击「重启」",
                         binaryFound = true,
                         retryCount = consecutiveFailures,
                         initialPasswordHint = cachedPasswordHint

@@ -69,7 +69,7 @@
                 android:layout_width="42dp"
                 android:layout_height="42dp"
                 android:background="@drawable/widget_btn_tonal_bg"
-                android:contentDescription="上一首"
+                android:contentDescription="上一集"
                 android:padding="9dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_widget_prev" />
@@ -103,7 +103,7 @@
                 android:layout_width="42dp"
                 android:layout_height="42dp"
                 android:background="@drawable/widget_btn_tonal_bg"
-                android:contentDescription="下一首"
+                android:contentDescription="下一集"
                 android:padding="9dp"
                 android:scaleType="fitCenter"
                 android:src="@drawable/ic_widget_next" />

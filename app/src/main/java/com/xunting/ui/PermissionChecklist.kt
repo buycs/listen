@@ -248,7 +248,7 @@ private fun PermissionChecklistRow(
             )
         } else {
             HearthPillButton(
-                text = "开启",
+                text = item.actionLabel,
                 onClick = onAction,
                 variant = HearthButtonVariant.Primary,
                 height = 34.dp,

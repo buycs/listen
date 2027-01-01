@@ -72,9 +72,9 @@ object PermissionChecklistPolicy {
             snapshot.hasLegacyStoragePermission
         }
         val storageDesc = if (sdk >= API_ANDROID_11) {
-            "读取本地音频与自动备份：所有文件访问权限（MANAGE_EXTERNAL_STORAGE）"
+            "读取本地音频与自动备份所需的所有文件访问权限"
         } else {
-            "读取本地音频与自动备份：存储权限（READ_EXTERNAL_STORAGE）"
+            "读取本地音频与自动备份所需的存储权限"
         }
         val notificationDesc = if (sdk >= API_ANDROID_13) {
             "Android 13+ 通知权限，前台播控常驻通知与提醒不被拦截"

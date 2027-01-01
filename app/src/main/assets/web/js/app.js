@@ -126,7 +126,7 @@ function xuntingApp() {
 
   return {
     // Web 壳版本号（与 sw.js 缓存名、index.html 资源查询串保持一致）
-    webShellVersion: 'v245',
+    webShellVersion: 'v246',
     theme: (() => {
       try {
         const saved = localStorage.getItem('xunting_theme_v1');
@@ -284,8 +284,8 @@ function xuntingApp() {
     stepEditDraft: { id: 0, slotId: 0, planId: 0, stopType: 'BY_DURATION', rounds: '1', perTrack: '1', totalPlays: '10', softMinutes: '20', hardMinutes: '20', maxDuration: '', followFolderSpeed: true, speed: 1, enabled: true, stepSpeedsText: '', gapMsText: '', roleIds: [], roleIdsTouched: false },
     stopTypeOptions: [
       { v: 'BY_ROUNDS', l: '整体轮数' },
-      { v: 'BY_PER_TRACK', l: '每首遍数' },
-      { v: 'BY_TOTAL_PLAYS', l: '累计首数' },
+      { v: 'BY_PER_TRACK', l: '每集遍数' },
+      { v: 'BY_TOTAL_PLAYS', l: '累计集数' },
       { v: 'BY_DURATION', l: '到点播完' },
       { v: 'BY_DURATION_HARD', l: '到点即停' }
     ],
@@ -1763,7 +1763,7 @@ function xuntingApp() {
       if (!this.isPaired() || !this.transport) return null;
       const ui = this.connUiState();
       if (ui.state === 'device_offline') {
-        return { code: 'DEVICE_OFFLINE', message: '播放机当前离线，唤醒后可操作' };
+        return { code: 'DEVICE_OFFLINE', message: '播放端当前离线，唤醒后可操作' };
       }
       if (ui.state === 'network_error') {
         return {
@@ -1772,7 +1772,7 @@ function xuntingApp() {
         };
       }
       if (ui.state === 'connecting') {
-        return { code: 'CONNECTING', message: '正在连接播放机，请稍候…' };
+        return { code: 'CONNECTING', message: '正在连接播放端，请稍候…' };
       }
       return null;
     },
@@ -1789,7 +1789,7 @@ function xuntingApp() {
       this.lastCmdError = null;
       if (!this.transport) {
         this.lastCmdError = new Error('尚未配对设备');
-        if (!silent) this.toast('请先点击顶部「配对状态」完成设备配对');
+        if (!silent) this.toast('请先点击顶部「连接与配对」完成设备配对');
         return null;
       }
       const isReadOnly = window.XuntingTransport &&
@@ -2079,7 +2079,7 @@ function xuntingApp() {
         .map((p) => String((p && (p.label || p.provider)) || '').trim())
         .filter(Boolean);
       const who = names.length ? names.join('、') : '网盘';
-      return who + '凭证失效，请在播放端 App 重新扫码登录';
+      return who + '登录已过期，请在播放端 App 重新扫码登录';
     },
 
     expiredCloudReasonText() {
@@ -2093,7 +2093,7 @@ function xuntingApp() {
     },
 
     cloudServiceLabel() {
-      if (this.hasExpiredCloudProvider()) return '凭证失效';
+      if (this.hasExpiredCloudProvider()) return '登录已过期';
       return this.status && this.status.health && this.status.health.openListAlive ? '运行中' : '未启动';
     },
 
@@ -2193,13 +2193,13 @@ function xuntingApp() {
           this.applyStatusSnapshot(snap);
           this.markSyncedNow();
           this._loadCurrentTabData(true);
-          if (!silent) this.toast('播放机已重新上线');
+          if (!silent) this.toast('播放端已重新上线');
           return true;
         }
-        if (!silent) this.toast('播放机仍未响应，请确认设备已开机联网');
+        if (!silent) this.toast('播放端仍未响应，请确认设备已开机联网');
         return false;
       } catch (_) {
-        if (!silent) this.toast('播放机仍未响应，请确认设备已开机联网');
+        if (!silent) this.toast('播放端仍未响应，请确认设备已开机联网');
         return false;
       } finally {
         if (timer) clearTimeout(timer);
@@ -2266,9 +2266,9 @@ function xuntingApp() {
     deviceEnvShort() {
       switch (this._deviceEnvCode()) {
         case 'HOME_WIFI': return '居家 Wi-Fi';
-        case 'CELLULAR': return '外出流量';
+        case 'CELLULAR': return '移动网络';
         case 'OUTSIDE_WIFI': return '外出 Wi-Fi';
-        case 'WIFI_UNSET': return '未设居家 Wi-Fi';
+        case 'WIFI_UNSET': return 'Wi-Fi（未设居家）';
         default: return '';
       }
     },
@@ -2300,7 +2300,7 @@ function xuntingApp() {
       if ((type === 'BLUETOOTH_SPEAKER' || type === 'BLUETOOTH_HEADPHONES') && rawName) {
         return this._truncateDeviceName(rawName, 10);
       }
-      return this.audioOutputShort() || '设备外放';
+      return this.audioOutputShort() || '手机外放';
     },
 
     /** 当前公网 MQTT 模式（pool / private）：优先取传输层已规范化的配置 */
@@ -2384,7 +2384,7 @@ function xuntingApp() {
         parts.push(schedName);
       }
       if (this.status && this.status.softStopPendingFinish) {
-        parts.push('本首播完即停');
+        parts.push('本集播完即停');
       }
       return parts.join(' · ');
     },
@@ -2534,7 +2534,7 @@ function xuntingApp() {
     /** 体检卡头部主标题（优先级与 Android 设置页一致） */
     healthHeadline() {
       const f = this.healthFlags();
-      if (f.expiredCloud) return '网盘服务需留意';
+      if (f.expiredCloud) return '网盘服务异常';
       if (f.lowStorage) return '播放端存储紧张';
       if (f.highTemp) return '播放端温度偏高';
       if (f.lowBattery) return '播放端电量偏低';
@@ -2585,8 +2585,8 @@ function xuntingApp() {
       const temp = this.healthBatteryTempC();
       const free = h.freeStorageGb || 0;
       const chg = h.charging ? (pct >= 100 ? ' · 已充满' : ' · 充电中') : '';
-      const cloud = this.hasExpiredCloudProvider() ? '网盘异常' : (h.openListAlive ? '网盘正常' : '网盘未启');
-      return '电量 ' + pct + '% · ' + temp + '℃' + chg + ' · 剩 ' + free + 'GB · ' + cloud;
+      const cloud = this.hasExpiredCloudProvider() ? '服务异常' : (h.openListAlive ? '运行中' : '未启动');
+      return '电量 ' + pct + '% · ' + temp + '°C' + chg + ' · 剩 ' + free + 'GB · ' + cloud;
     },
 
     hasDeviceSummary() {
@@ -2606,9 +2606,9 @@ function xuntingApp() {
       const detail = parts.length ? ` (${parts.join(' / ')})` : '';
       switch (env) {
         case 'HOME_WIFI': return '居家 Wi-Fi' + detail;
-        case 'OUTSIDE_WIFI': return '外出 · 外部Wi-Fi' + detail;
-        case 'CELLULAR': return '外出 · 移动网络';
-        case 'WIFI_UNSET': return 'Wi-Fi · 未设居家' + detail;
+        case 'OUTSIDE_WIFI': return '外出 Wi-Fi' + detail;
+        case 'CELLULAR': return '移动网络';
+        case 'WIFI_UNSET': return 'Wi-Fi（未设居家）' + detail;
         case 'OFFLINE': return '未联网';
         default: return '未上报';
       }
@@ -2782,7 +2782,7 @@ function xuntingApp() {
     async switchBackToRemote() {
       const remoteBase = this.remoteSwitchTargetUrl();
       if (!remoteBase) {
-        this.toast('尚未配置公网控制页地址，请先在播放端「远程控制」填写公网地址，或通过公网地址扫码一次后自动记忆');
+        this.toast('尚未配置公网遥控页地址，请先在播放端「远程控制 → 远程高级设置」填写公网地址，或通过公网地址扫码一次后自动记忆');
         this.openPairing();
         this.pairingFormExpanded = true;
         return;
@@ -3022,7 +3022,7 @@ function xuntingApp() {
         return;
       }
       if (!remoteBase) {
-        this.toast('尚未配置公网控制页地址，请先在播放端「远程控制」填写公网地址，或通过公网地址扫码一次后自动记忆');
+        this.toast('尚未配置公网遥控页地址，请先在播放端「远程控制 → 远程高级设置」填写公网地址，或通过公网地址扫码一次后自动记忆');
         this.openPairing();
         this.pairingFormExpanded = true;
         return;
@@ -3738,7 +3738,7 @@ function xuntingApp() {
       for (let v = 0; v <= max; v += 1) options.push({ value: v, label: v + '%' });
       let idx = options.findIndex((o) => o.value === Math.round(current));
       if (idx < 0) idx = 0;
-      this.wheelTitle = isHeadset ? '耳机音量上限' : '外放音量上限';
+      this.wheelTitle = isHeadset ? '耳机默认音量' : '外放默认音量';
       // 耳机安全上限提示收进耳机调节弹窗内部
       this.wheelHint = isHeadset ? '耳机不超过系统设置里的安全上限。' : '';
       this.wheelOptions = options;
@@ -3961,10 +3961,10 @@ function xuntingApp() {
 
     planModeLabel(m) {
       return {
-        ALL: '顺序播放',
-        SEQ_RESUME: '顺序播放 · 续播',
-        SHUFFLE: '随机抽取',
-        SLIDING_WINDOW: '滑动窗口',
+        ALL: '顺序',
+        SEQ_RESUME: '顺序 · 续播',
+        SHUFFLE: '随机',
+        SLIDING_WINDOW: '滑窗',
         EBBINGHAUS: '艾宾浩斯'
       }[m] || m;
     },
@@ -3985,7 +3985,7 @@ function xuntingApp() {
 
     planEditorModeDesc(uiMode) {
       return {
-        SEQUENTIAL: '按曲目顺序播放；开启断点续播后跨时段共享进度',
+        SEQUENTIAL: '按音频顺序播放；开启断点续播后跨时段共享进度',
         SLIDING_WINDOW: '每天新旧交替往前推进；支持跨时段断点续播',
         SHUFFLE: '每轮基于完整目录重新洗牌，跨轮防首尾重复',
         EBBINGHAUS: '按实际学习日安排新学与复习，支持全部 5 种停止条件'
@@ -4061,7 +4061,7 @@ function xuntingApp() {
       } else if (kind === 'ebbinghaus') {
         this.planDetailDialog = {
           title: '艾宾浩斯记忆曲线说明',
-          summary: '系统按实际学习日连续推进（第 1 天、第 2 天……）。中途停听数日后恢复，不会跳过或丢失未完成的复习节点。每日自动组合待复习旧曲与新学曲目，可在高级参数中调整新学集数、重复遍数与复习间隔天数。',
+          summary: '系统按实际学习日连续推进（第 1 天、第 2 天……）。中途停听数日后恢复，不会跳过或丢失未完成的复习节点。每日自动组合待复习旧集与新学音频，可在高级参数中调整新学集数、重复遍数与复习间隔天数。',
           items: [],
           note: ''
         };
@@ -4100,7 +4100,7 @@ function xuntingApp() {
     planModeWithResumeLabel(plan) {
       if (!plan) return '';
       if (plan.playMode === 'SLIDING_WINDOW' && this.isSlidingResumeEnabled(plan)) {
-        return '滑动窗口 · 续播';
+        return '滑窗 · 续播';
       }
       return this.planModeLabel(plan.playMode);
     },
@@ -4113,8 +4113,8 @@ function xuntingApp() {
 
     stepStopText(step) {
       if (step.stopType === 'BY_ROUNDS') return '整体 ' + Math.max(1, Number(step.repeatCount) || 1) + ' 轮';
-      if (step.stopType === 'BY_PER_TRACK') return '每首 ' + Math.max(1, Number(step.repeatCount) || 1) + ' 遍';
-      if (step.stopType === 'BY_TOTAL_PLAYS') return '累计 ' + Math.max(1, Number(step.repeatCount) || 1) + ' 首';
+      if (step.stopType === 'BY_PER_TRACK') return '每集 ' + Math.max(1, Number(step.repeatCount) || 1) + ' 遍';
+      if (step.stopType === 'BY_TOTAL_PLAYS') return '累计 ' + Math.max(1, Number(step.repeatCount) || 1) + ' 集';
       if (step.stopType === 'BY_DURATION_HARD') return '到点即停（' + Math.max(1, Number(step.durationLimitMin) || 1) + ' 分钟）';
       return '到点播完（' + Math.max(1, Number(step.durationLimitMin) || 1) + ' 分钟）';
     },
@@ -4131,8 +4131,8 @@ function xuntingApp() {
 
     stepStopUnit(type) {
       if (type === 'BY_ROUNDS') return '轮';
-      if (type === 'BY_PER_TRACK') return '遍/首';
-      if (type === 'BY_TOTAL_PLAYS') return '首';
+      if (type === 'BY_PER_TRACK') return '遍/集';
+      if (type === 'BY_TOTAL_PLAYS') return '集';
       return '分钟';
     },
 
@@ -4186,8 +4186,8 @@ function xuntingApp() {
 
     stepEditValueLabel() {
       if (this.stepEditDraft.stopType === 'BY_ROUNDS') return '播放轮数';
-      if (this.stepEditDraft.stopType === 'BY_PER_TRACK') return '每首遍数';
-      if (this.stepEditDraft.stopType === 'BY_TOTAL_PLAYS') return '累计首数';
+      if (this.stepEditDraft.stopType === 'BY_PER_TRACK') return '每集遍数';
+      if (this.stepEditDraft.stopType === 'BY_TOTAL_PLAYS') return '累计集数';
       return '目标时长';
     },
 
@@ -4228,15 +4228,15 @@ function xuntingApp() {
       const t = this.stepEditDraft.stopType;
       if (t === 'BY_ROUNDS') return '轮';
       if (t === 'BY_PER_TRACK') return '遍';
-      if (t === 'BY_TOTAL_PLAYS') return '首';
+      if (t === 'BY_TOTAL_PLAYS') return '集';
       return '分';
     },
 
     stepEditStopUnitFull() {
       const t = this.stepEditDraft.stopType;
       if (t === 'BY_ROUNDS') return '轮';
-      if (t === 'BY_PER_TRACK') return '遍/首';
-      if (t === 'BY_TOTAL_PLAYS') return '首';
+      if (t === 'BY_PER_TRACK') return '遍/集';
+      if (t === 'BY_TOTAL_PLAYS') return '集';
       return '分钟';
     },
 
@@ -4365,7 +4365,7 @@ function xuntingApp() {
       for (let pct = 50; pct <= 200; pct += 5) {
         options.push({ value: pct, label: (pct / 100).toFixed(2) + 'x' });
       }
-      this._openWheelWithOptions('播放速度', '0.50x – 2.00x', options, curPct, (v) => {
+      this._openWheelWithOptions('步骤倍速覆盖', '0.50x – 2.00x', options, curPct, (v) => {
         const next = Number((Number(v) / 100).toFixed(2));
         this.stepEditDraft.speed = next;
         this.stepEditDraft.followFolderSpeed = Math.abs(next - 1) < 0.001;
@@ -4500,7 +4500,7 @@ function xuntingApp() {
       }
       const oldRep = Math.max(1, Number(p.oldTrackRepeat) || 1);
       const newRep = Math.max(1, Number(p.newTrackRepeat) || 1);
-      return '本次窗口：旧曲 ' + oldCount + ' 首、新曲 ' + newCount + ' 首，共 ' + (oldCount * oldRep + newCount * newRep) + ' 首';
+      return '本次窗口：旧集 ' + oldCount + ' 集、新集 ' + newCount + ' 集，共 ' + (oldCount * oldRep + newCount * newRep) + ' 集';
     },
 
     planPreview(p) {
@@ -4525,7 +4525,7 @@ function xuntingApp() {
           : '';
         const winIdx = runtimeOk ? (Number(p.trackIndexInWindow) || 0) : 0;
         const slidingResume = this.isSlidingResumeEnabled(p);
-        const winSuffix = (slidingResume && !cross.pending && winIdx > 0) ? ('｜窗内第 ' + (winIdx + 1) + ' 首') : '';
+        const winSuffix = (slidingResume && !cross.pending && winIdx > 0) ? ('｜窗内第 ' + (winIdx + 1) + ' 集') : '';
         return '共 ' + total + ' 集｜本次第 ' + start + '~' + end + ' 集' + roundSuffix + winSuffix + '｜' + next +
           (cross.pending ? '｜跨日待推进' : '');
       }
@@ -4575,7 +4575,7 @@ function xuntingApp() {
         const slidingResume = this.isSlidingResumeEnabled(p);
         const runtimeOk = this.slidingRuntimeMatchesWindow(p);
         const winIdx = runtimeOk ? (Number(p.trackIndexInWindow) || 0) : 0;
-        const winText = (slidingResume && winIdx > 0) ? (' · 窗内第 ' + (winIdx + 1) + ' 首') : '';
+        const winText = (slidingResume && winIdx > 0) ? (' · 窗内第 ' + (winIdx + 1) + ' 集') : '';
         const posMs = Number(p.positionMs) || 0;
         const posText = (slidingResume && posMs > 0) ? (' · ' + this.formatMs(posMs)) : '';
         if (p.windowAdvance === 'BY_ROUNDS') {
@@ -4821,7 +4821,7 @@ function xuntingApp() {
       if (this.planEditorWindowWillResetDays()) {
         return '保存后 0 / ' + everyN + ' 天';
       }
-      return '本窗已播 ' + Math.min(99, Math.max(0, Number(d.windowPlayedDays) || 0)) + ' / ' + everyN + ' 天';
+      return Math.min(99, Math.max(0, Number(d.windowPlayedDays) || 0)) + ' / ' + everyN + ' 天';
     },
 
     selectPlanWindowAdvance(adv) {
@@ -4904,7 +4904,7 @@ function xuntingApp() {
       const adv = d.windowAdvance || d.originalWindowAdvance || 'DAILY';
       this.openConfirmDialog({
         title: '重置本窗进度',
-        message: '将清零当前窗口的已播遍数、已播天数与曲目断点，起始集数保持不变。',
+        message: '将清零当前窗口的已播遍数、已播天数与音频断点，起始集数保持不变。',
         confirmText: '重置',
         danger: true,
         onConfirm: async () => {
@@ -5364,7 +5364,7 @@ function xuntingApp() {
       this.pending[key] = true;
       try {
         const res = await this.cmd('PACK_SCHEDULE_OFFLINE', { slotId: slot.id });
-        if (res) this.toast('已加入预缓存队列：' + (res.enqueuedCount || 0) + ' 首');
+        if (res) this.toast('已加入预缓存队列：' + (res.enqueuedCount || 0) + ' 集');
       } finally {
         this.pending[key] = false;
       }
@@ -5706,9 +5706,9 @@ function xuntingApp() {
     clearModeConfirmText() {
       const mode = this.clearModeTargetMode || this.schedMode;
       const slots = this.slotsOfMode(mode);
-      if (!slots.length) return '「' + this.modeLabel(mode) + '」当前没有时段。';
+      if (!slots.length) return '「' + this.scheduleTableFullLabel(mode) + '」当前没有时段。';
       const steps = slots.reduce((n, s) => n + ((s.steps || []).length), 0);
-      return '确认清空「' + this.modeLabel(mode) + '」的全部 ' + slots.length +
+      return '确认清空「' + this.scheduleTableFullLabel(mode) + '」的全部 ' + slots.length +
         ' 个时段（共 ' + steps + ' 个步骤）？清空后不可恢复。';
     },
 
@@ -6100,7 +6100,7 @@ function xuntingApp() {
       const key = 'deleteStep_' + step.id;
       if (this.pending[key]) return;
       this.openConfirmDialog({
-        title: '删除播放步骤',
+        title: '删除步骤',
         message: '确认删除步骤「' + this.planName(step.planId) + '」？此操作不可恢复。',
         confirmText: '删除',
         danger: true,
@@ -6176,10 +6176,10 @@ function xuntingApp() {
       if (p.targetType === 'TRACK_RANGE') {
         const start = Math.max(1, Number(p.rangeStart) || 1);
         const end = Math.max(1, Number(p.rangeEnd) || Number(p.totalTrackCount) || 1);
-        return '第 ' + start + '~' + end + ' 首';
+        return '第 ' + start + '~' + end + ' 集';
       }
       if (p.targetType === 'SPECIFIC_TRACKS') {
-        return '已选 ' + ((p.trackIds || []).length) + ' 首';
+        return '已选 ' + ((p.trackIds || []).length) + ' 集';
       }
       return '整个目录';
     },
@@ -6263,7 +6263,7 @@ function xuntingApp() {
       if (this.lastCmdError) return;
       this.planTrackPickerOpen = false;
       this._schedulePostWriteFallback(baseRev);
-      this.toast('已保存点选音频（' + ids.length + ' 首）');
+      this.toast('已保存点选音频（' + ids.length + ' 集）');
     },
 
     async advancePlan(p, delta) {
@@ -6315,7 +6315,7 @@ function xuntingApp() {
         ? '该计划已被 ' + refs.join('、') + ' 的时段引用，删除会同时移除这些时段里的播放步骤。确定删除「' + p.name + '」？'
         : '删除计划「' + p.name + '」？此操作不可恢复。';
       this.openConfirmDialog({
-        title: '删除共享计划',
+        title: '删除计划',
         message: msg,
         confirmText: '删除',
         danger: true,
@@ -6356,7 +6356,7 @@ function xuntingApp() {
       try {
         await this.cmd('START_STEP', { slotId: slotId, stepId: stepId });
         if (this.lastCmdError) return;
-        this.toast('正在试播该步骤');
+        this.toast('正在播放该步骤');
       } finally {
         this.pending[key] = false;
       }
@@ -6674,7 +6674,7 @@ function xuntingApp() {
       if (now - (this._lastPlayToggleAtMs || 0) < 180) return;
       this._lastPlayToggleAtMs = now;
       if (!this.transport) {
-        this.toast('请先点击顶部「配对状态」完成设备配对');
+        this.toast('请先点击顶部「连接与配对」完成设备配对');
         return;
       }
       if (this._blockWriteWithToast()) return;
@@ -7070,7 +7070,7 @@ function xuntingApp() {
     },
 
     sleepTimerText() {
-      if (this.status.sleepTimerStopAfterTrack) return '定时停止：播完当前这首后停止';
+      if (this.status.sleepTimerStopAfterTrack) return '定时停止：播完当前本集后停止';
       const end = Number(this.status.sleepTimerEndAtMs || 0);
       if (!end) return '';
       const leftSec = Math.max(0, Math.floor((end - this.nowMs) / 1000));
@@ -7183,7 +7183,7 @@ function xuntingApp() {
       if (this.lastCmdError) return;
       this.sleepTimerPresetMin = null;
       this.sleepTimerOpen = false;
-      this.toast('已设置：播完当前这首后停止');
+      this.toast('已设置：播完当前本集后停止');
     },
 
     async cancelSleepTimer() {
@@ -7245,7 +7245,7 @@ function xuntingApp() {
           this.status.settings.loudnessNorm = prev;
           return;
         }
-        this.toast(next ? '已开启实时响度均衡' : '已关闭实时响度均衡');
+        this.toast(next ? '已开启响度均衡' : '已关闭响度均衡');
       } finally {
         this.pending.loudness = false;
       }
@@ -7428,7 +7428,7 @@ function xuntingApp() {
 
 async addCurrentCloudDirToNewSchedule() {
       if (!this.cloudPath || this.cloudPath === '/') {
-        this.toast('请先进入包含音频的网盘文件夹');
+        this.toast('请先进入包含音频的网盘目录');
         return;
       }
       this.toast('正在同步网盘专辑...');
@@ -8021,7 +8021,7 @@ onWheelScroll(e) {
         this.invalidateDirCache('local');
         const res = await this.cmd('SCAN_LOCAL_DIR', {}, true);
         if (showToast && res) {
-          this.toast(`本地目录已刷新：${res.foldersFound || 0} 个目录，${res.tracksFound || 0} 首音频`);
+          this.toast(`本地目录已刷新：${res.foldersFound || 0} 个目录，${res.tracksFound || 0} 集音频`);
         }
         await this.loadLocalDir(this.currentParentId, undefined, { force: true });
       } finally {
@@ -8057,13 +8057,13 @@ onWheelScroll(e) {
         lines.push(`将删除 ${preview.fileCount || 0} 个本地文件，释放 ${this.formatBytes(preview.freedBytes || 0)}。`);
       }
       if (preview.fileCount === 0 && (preview.cloudOnlyTrackCount || 0) > 0) {
-        lines.push(`该目录只有 ${preview.cloudOnlyTrackCount} 首网盘曲目，本地没有已下载的文件，无需删除。`);
+        lines.push(`该目录只有 ${preview.cloudOnlyTrackCount} 集网盘音频，本地没有已下载的文件，无需删除。`);
       }
       if ((preview.cachedTrackCount || 0) > 0) {
-        lines.push(`其中 ${preview.cachedTrackCount} 首为网盘缓存：仅清除本地缓存，保留曲目记录、播放进度与账本。`);
+        lines.push(`其中 ${preview.cachedTrackCount} 集为网盘缓存：仅清除本地缓存，保留音频记录、播放进度与账本。`);
       }
       if ((preview.pureLocalTrackCount || 0) > 0) {
-        lines.push(`其中 ${preview.pureLocalTrackCount} 首为纯本地曲目：将同时删除曲目记录。`);
+        lines.push(`其中 ${preview.pureLocalTrackCount} 集为纯本地音频：将同时删除音频记录。`);
       }
       return lines;
     },
@@ -8282,7 +8282,7 @@ onWheelScroll(e) {
         if (res) this.toast('已发送网盘目录播放指令');
         return;
       }
-      this.toast(`正在试播网盘音频：${entry.name}`);
+      this.toast(`正在播放网盘音频：${entry.name}`);
       await this.cmd('PLAY_CLOUD_TRACK', {
         sourceId: this.cloudSource ? this.cloudSource.id : null,
         remotePath: entry.remotePath,
@@ -8307,7 +8307,7 @@ onWheelScroll(e) {
           });
           if (res) {
             const added = Number(res.enqueuedCount) || 0;
-            this.toast(added > 0 ? `已加入缓存队列：${entry.name}` : '该曲目已缓存或已在缓存队列');
+            this.toast(added > 0 ? `已加入缓存队列：${entry.name}` : '该音频已缓存或已在缓存队列');
             this.invalidateDirCache('all');
             await this.refreshDownloads();
             await this.loadCloudDir(this.cloudPath || '/', true, false, { force: true });
@@ -8450,7 +8450,7 @@ onWheelScroll(e) {
     },
 
     async cacheCurrentCloudDir(syncOnly) {
-      this.toast(syncOnly ? '正在同步当前网盘目录入库...' : '正在将当前目录全部加入离线下载队列...');
+      this.toast(syncOnly ? '正在同步当前网盘目录入库...' : '正在将当前目录全部加入缓存队列...');
       const res = await this.cmd('ENQUEUE_DOWNLOAD', {
         sourceId: this.cloudSource ? this.cloudSource.id : null,
         remoteDirPath: this.cloudPath,
@@ -8460,7 +8460,7 @@ onWheelScroll(e) {
       });
       if (res) {
         if (syncOnly) {
-          this.toast(`已同步 ${res.syncedCount} 首曲目入库，可直接排入课表`);
+          this.toast(`已同步 ${res.syncedCount} 集音频入库，可直接排入课表`);
         } else {
           this.toast(`已同步 ${res.syncedCount} 首，新增 ${res.enqueuedCount} 条下载任务`);
         }
@@ -9095,7 +9095,7 @@ onWheelScroll(e) {
         const res = await this.cmd('GET_STATS', this.statsRoleRequestPayload());
         if (res) {
           this.applyStats(res, filter);
-          this.toast('统计已刷新');
+          this.toast('账本已刷新');
         }
       } finally {
         this.pending.stats = false;
@@ -9342,7 +9342,7 @@ onWheelScroll(e) {
         this.cancelDeletePlayLog();
         this.statsByRole = {};
         this.dayLogsCache = {};
-        this.toast('已删除该条收听记录');
+        this.toast('已删除此条收听记录');
         await this.refreshStats();
         if (historyDate && this.statsSelectedDate === historyDate) {
           await this.loadDayLogs(historyDate);
@@ -9843,12 +9843,12 @@ onWheelScroll(e) {
 
     statsAlbumsEmptyText() {
       const role = this.activeStatsRole();
-      return role ? ('「' + (role.name || '当前角色') + '」暂无专辑听熟记录') : '暂无专辑/目录听熟数据';
+      return role ? ('「' + (role.name || '当前角色') + '」暂无专辑听熟记录') : '暂无专辑听熟数据';
     },
 
     statsTopTracksEmptyText() {
       const role = this.activeStatsRole();
-      return role ? ('「' + (role.name || '当前角色') + '」暂无单曲听熟记录') : '还没有单曲听熟数据';
+      return role ? ('「' + (role.name || '当前角色') + '」暂无单集听熟记录') : '还没有单集听熟数据';
     },
 
     openStatsGoalEditor() {
@@ -10045,10 +10045,10 @@ onWheelScroll(e) {
       switch (this.liveQrScanBlockReason()) {
         case 'insecure':
           return '当前经局域网 http:// 地址打开，浏览器安全限制不允许网页调用摄像头，「实时扫码」已置灰。' +
-            '可点「拍照 / 相册扫码」用系统相机拍屏识别，或直接用系统相机扫播放端配对码、切回 HTTPS 外出地址后再实时扫码。';
+            '可点「拍照/相册」用系统相机拍屏识别，或直接用系统相机扫播放端配对码、切回 HTTPS 外出地址后再实时扫码。';
         case 'unsupported':
           return '当前浏览器不支持网页调用摄像头，「实时扫码」已置灰。' +
-            '可点「拍照 / 相册扫码」用系统相机拍屏识别，或改用系统浏览器 / Chrome / Safari。';
+            '可点「拍照/相册」用系统相机拍屏识别，或改用系统浏览器 / Chrome / Safari。';
         default:
           return '';
       }

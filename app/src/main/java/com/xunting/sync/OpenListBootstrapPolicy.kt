@@ -37,7 +37,7 @@ object OpenListBootstrapPolicy {
     const val ADMIN_SET_RETRY_DELAY_MS = 400L
     const val LOGIN_RETRY_ATTEMPTS = 3
     const val LOGIN_RETRY_DELAY_MS = 350L
-    const val RATE_LIMIT_MESSAGE = "OpenList 认证尝试过于频繁已触发限流（HTTP 429），请点击上方「一键重启」恢复"
+    const val RATE_LIMIT_MESSAGE = "OpenList 认证尝试过于频繁已触发限流（HTTP 429），请点击上方「重启」恢复"
 
     enum class ProvisioningStep {
         WAIT_SERVER_READY,

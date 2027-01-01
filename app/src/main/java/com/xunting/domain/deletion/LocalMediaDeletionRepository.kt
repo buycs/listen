@@ -159,7 +159,7 @@ class LocalMediaDeletionRepository(
 
     suspend fun deleteTrack(trackId: Long): LocalDeleteResult = withContext(Dispatchers.IO) {
         val track = db.trackDao().getById(trackId)
-            ?: return@withContext failedResult("曲目不存在或已被删除")
+            ?: return@withContext failedResult("音频不存在或已被删除")
         val impact = findScheduleImpact(
             target = track.localPath?.let(::File)?.takeIf { it.exists() },
             root = libraryRoot(),
@@ -178,7 +178,7 @@ class LocalMediaDeletionRepository(
             val file = File(localPath)
             if (file.exists()) {
                 if (!isInsideLibraryRoot(file, root)) {
-                    errors += "路径不在本地曲库根目录内，已跳过：$localPath"
+                    errors += "路径不在本地资源根目录内，已跳过：$localPath"
                     canMutateDatabase = false
                 } else {
                     val size = file.length()
@@ -271,7 +271,7 @@ class LocalMediaDeletionRepository(
                 continue
             }
             if (!isInsideLibraryRoot(file, root)) {
-                errors += "路径不在本地曲库根目录内，已跳过：$localPath"
+                errors += "路径不在本地资源根目录内，已跳过：$localPath"
                 continue
             }
             val size = file.length()
@@ -329,7 +329,7 @@ class LocalMediaDeletionRepository(
     suspend fun deletePath(rawPath: String): LocalDeleteResult = withContext(Dispatchers.IO) {
         val root = libraryRoot()
         val target = resolveSafeLocalTarget(rawPath, root)
-            ?: return@withContext failedResult("路径无效、包含路径穿越或位于曲库根目录之外")
+            ?: return@withContext failedResult("路径无效、包含路径穿越或位于本地资源根目录之外")
         if (!target.exists()) return@withContext failedResult("目标不存在：$rawPath")
         deleteResolvedPath(target, root, rawPath)
     }

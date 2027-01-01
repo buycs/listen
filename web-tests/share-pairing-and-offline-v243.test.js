@@ -27,12 +27,12 @@ const transport = require(path.join(webRoot, 'js/transport.js'));
 const qrEncoder = require(path.join(webRoot, 'js/qr-encoder.js'));
 
 // 1. 壳版本号同步 v243
-assert.ok(html.includes('css/style.css?v=245'), 'index.html style.css 应为 v244');
-assert.ok(html.includes('js/qr-encoder.js?v=245'), 'index.html 应引入 qr-encoder.js?v=245');
-assert.ok(html.includes('js/app.js?v=245'), 'index.html app.js 应为 v244');
-assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v245';"), 'sw.js CACHE_NAME 应为 xunting-shell-v245');
-assert.ok(sw.includes('./js/qr-encoder.js?v=245'), 'sw.js 应预缓存 qr-encoder.js?v=245');
-assert.ok(appSource.includes("webShellVersion: 'v245'"), 'app.js webShellVersion 应为 v244');
+assert.ok(html.includes('css/style.css?v=246'), 'index.html style.css 应为 v244');
+assert.ok(html.includes('js/qr-encoder.js?v=246'), 'index.html 应引入 qr-encoder.js?v=246');
+assert.ok(html.includes('js/app.js?v=246'), 'index.html app.js 应为 v244');
+assert.ok(sw.includes("const CACHE_NAME = 'xunting-shell-v246';"), 'sw.js CACHE_NAME 应为 xunting-shell-v246');
+assert.ok(sw.includes('./js/qr-encoder.js?v=246'), 'sw.js 应预缓存 qr-encoder.js?v=246');
+assert.ok(appSource.includes("webShellVersion: 'v246'"), 'app.js webShellVersion 应为 v244');
 
 // 2. UI 结构与去黑话断言
 const headerMatch = html.match(/<header class="topbar"[\s\S]*?<\/header>/);
@@ -290,7 +290,7 @@ const xuntingApp = global.__xuntingApp;
 
   const sOff = transport.deriveConnectionUiState('MQTT', 'connected', false, 'EMQX 国内', true, null, { browserOnline: true, initialProbePending: false });
   assert.equal(sOff.state, 'device_offline', '探测窗结束仍未在线应判为播放机离线');
-  assert.equal(sOff.label, '播放机离线');
+  assert.equal(sOff.label, '播放端离线');
 
   const sNet = transport.deriveConnectionUiState('MQTT', 'connected', true, 'EMQX 国内', true, null, { browserOnline: false, initialProbePending: false });
   assert.equal(sNet.state, 'network_error', 'browserOnline=false 应判为网络异常，而非播放机离线');
@@ -355,11 +355,11 @@ const xuntingApp = global.__xuntingApp;
   await app.togglePlayPause();
   assert.equal(sendCalls, 0, '离线态 togglePlayPause 应 0ms 拦截');
   assert.equal(app.status.playing, false, '离线拦截时 playing 状态不得跳变');
-  assert.equal(app.toastText, '播放机当前离线，唤醒后可操作');
+  assert.equal(app.toastText, '播放端当前离线，唤醒后可操作');
 
-  await app.runCmd('prev', 'PREV_TRACK', null, { success: '已切换上一首' });
+  await app.runCmd('prev', 'PREV_TRACK', null, { success: '已切换上一集' });
   assert.equal(sendCalls, 0, '离线态 PREV_TRACK 应 0ms 拦截');
-  assert.equal(app.toastText, '播放机当前离线，唤醒后可操作');
+  assert.equal(app.toastText, '播放端当前离线，唤醒后可操作');
 
   await app.toggleSlotEnabled(slot, false);
   assert.equal(sendCalls, 0, '离线态 toggleSlotEnabled 应 0ms 拦截');
@@ -372,16 +372,16 @@ const xuntingApp = global.__xuntingApp;
   await app.updateScheduleSpeakerVol(80);
   assert.equal(sendCalls, 0, '离线态 updateScheduleSpeakerVol 应 0ms 拦截');
   assert.equal(app.status.settings.speakerDefaultVol, 50, '失败/拦截时外放音量不得改变');
-  assert.equal(app.toastText, '播放机当前离线，唤醒后可操作', '不得误弹「排课外放音量已设为 80%」');
+  assert.equal(app.toastText, '播放端当前离线，唤醒后可操作', '不得误弹「排课外放音量已设为 80%」');
 
   await app.updateScheduleHeadsetVol(20);
   assert.equal(sendCalls, 0, '离线态 updateScheduleHeadsetVol 应 0ms 拦截');
   assert.equal(app.status.settings.scheduleHeadsetVol, 30, '失败/拦截时耳机音量不得改变');
-  assert.equal(app.toastText, '播放机当前离线，唤醒后可操作', '不得误弹「排课耳机音量已设为 20%」');
+  assert.equal(app.toastText, '播放端当前离线，唤醒后可操作', '不得误弹「排课耳机音量已设为 20%」');
 
   await app.playCloudEntry({ isDirectory: false, remotePath: '/a.mp3', name: 'a.mp3' });
   assert.equal(sendCalls, 0, '离线态 playCloudEntry 应 0ms 拦截');
-  assert.equal(app.toastText, '播放机当前离线，唤醒后可操作');
+  assert.equal(app.toastText, '播放端当前离线，唤醒后可操作');
 
   // 离线态点击「重新检测」应放行只读 GET_STATUS 并恢复在线
   const recheckOk = await app.recheckDeviceOnline();

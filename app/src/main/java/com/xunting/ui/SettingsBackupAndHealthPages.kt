@@ -254,7 +254,7 @@ internal fun KeepAliveSection(
         SettingsDivider(start = 15.dp)
         SettingsListRow(
             title = "安全诊断报告",
-            desc = "排错反馈专用，不含密码与曲名",
+            desc = "排错反馈专用，不含密码与音频名",
             onClick = onOpenDiagnostics
         )
     }

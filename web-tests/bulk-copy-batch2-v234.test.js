@@ -17,7 +17,7 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 版本号同步 v245
-assert.ok(html.includes('js/app.js?v=245') && sw.includes('xunting-shell-v245') && js.includes("webShellVersion: 'v245'"));
+assert.ok(html.includes('js/app.js?v=246') && sw.includes('xunting-shell-v246') && js.includes("webShellVersion: 'v246'"));
 
 // 2. 直达复制冲突确认框与瘦身统一勾选弹窗 HTML 结构校验
 assert.ok(!html.includes('copySlotTarget'), '已下线的多模式单时段复制弹窗 copySlotTarget 不得残留');

@@ -129,7 +129,7 @@ class OpenListBootstrapManager(
         }
         if (!awaitLocalOpenListReady()) {
             return Result.failure(
-                IllegalStateException("本地 OpenList 服务未就绪，请等待启动完成或点击「一键重启」后重试")
+                IllegalStateException("本地 OpenList 服务未就绪，请等待启动完成或点击「重启」后重试")
             )
         }
         val existingSources = database.cloudSourceDao().getAll()
@@ -173,13 +173,13 @@ class OpenListBootstrapManager(
                 }
                 return Result.failure(
                     IllegalStateException(
-                        "本地 OpenList 首次初始化失败${err?.message?.takeIf { it.isNotBlank() }?.let { "：$it" } ?: ""}，请点击「一键重启」后重试"
+                        "本地 OpenList 首次初始化失败${err?.message?.takeIf { it.isNotBlank() }?.let { "：$it" } ?: ""}，请点击「重启」后重试"
                     )
                 )
             }
             if (!restartAndAwaitReady()) {
                 return Result.failure(
-                    IllegalStateException("本地 OpenList 首次初始化后重启失败，请点击「一键重启」后重试")
+                    IllegalStateException("本地 OpenList 首次初始化后重启失败，请点击「重启」后重试")
                 )
             }
             val loginRes = loginLocalOpenListWithRetry(
@@ -231,9 +231,9 @@ class OpenListBootstrapManager(
         return Result.failure(
             IllegalStateException(
                 if (protectedExistingConfig) {
-                    "检测到已有 OpenList 配置但当前管理员凭据无法登录；为避免覆盖已有密码，未自动重置。请在「手动 WebDAV」填写原管理员账号密码后重试"
+                    "检测到已有 OpenList 配置但当前管理员凭据无法登录；为避免覆盖已有密码，未自动重置。请在「OpenList 与 WebDAV」填写原管理员账号密码后重试"
                 } else {
-                    "无法自动登录本地 OpenList（请先确认 OpenList 运行中，或在下方「高级网盘管理」核对管理员密码）"
+                    "无法自动登录本地 OpenList（请先确认 OpenList 运行中，或在下方「OpenList 与 WebDAV」核对管理员密码）"
                 }
             )
         )
@@ -302,7 +302,7 @@ class OpenListBootstrapManager(
         }
         if (!awaitLocalOpenListReady()) {
             return@withLock Result.failure(
-                IllegalStateException("本地 OpenList 服务未就绪，请点击「一键重启」后重试")
+                IllegalStateException("本地 OpenList 服务未就绪，请点击「重启」后重试")
             )
         }
         var setOk = false
@@ -322,7 +322,7 @@ class OpenListBootstrapManager(
         }
         if (!restartAndAwaitReady()) {
             return@withLock Result.failure(
-                IllegalStateException("本机 OpenList 密码已写入但重启失败，请点击「一键重启」后重试")
+                IllegalStateException("本机 OpenList 密码已写入但重启失败，请点击「重启」后重试")
             )
         }
         val loginRes = loginLocalOpenListWithRetry(OpenListBootstrapPolicy.DEFAULT_ADMIN_USERNAME, clean)

@@ -70,7 +70,7 @@ private enum class SettingsRoute(
 ) {
     // 二级主设置页（命名 100% 对齐 hearth-app-flagship.html）
     PLAYBACK("播放设置"),
-    FAMILY_SCHEDULE("多孩与排课"),
+    FAMILY_SCHEDULE("多孩角色管理"),
     REMOTE("远程控制"),
     STORAGE("网盘与缓存"),
     BACKUP("数据备份与恢复"),
@@ -694,9 +694,9 @@ private fun SettingsHardwareStrip(
     val openListText = when (openListState.phase) {
         OpenListPhase.RUNNING -> "运行中"
         OpenListPhase.STARTING -> "启动中"
-        OpenListPhase.ERROR -> "异常"
+        OpenListPhase.ERROR -> "服务异常"
         OpenListPhase.MISSING_BINARY -> "未内置"
-        OpenListPhase.STOPPED -> "未运行"
+        OpenListPhase.STOPPED -> "未启动"
     }
     val openListColor = when (openListState.phase) {
         OpenListPhase.RUNNING -> colors.primary

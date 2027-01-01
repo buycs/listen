@@ -17,7 +17,7 @@ const js = fs.readFileSync(path.join(root, 'js/app.js'), 'utf8');
 const sw = fs.readFileSync(path.join(root, 'sw.js'), 'utf8');
 
 // 1. 版本锁定 v234 与原型骨架红线检查
-assert.ok(html.includes('js/app.js?v=245') && sw.includes('xunting-shell-v245') && js.includes("webShellVersion: 'v245'"));
+assert.ok(html.includes('js/app.js?v=246') && sw.includes('xunting-shell-v246') && js.includes("webShellVersion: 'v246'"));
 
 const stepStart = html.indexOf('<!-- 编辑播放步骤弹窗');
 const stepEnd = html.indexOf('<!-- ', stepStart + 10);
@@ -170,7 +170,7 @@ app.scheduleStepPreview = () => {};
   assert.equal(app.stepEditStopNumDisplay(), '600', '切换停播类型应保留原填写数值');
 
   app.stepEditDraft.stopType = 'BY_PER_TRACK';
-  assert.equal(app.stepEditStopUnitFull(), '遍/首');
+  assert.equal(app.stepEditStopUnitFull(), '遍/集');
   app.stepStepStopValue(1);
   assert.equal(app.stepEditStopNumDisplay(), '2');
 

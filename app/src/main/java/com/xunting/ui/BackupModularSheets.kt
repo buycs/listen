@@ -73,7 +73,7 @@ private fun moduleLocalDesc(module: BackupModule, counts: LocalBackupModuleCount
 private fun modulePreviewDesc(module: BackupModule, preview: ModularBackupPreview): String {
     if (module !in preview.availableModules) return "此备份中不包含该项"
     return when (module) {
-        BackupModule.PLANS -> "计划 ${preview.planCount} 个 · 目录 ${preview.folderCount} · 曲目 ${preview.trackCount}"
+        BackupModule.PLANS -> "计划 ${preview.planCount} 个 · 目录 ${preview.folderCount} · 音频 ${preview.trackCount}"
         BackupModule.SCHEDULES -> "时段 ${preview.slotCount} 个 · 步骤 ${preview.stepCount} 个"
         BackupModule.PLAY_LOGS -> "熏听记录 ${preview.playLogCount} 条"
         BackupModule.PREFERENCES -> "音量、每日目标 · ${preview.roleCount} 个角色"
