@@ -227,5 +227,10 @@ class ScheduleV2UiStatePolicyTest {
             assertTrue("ScheduleScreen.kt 缺少应保留或新增的顶栏/返回要素：$expected", src.contains(expected))
         }
         assertFalse("ScheduleScreen.kt 应已移除原分段胶囊「日程时间线」", src.contains("\"日程时间线\""))
+        val dualStripStart = src.indexOf("private fun ScheduleDualTableStrip(")
+        assertTrue("未找到 ScheduleDualTableStrip", dualStripStart >= 0)
+        val dualStripBlock = src.substring(dualStripStart, (dualStripStart + 2000).coerceAtMost(src.length))
+        assertTrue("双课表大胶囊应使用 tableFullLabel(table) 显示「常规课表 / 假期课表」", dualStripBlock.contains("tableFullLabel(table)"))
+        assertFalse("双课表大胶囊不应再使用 tableShortLabel(table)", dualStripBlock.contains("tableShortLabel(table)"))
     }
 }

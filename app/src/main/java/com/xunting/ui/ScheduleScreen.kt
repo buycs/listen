@@ -2495,7 +2495,7 @@ private fun ScheduleDualTableStrip(
                     )
                 }
                 Text(
-                    text = ScheduleV2UiStatePolicy.tableShortLabel(table),
+                    text = ScheduleV2UiStatePolicy.tableFullLabel(table),
                     fontSize = 14.sp,
                     lineHeight = 17.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,

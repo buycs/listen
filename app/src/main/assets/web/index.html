@@ -487,7 +487,7 @@
           <button type="button" @click="toggleSelectAllModeSlots()" x-text="allModeSlotsSelected() ? '取消全选' : '全选'"></button>
         </div>
 
-        <!-- 等宽双 Tab：常规 | 假期（纯查看/编辑切换，零长按，生效中挂小绿点） -->
+        <!-- 等宽双 Tab：常规课表 | 假期课表（纯查看/编辑切换，零长按，生效中挂小绿点） -->
         <div class="dual-tabs" x-show="!selectionMode">
           <template x-for="t in ['REGULAR', 'HOLIDAY']" :key="t">
             <button type="button" class="dual-tab"
@@ -495,7 +495,7 @@
                     :class="schedMode === t ? 'on' : ''"
                     @click="switchScheduleMode(t)">
               <i class="active-dot" x-show="activeScheduleTable() === t" aria-hidden="true"></i>
-              <span x-text="scheduleTableShortLabel(t)"></span>
+              <span x-text="scheduleTableFullLabel(t)"></span>
             </button>
           </template>
         </div>
