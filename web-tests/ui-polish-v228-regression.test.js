@@ -114,7 +114,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(webRoot, 'manifest.json'),
 assert.ok(html.includes('<meta name="apple-mobile-web-app-title" content="拾级远控" />'), '缺少 apple-mobile-web-app-title 元标签');
 assert.ok(/<div class="app-shell"[^>]*x-cloak>/.test(html), '.app-shell 必须带 x-cloak 防止 Alpine 初始化前闪烁');
 assert.ok(html.includes('<header class="topbar" x-cloak>'), '.topbar 必须带 x-cloak');
-assert.ok(html.includes('<h1 x-show="tab === \'schedules\'" x-cloak>播放计划</h1>'), '播放计划顶栏 h1 必须带 x-cloak');
+assert.ok(html.includes('<h1 x-show="tab === \'schedules\' && planSeg !== \'lib\'" x-cloak>播放计划</h1>'), '播放计划顶栏 h1 必须带 x-cloak');
 assert.ok(html.includes('<h1 x-show="tab === \'library\'" x-cloak>资源库</h1>'), '资源库顶栏 h1 必须带 x-cloak');
 assert.ok(html.includes('<h1 x-show="tab === \'stats\'" x-cloak>熏听账本</h1>'), '熏听账本顶栏 h1 必须带 x-cloak');
 assert.ok(topbarMatch && !topbarMatch[0].includes('refreshStatsWithFeedback()') && !topbarMatch[0].includes('aria-label="刷新统计"'), '顶栏不应再保留统计圆底刷新按钮');

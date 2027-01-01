@@ -59,6 +59,19 @@ assert.ok(css.includes('grid-template-columns: repeat(2, minmax(0, 1fr));'), '�
 assert.ok(css.includes('grid-template-columns: 1.35fr repeat(7, minmax(0, 1fr));'), '星期筛选条应为 8 格单行网格');
 assert.ok(css.includes('grid-template-columns: repeat(7, minmax(0, 1fr));'), '编辑器星期选择器应为 7 格单行网格');
 assert.ok(css.includes('@media (min-width: 768px)'), '应保留 PC 端响应式居中卡片壳规则');
+// 计划库入口收口至顶栏右上角，其余排课页结构/文案保持 c6d2625 原样
+const schedMainStart = html.indexOf('<main class="page" x-show="tab === \'schedules\'"');
+const schedMainEnd = html.indexOf('<!-- ==================== TAB 3:', schedMainStart);
+assert.ok(schedMainStart > 0 && schedMainEnd > schedMainStart);
+const schedMainHtml = html.slice(schedMainStart, schedMainEnd);
+assert.ok(!schedMainHtml.includes('class="seg"') && !schedMainHtml.includes('>日程时间线</button>'), '排课页已移除原分段胶囊行');
+assert.ok(schedMainHtml.includes('class="hero" x-show="planSeg === \'sched\'"'), '原 Hero 预告卡应保留且仅在日程视图展示');
+assert.ok(schedMainHtml.includes('class="chip surface hero-vol-chip"') && schedMainHtml.includes('class="dual-tabs"'), '原默认音量胶囊与双表大胶囊应完整保留');
+const topbarStart = html.indexOf('<header class="topbar"');
+const topbarEnd = html.indexOf('</header>', topbarStart);
+const topbarHtml = html.slice(topbarStart, topbarEnd);
+assert.ok(topbarHtml.includes('openPlanLibrary()') && topbarHtml.includes('<span>计划库</span>'), '顶栏右上角应提供计划库入口');
+assert.ok(topbarHtml.includes('closePlanLibrary()') && topbarHtml.includes('#i-chev-l'), '计划库子视图顶栏应提供返回按钮');
 
 // 3. VM 运行态验证
 const ctx = {
@@ -191,6 +204,17 @@ vm.runInNewContext(appJs, ctx, { filename: 'app.js' });
   await legacyApp.cmd('NEXT_TRACK', null);
   await legacyApp.cmd('SET_VOLUME', { volume: 40 });
   assert.deepEqual(legacySent.map((x) => x.action), ['PAUSE_RESUME', 'NEXT_TRACK', 'SET_VOLUME']);
+
+  // 计划库入口收口：进入自动收起菜单并退出多选，返回切回日程视图
+  app.modeMenuOpen = true;
+  app.selectionMode = 'REGULAR';
+  app.selectedSlotIds = [10];
+  app.openPlanLibrary();
+  assert.equal(app.planSeg, 'lib');
+  assert.equal(app.modeMenuOpen, false);
+  assert.equal(app.selectionMode, '');
+  app.closePlanLibrary();
+  assert.equal(app.planSeg, 'sched');
 
   // 缓存快照不误判为旧版 APK
   const freshApp = ctx.xuntingApp();

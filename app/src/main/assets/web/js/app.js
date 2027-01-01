@@ -5870,6 +5870,16 @@ function xuntingApp() {
       this.schedModeInitialized = true;
     },
 
+    openPlanLibrary() {
+      this.modeMenuOpen = false;
+      this.exitSelectionMode();
+      this.planSeg = 'lib';
+    },
+
+    closePlanLibrary() {
+      this.planSeg = 'sched';
+    },
+
     planUsageCount(planId) {
       return (this.scheduleState.slots || [])
         .reduce((count, slot) => count + (slot.steps || []).filter((st) => Number(st.planId) === Number(planId)).length, 0);

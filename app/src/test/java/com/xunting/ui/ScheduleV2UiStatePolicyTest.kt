@@ -206,4 +206,26 @@ class ScheduleV2UiStatePolicyTest {
             assertFalse("ScheduleScreen.kt 仍残留旧版入口：$forbidden", src.contains(forbidden))
         }
     }
+
+    @Test
+    fun scheduleScreenSource_movesPlanLibraryEntryToTopBarWithBackHandler() {
+        val candidates = listOf(
+            File("src/main/java/com/xunting/ui/ScheduleScreen.kt"),
+            File("app/src/main/java/com/xunting/ui/ScheduleScreen.kt")
+        )
+        val file = candidates.firstOrNull { it.exists() }
+        assertNotNull("找不到 ScheduleScreen.kt", file)
+        val src = file!!.readText()
+        listOf(
+            "\"播放计划\"",
+            "ScheduleHeroSection",
+            "ScheduleDualTableStrip",
+            "\"计划库\"",
+            "onBack =",
+            "BackHandler(enabled = planSeg == 1)"
+        ).forEach { expected ->
+            assertTrue("ScheduleScreen.kt 缺少应保留或新增的顶栏/返回要素：$expected", src.contains(expected))
+        }
+        assertFalse("ScheduleScreen.kt 应已移除原分段胶囊「日程时间线」", src.contains("\"日程时间线\""))
+    }
 }

@@ -158,7 +158,7 @@ svg.i.xs { width: 15px; height: 15px; }
 .col-flex { display: flex; flex-direction: column; gap: 8px; }
 
 /* 防按钮/标签换行铁律 */
-.btn, .chip, .mode, .conn-pill, .back-btn, .ia button, .task-acts button, .edit-link, .kid-pick, .kid-btn, .tag, .r-v, .seg button, .segmented-1x4 button, .segmented-3plus2 button, .rewind-pill, .n-act {
+.btn, .chip, .mode, .conn-pill, .back-btn, .ia button, .task-acts button, .edit-link, .kid-pick, .kid-btn, .tag, .r-v, .seg button, .segmented-1x4 button, .segmented-3plus2 button, .rewind-pill, .n-act, .plan-lib-entry {
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -291,6 +291,26 @@ svg.i.xs { width: 15px; height: 15px; }
 }
 .icon-pill:active { background: var(--surface-2); }
 .icon-pill:disabled { opacity: .45; cursor: not-allowed; }
+.plan-lib-entry {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 34px;
+  padding: 0 8px 0 11px;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-card);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.plan-lib-entry svg { color: var(--ink-3); }
+.plan-lib-entry:active { transform: scale(.97); }
+@media (max-width: 390px) {
+  .topbar { padding-left: 16px; padding-right: 16px; gap: 6px; }
+  .plan-lib-entry { padding: 0 7px 0 9px; font-size: 12px; }
+}
 
 /* ============================================================
    悬浮磨砂底部导航（4 Tab · 居家高级质感）

@@ -119,10 +119,20 @@
         </div>
       </div>
     </template>
-    <h1 x-show="tab === 'schedules'" x-cloak>播放计划</h1>
+    <button type="button" class="icon-pill sched-back-btn" x-show="tab === 'schedules' && planSeg === 'lib'" x-cloak
+            @click="closePlanLibrary()" aria-label="返回播放计划">
+      <svg class="i sm" aria-hidden="true"><use href="#i-chev-l"/></svg>
+    </button>
+    <h1 x-show="tab === 'schedules' && planSeg !== 'lib'" x-cloak>播放计划</h1>
+    <h1 x-show="tab === 'schedules' && planSeg === 'lib'" x-cloak>计划库</h1>
     <h1 x-show="tab === 'library'" x-cloak>资源库</h1>
     <h1 x-show="tab === 'stats'" x-cloak>熏听账本</h1>
 
+    <button type="button" class="plan-lib-entry" x-show="tab === 'schedules' && planSeg !== 'lib'" x-cloak
+            @click="openPlanLibrary()" aria-label="打开计划库">
+      <span>计划库</span>
+      <svg class="i xs" aria-hidden="true"><use href="#i-chev-r"/></svg>
+    </button>
     <button type="button" class="icon-pill" @click="toggleTheme()"
             :aria-label="theme === 'dark' ? '切换日间暖纸模式' : '切换夜间暖暗模式'">
       <svg class="i sm" aria-hidden="true"><use :href="theme === 'dark' ? '#i-sun' : '#i-moon'"/></svg>
@@ -427,7 +437,7 @@
     </div>
 
     <!-- 无框 Hero -->
-    <div class="hero">
+    <div class="hero" x-show="planSeg === 'sched'">
       <div class="hero-eye">
         <i class="dot" :class="isSchedulePaused() ? 'amber' : ''"></i>
         <span x-text="scheduleBadge()"></span>
@@ -466,13 +476,6 @@
           <svg class="i xs" aria-hidden="true"><use href="#i-headphones"/></svg>
           <span class="num" x-text="'耳机 ' + (status.settings.scheduleHeadsetVol == null ? 45 : status.settings.scheduleHeadsetVol) + '%'"></span>
         </button>
-      </div>
-    </div>
-
-    <div style="padding:20px var(--px) 0">
-      <div class="seg">
-        <button type="button" :class="planSeg === 'sched' ? 'on' : ''" @click="planSeg = 'sched'">日程时间线</button>
-        <button type="button" :class="planSeg === 'lib' ? 'on' : ''" @click="planSeg = 'lib'; exitSelectionMode()" x-text="'计划库（' + scheduleState.plans.length + '）'"></button>
       </div>
     </div>
 

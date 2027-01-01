@@ -342,8 +342,9 @@ fun ScheduleScreen(
             }
         }
 
-    // 选择态下系统返回键优先退出选择，不触发 MainActivity 切回首页；并同步给 MainActivity 隐藏全局悬浮底栏
+    // 选择态与计划库子视图下系统返回键优先处理，不触发 MainActivity 切回首页；选择态同步给 MainActivity 隐藏全局悬浮底栏
     BackHandler(enabled = isSelectionMode) { exitSelectionMode() }
+    BackHandler(enabled = planSeg == 1) { planSeg = 0 }
     LaunchedEffect(isSelectionMode) { onSelectionModeChange(isSelectionMode) }
     DisposableEffect(Unit) {
         onDispose { onSelectionModeChange(false) }
@@ -699,9 +700,42 @@ private fun ScheduleMainContent(
     onOpenPlanMenu: (ListeningPlanEntity) -> Unit
 ) {
     val colors = MaterialTheme.colorScheme
+    val extended = LocalHearthColors.current
     Column(modifier = Modifier.fillMaxSize()) {
         HearthTopBar(
-            title = "播放计划",
+            title = if (planSeg == 1) "计划库" else "播放计划",
+            onBack = if (planSeg == 1) {
+                { onSelectPlanSeg(0) }
+            } else null,
+            trailing = if (planSeg == 0) {
+                {
+                    HearthCompactPill(
+                        height = 34.dp,
+                        shape = CircleShape,
+                        containerColor = colors.surface,
+                        borderColor = extended.line,
+                        horizontalPadding = 10.dp,
+                        contentGap = 2.dp,
+                        onClick = { onSelectPlanSeg(1) }
+                    ) {
+                        Text(
+                            text = "计划库",
+                            fontSize = 12.5.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onSurface,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Icon(
+                            imageVector = HearthIcons.ChevronRight,
+                            contentDescription = null,
+                            tint = extended.ink3,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
+            } else null,
             isDarkTheme = isDarkTheme,
             onToggleTheme = onToggleTheme,
             containerColor = colors.background,
@@ -719,37 +753,24 @@ private fun ScheduleMainContent(
                     .verticalScroll(rememberScrollState())
                     .padding(bottom = if (isSelectionMode) 96.dp else XuntingDimens.FloatingNavBottomSpace)
             ) {
-                ScheduleHeroSection(
-                    heroStatusText = heroStatusText,
-                    heroStatusDot = heroStatusDot,
-                    schedulePaused = schedulePaused,
-                    nextSlot = nextSlot,
-                    nextAt = nextAt,
-                    nowMinute = nowMinute,
-                    customModeName = customModeName,
-                    offlineBadge = offlineBadge,
-                    isHolidayMode = ui.control.isHolidayMode,
-                    speakerDefaultVolPercent = settings.speakerDefaultVolPercent,
-                    scheduleHeadsetVolPercent = settings.scheduleHeadsetVolPercent,
-                    onTogglePause = onTogglePause,
-                    onToggleHolidayMode = onToggleHolidayMode,
-                    onOpenSchedVolSheet = onOpenSchedVolSheet
-                )
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = XuntingDimens.PageHorizontal)
-                        .padding(top = 18.dp)
-                ) {
-                    HearthSegmentedControl(
-                        options = listOf("日程时间线", "计划库（${ui.plans.size}）"),
-                        selectedIndex = planSeg,
-                        onSelect = onSelectPlanSeg
-                    )
-                }
-
                 if (planSeg == 0) {
+                    ScheduleHeroSection(
+                        heroStatusText = heroStatusText,
+                        heroStatusDot = heroStatusDot,
+                        schedulePaused = schedulePaused,
+                        nextSlot = nextSlot,
+                        nextAt = nextAt,
+                        nowMinute = nowMinute,
+                        customModeName = customModeName,
+                        offlineBadge = offlineBadge,
+                        isHolidayMode = ui.control.isHolidayMode,
+                        speakerDefaultVolPercent = settings.speakerDefaultVolPercent,
+                        scheduleHeadsetVolPercent = settings.scheduleHeadsetVolPercent,
+                        onTogglePause = onTogglePause,
+                        onToggleHolidayMode = onToggleHolidayMode,
+                        onOpenSchedVolSheet = onOpenSchedVolSheet
+                    )
+
                     ScheduleTimelineSubpage(
                         ui = ui,
                         settings = settings,

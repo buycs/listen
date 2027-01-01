@@ -37,8 +37,10 @@ assert.ok(appSource.includes("webShellVersion: 'v245'"), 'app.js webShellVersion
 // 2. UI 结构与去黑话断言
 const headerMatch = html.match(/<header class="topbar"[\s\S]*?<\/header>/);
 assert.ok(headerMatch, '应存在顶栏 header');
-const headerBtnCount = (headerMatch[0].match(/<button\b/g) || []).length;
-assert.equal(headerBtnCount, 2, '顶栏按钮数量应保持 2 个（日夜切换 + 连接胶囊），禁止新增顶栏按钮');
+const headerButtons = headerMatch[0].match(/<button\b[^>]*>/g) || [];
+const globalButtons = headerButtons.filter((b) => !b.includes('plan-lib-entry') && !b.includes('sched-back-btn'));
+assert.equal(globalButtons.length, 2, '顶栏全局常驻按钮数量应保持 2 个（日夜切换 + 连接胶囊），禁止新增分享等全局顶栏按钮');
+assert.ok(!headerMatch[0].includes('openSharePairing'), '顶栏禁止新增分享按钮');
 
 assert.ok(html.includes('设备 ID / 连接密钥'), '应将「设备 ID / 脱敏密钥」改为「设备 ID / 连接密钥」');
 assert.ok(!html.includes('设备 ID / 脱敏密钥'), '不应残留「设备 ID / 脱敏密钥」');
