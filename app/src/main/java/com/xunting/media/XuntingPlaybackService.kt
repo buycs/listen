@@ -1615,14 +1615,14 @@ class XuntingPlaybackService : MediaSessionService() {
     // ==================== 定时计划触发与撞车抢占逻辑 ====================
 
     /**
-     * 新调度模型入口：执行指定时间槽（闹钟或手动触发）
+     * 新调度模型入口：排课手动触发（整段/单步）与闹钟触发统一走自动推进链路，无额外 5 秒门槛。
      */
     fun startSlotNow(slotId: Long) {
-        serviceScope.launch { launchSession(slotId, stepId = null, manual = true) }
+        serviceScope.launch { launchSession(slotId, stepId = null, manual = false) }
     }
 
     fun startStepNow(slotId: Long, stepId: Long) {
-        serviceScope.launch { launchSession(slotId, stepId, manual = true) }
+        serviceScope.launch { launchSession(slotId, stepId, manual = false) }
     }
 
     private suspend fun launchSession(slotId: Long, stepId: Long?, manual: Boolean) {

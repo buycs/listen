@@ -10,6 +10,10 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
 
+/**
+ * 手动补听结算策略单测：排课手动触发（整段/单步）现已统一走闹钟自动推进链路（manual = false），
+ * 本策略与 activeSlotManual 机制仅保留用于冷启动过期快照重编待播时的防误扣护栏。
+ */
 class ManualReplayProgressPolicyTest {
 
     private val today = "2026-12-13"
